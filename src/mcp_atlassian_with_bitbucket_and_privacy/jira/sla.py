@@ -1,10 +1,10 @@
 """Module for Jira SLA calculations."""
 
 import logging
-from datetime import datetime, time, timedelta
+from datetime import date, datetime, time, timedelta, tzinfo
 from zoneinfo import ZoneInfo
 
-from ..models.jira.metrics import IssueDatesResponse
+from ..models.jira.metrics import IssueDatesResponse, StatusChangeEntry
 from ..models.jira.sla import (
     CycleTimeMetric,
     DueDateComplianceMetric,
@@ -24,6 +24,16 @@ from .metrics import MetricsMixin
 from .protocols import MetricsOperationsProto
 
 logger = logging.getLogger("mcp-jira")
+
+
+def _full_day_minutes(day: date, tz: tzinfo, start: time, end: time) -> int:
+    """Return the working minutes of a day that lies fully inside a range."""
+    day_start = datetime.combine(day, start, tzinfo=tz)
+    day_end = datetime.combine(day, end, tzinfo=tz)
+    if day_end > day_start:
+        return int((day_end - day_start).total_seconds() / 60)
+    return 0
+
 
 # Available SLA metrics
 AVAILABLE_METRICS = [
@@ -354,14 +364,22 @@ class SLAMixin(JiraClient, MetricsOperationsProto):
         # Get SLA timezone for "now" calculations
         tz = self._get_sla_timezone(sla_config)
 
+        # Group the changes by status once so each change is visited a single
+        # time, instead of rescanning every change for every distinct status
+        # (quadratic in the size of an upstream-controlled changelog).
+        changes_by_status: dict[str, list[StatusChangeEntry]] = {}
+        if working_hours_only and issue_dates.status_changes:
+            for change in issue_dates.status_changes:
+                changes_by_status.setdefault(change.status, []).append(change)
+
         for summary in issue_dates.status_summary:
             # Recalculate with working hours if needed
             if working_hours_only and issue_dates.status_changes:
                 # Find all entries for this status and recalculate
                 status_minutes = 0
                 visit_count = 0
-                for change in issue_dates.status_changes:
-                    if change.status == summary.status and change.exited_at:
+                for change in changes_by_status.get(summary.status, ()):
+                    if change.exited_at:
                         minutes = self._calculate_duration(
                             change.entered_at,
                             change.exited_at,
@@ -370,7 +388,7 @@ class SLAMixin(JiraClient, MetricsOperationsProto):
                         )
                         status_minutes += minutes
                         visit_count += 1
-                    elif change.status == summary.status and not change.exited_at:
+                    else:
                         # Current status - calculate to now using SLA timezone
                         now = datetime.now(tz=tz)
                         minutes = self._calculate_duration(
@@ -656,28 +674,52 @@ class SLAMixin(JiraClient, MetricsOperationsProto):
 
         working_days = set(sla_config.working_days or [1, 2, 3, 4, 5])
 
-        total_minutes = 0
-        current_date = start_local.date()
-        end_date = end_local.date()
-
-        while current_date <= end_date:
+        def day_minutes(day: date) -> int:
             # Check if it's a working day (isoweekday: 1=Mon, 7=Sun)
-            if current_date.isoweekday() not in working_days:
-                current_date += timedelta(days=1)
-                continue
+            if day.isoweekday() not in working_days:
+                return 0
 
             # Calculate day boundaries
-            day_start = datetime.combine(current_date, work_start_time, tzinfo=tz)
-            day_end = datetime.combine(current_date, work_end_time, tzinfo=tz)
+            day_start = datetime.combine(day, work_start_time, tzinfo=tz)
+            day_end = datetime.combine(day, work_end_time, tzinfo=tz)
 
             # Calculate overlap with actual time range
             period_start = max(day_start, start_local)
             period_end = min(day_end, end_local)
 
             if period_end > period_start:
-                minutes = int((period_end - period_start).total_seconds() / 60)
-                total_minutes += minutes
+                return int((period_end - period_start).total_seconds() / 60)
+            return 0
 
-            current_date += timedelta(days=1)
+        start_date = start_local.date()
+        end_date = end_local.date()
+
+        # Only the first and last day can be partially covered. Every day in
+        # between is fully covered, so count those arithmetically: the cost no
+        # longer grows with the (upstream-controlled) length of the range.
+        total_minutes = day_minutes(start_date)
+        if end_date > start_date:
+            total_minutes += day_minutes(end_date)
+        if (end_date - start_date).days >= 2:
+            first_mid = start_date + timedelta(days=1)
+            mid_days = (end_date - start_date).days - 1
+            full_weeks, remainder = divmod(mid_days, 7)
+            valid_days = {d for d in working_days if 1 <= d <= 7}
+            working_mid_days = full_weeks * len(valid_days) + sum(
+                1
+                for offset in range(remainder)
+                if (first_mid + timedelta(days=offset)).isoweekday() in valid_days
+            )
+            if working_mid_days:
+                # A fully covered day always yields the same minutes; take it
+                # from a middle day that is a working day.
+                reference_day = next(
+                    first_mid + timedelta(days=offset)
+                    for offset in range(min(mid_days, 7))
+                    if (first_mid + timedelta(days=offset)).isoweekday() in valid_days
+                )
+                total_minutes += working_mid_days * _full_day_minutes(
+                    reference_day, tz, work_start_time, work_end_time
+                )
 
         return total_minutes
