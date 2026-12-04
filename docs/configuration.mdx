@@ -233,7 +233,13 @@ server that has other working credentials. On Cloud, OAuth still outranks
 On Windows the command string is passed to `CreateProcess` unparsed, so use
 double quotes (`op read "op://Vault/Jira PAT/credential"`) — POSIX single
 quotes don't quote there. `.bat`, `.cmd`, and PowerShell helpers need an
-explicit `cmd /c` or `powershell -NoProfile -Command` prefix. On POSIX,
+explicit `cmd /c` or `powershell -NoProfile -Command` prefix. The program is
+looked up only in the absolute `PATH` entries, never in the server's working
+directory (the project folder your MCP client opened); a program path with a
+directory part must be absolute and quoted if it contains spaces. Only `.exe`
+and `.com` programs are started directly (a `.bat` or `.cmd` path is rejected),
+and the helper runs with `NoDefaultCurrentDirectoryInExePath=1` so programs it
+starts do not search the working directory either. On POSIX,
 arguments follow `shlex` rules.
 </Note>
 
