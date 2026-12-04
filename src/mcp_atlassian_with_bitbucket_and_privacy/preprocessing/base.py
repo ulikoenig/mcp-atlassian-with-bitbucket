@@ -11,7 +11,13 @@ from collections.abc import Callable, Iterator
 from typing import Any, ParamSpec, Protocol, TypeVar
 
 from bs4 import BeautifulSoup, NavigableString, PageElement, Tag
-from markdownify import MarkdownConverter
+from markdownify import (  # type: ignore[attr-defined]
+    STRIP,
+    STRIP_ONE,
+    MarkdownConverter,
+    should_remove_whitespace_inside,
+    should_remove_whitespace_outside,
+)
 
 from ..privacy.runtime import is_identity_privacy_runtime_active, resolve_mention_alias
 
@@ -235,13 +241,64 @@ def _macro_placeholder(name: str, macro: Tag, params: dict[str, str]) -> str:
     return f"[{name} macro]"
 
 
+_WHITESPACE_RUN = re.compile(r"[\t \r\n]+")
+_TAB_SPACE_RUN = re.compile(r"[\t ]+")
+
+
+def _collapse_newline_whitespace(match: re.Match[str]) -> str:
+    run = match.group(0)
+    return "\n" if ("\n" in run or "\r" in run) else run
+
+
+def _normalize_whitespace(text: str) -> str:
+    r"""Linear-time equivalent of markdownify's non-``wrap`` whitespace handling.
+
+    markdownify uses ``[\t \r\n]*[\r\n][\t \r\n]*``, which backtracks
+    quadratically on a long run of blanks without a line break. A whitespace
+    run that contains a line break becomes one newline, any other run is kept,
+    and runs of tabs and spaces then become one space.
+    """
+    text = _WHITESPACE_RUN.sub(_collapse_newline_whitespace, text)
+    return _TAB_SPACE_RUN.sub(" ", text)
+
+
+def _strip_pre(text: str) -> str:
+    """Linear-time ``markdownify.strip_pre`` (strip all leading/trailing newlines)."""
+    leading = len(text) - len(text.lstrip(" \n"))
+    last_newline = text.rfind("\n", 0, leading)
+    if last_newline >= 0:
+        text = text[last_newline + 1 :]
+    return text.rstrip(" \n")
+
+
+def _strip1_pre(text: str) -> str:
+    r"""Linear-time ``markdownify.strip1_pre`` (strip one leading/trailing newline).
+
+    Mirrors ``^ *\n`` followed by ``\n *$`` where ``$`` also matches before a
+    final newline.
+    """
+    spaces = len(text) - len(text.lstrip(" "))
+    if text[spaces : spaces + 1] == "\n":
+        text = text[spaces + 1 :]
+    if text.endswith("\n"):
+        core = text[:-1]
+        stripped = core.rstrip(" ")
+        # "\n *" before the final newline matches first; the final newline
+        # then matches on its own.
+        return stripped[:-1] if stripped.endswith("\n") else core
+    stripped = text.rstrip(" ")
+    return stripped[:-1] if stripped.endswith("\n") else text
+
+
 class _LinearTableConverter(MarkdownConverter):  # type: ignore[misc]
-    """MarkdownConverter whose table-row conversion is linear in table size.
+    """MarkdownConverter whose cost is linear in the size of untrusted HTML.
 
     markdownify's ``convert_tr`` rescans the whole parent of a ``tbody`` for a
-    ``thead`` on every first row of every ``tbody``. With many ``tbody``
-    sections in untrusted content that is quadratic. This subclass computes
-    the ``thead`` presence once per parent element; the output is identical.
+    ``thead`` on every first row of every ``tbody``, and its whitespace regexes
+    for text nodes and ``<pre>`` bodies backtrack quadratically on long runs of
+    blanks. With untrusted content that is quadratic. This subclass computes
+    the ``thead`` presence once per parent element and handles whitespace in
+    linear time; the output is identical.
     """
 
     def __init__(self, **options: Any) -> None:
@@ -255,6 +312,57 @@ class _LinearTableConverter(MarkdownConverter):  # type: ignore[misc]
             cached = parent.find("thead") is not None
             self._thead_by_parent[key] = cached
         return cached
+
+    def process_text(self, el: Any, parent_tags: Any = None) -> str:
+        if parent_tags is None:
+            parent_tags = set()
+
+        text = str(el) or ""
+        options: dict[str, Any] = self.options  # type: ignore[attr-defined]
+
+        # normalize whitespace if we're not inside a preformatted element
+        if "pre" not in parent_tags:
+            if options["wrap"]:
+                text = _WHITESPACE_RUN.sub(" ", text)
+            else:
+                text = _normalize_whitespace(text)
+
+        # escape special characters if we're not inside a preformatted or code
+        # element
+        if "_noformat" not in parent_tags:
+            text = self.escape(text, parent_tags)  # type: ignore[attr-defined]
+
+        # remove leading whitespace at the start or just after a block-level
+        # element; remove trailing whitespace at the end or just before one
+        if should_remove_whitespace_outside(el.previous_sibling) or (
+            should_remove_whitespace_inside(el.parent) and not el.previous_sibling
+        ):
+            text = text.lstrip(" \t\r\n")
+        if should_remove_whitespace_outside(el.next_sibling) or (
+            should_remove_whitespace_inside(el.parent) and not el.next_sibling
+        ):
+            text = text.rstrip()
+
+        return text
+
+    def convert_pre(self, el: Any, text: str, parent_tags: Any) -> str:
+        if not text:
+            return ""
+        options: dict[str, Any] = self.options  # type: ignore[attr-defined]
+        code_language = options["code_language"]
+
+        if options["code_language_callback"]:
+            code_language = options["code_language_callback"](el) or code_language
+
+        if options["strip_pre"] == STRIP:
+            text = _strip_pre(text)
+        elif options["strip_pre"] == STRIP_ONE:
+            text = _strip1_pre(text)
+        elif options["strip_pre"] is not None:
+            message = f"Invalid value for strip_pre: {options['strip_pre']}"
+            raise ValueError(message)
+
+        return f"\n\n```{code_language}\n{text}\n```\n\n"
 
     def convert_tr(self, el: Any, text: str, parent_tags: Any) -> str:
         cells = el.find_all(["td", "th"])
