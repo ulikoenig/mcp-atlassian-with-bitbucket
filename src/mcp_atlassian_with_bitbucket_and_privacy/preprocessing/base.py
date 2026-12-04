@@ -235,6 +235,75 @@ def _macro_placeholder(name: str, macro: Tag, params: dict[str, str]) -> str:
     return f"[{name} macro]"
 
 
+class _LinearTableConverter(MarkdownConverter):  # type: ignore[misc]
+    """MarkdownConverter whose table-row conversion is linear in table size.
+
+    markdownify's ``convert_tr`` rescans the whole parent of a ``tbody`` for a
+    ``thead`` on every first row of every ``tbody``. With many ``tbody``
+    sections in untrusted content that is quadratic. This subclass computes
+    the ``thead`` presence once per parent element; the output is identical.
+    """
+
+    def __init__(self, **options: Any) -> None:
+        super().__init__(**options)
+        self._thead_by_parent: dict[int, bool] = {}
+
+    def _has_thead(self, parent: Any) -> bool:
+        key = id(parent)
+        cached = self._thead_by_parent.get(key)
+        if cached is None:
+            cached = parent.find("thead") is not None
+            self._thead_by_parent[key] = cached
+        return cached
+
+    def convert_tr(self, el: Any, text: str, parent_tags: Any) -> str:
+        cells = el.find_all(["td", "th"])
+        is_first_row = el.find_previous_sibling() is None
+        is_headrow = all(cell.name == "th" for cell in cells) or (
+            el.parent.name == "thead"
+            # avoid multiple tr in thead
+            and len(el.parent.find_all("tr", limit=2)) == 1
+        )
+        is_head_row_missing = (is_first_row and el.parent.name != "tbody") or (
+            is_first_row
+            and el.parent.name == "tbody"
+            and not self._has_thead(el.parent.parent)
+        )
+        options: dict[str, Any] = self.options  # type: ignore[attr-defined]
+        overline = ""
+        underline = ""
+        full_colspan = 0
+        for cell in cells:
+            if "colspan" in cell.attrs and cell["colspan"].isdigit():
+                full_colspan += max(1, min(1000, int(cell["colspan"])))
+            else:
+                full_colspan += 1
+        if (
+            is_headrow or (is_head_row_missing and options["table_infer_header"])
+        ) and is_first_row:
+            # first row and: is headline, or headline is missing and header
+            # inference is enabled -> print headline underline
+            underline += "| " + " | ".join(["---"] * full_colspan) + " |" + "\n"
+        elif (is_head_row_missing and not options["table_infer_header"]) or (
+            is_first_row
+            and (
+                el.parent.name == "table"
+                or (el.parent.name == "tbody" and not el.parent.find_previous_sibling())
+            )
+        ):
+            # headline missing with inference disabled, or first row (not a
+            # headline) whose parent is a table or a leading tbody -> print an
+            # empty headline above this row
+            overline += "| " + " | ".join([""] * full_colspan) + " |" + "\n"
+            overline += "| " + " | ".join(["---"] * full_colspan) + " |" + "\n"
+        return overline + "|" + text + "\n" + underline
+
+
+def md(html: str, **options: Any) -> str:
+    """Convert HTML to Markdown (drop-in for ``markdownify.markdownify``)."""
+    return str(_LinearTableConverter(**options).convert(html))
+
+
 def _extract_blocks(
     text: str,
     pattern: str,
