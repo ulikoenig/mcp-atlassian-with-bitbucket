@@ -338,7 +338,7 @@ never retried. Set `ATLASSIAN_RETRY_TOTAL=0` to turn retries off.
 | `ATLASSIAN_RETRY_MAX_RETRY_AFTER` | Longest wait in seconds taken from a `Retry-After` header; longer values are capped (default: `60`). |
 | `ATLASSIAN_MAX_CONCURRENT_REQUESTS` | Cap for concurrent Jira and Confluence requests to each upstream site. Each site has its own cap, so a slow site does not hold back requests to another. `0` or unset disables the cap. |
 | `ATLASSIAN_REQUESTS_PER_SECOND` | Outbound request rate limit for each upstream site. `0` or unset disables the limit. |
-| `ATLASSIAN_MAX_RESPONSE_BYTES` | Largest Jira or Confluence response body read into memory, counted after decompression (default: `67108864`, 64 MiB). A larger response fails the call. Streamed attachment downloads are not counted here; they keep the attachment size limit. `0` disables the limit. |
+| `ATLASSIAN_MAX_RESPONSE_BYTES` | Largest Jira, Confluence or Bitbucket response body read into memory, counted after decompression (default: `67108864`, 64 MiB). A larger response fails the call. Streamed attachment downloads are not counted here; they keep the attachment size limit. `0` disables the limit. |
 | `ATLASSIAN_MAX_PAGINATION_LIMIT` | Clamp user-supplied page sizes for high-fanout list/search calls. `0` or unset disables clamping. |
 | `ATLASSIAN_CIRCUIT_BREAKER_THRESHOLD` | Open a circuit breaker for an upstream site after this many consecutive `429/503` responses from that site. Each site and credential has its own breaker, so one user's rate limit does not block other users of the same site. `0` or unset disables it. |
 | `ATLASSIAN_CIRCUIT_BREAKER_COOLDOWN` | Circuit breaker cooldown in seconds before allowing a probe request (default: `30.0`). |

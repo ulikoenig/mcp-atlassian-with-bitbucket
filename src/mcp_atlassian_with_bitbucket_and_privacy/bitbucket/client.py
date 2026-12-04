@@ -5,6 +5,7 @@ with automatic platform detection based on URL.
 """
 
 import logging
+import math
 import tempfile
 import time
 from pathlib import Path
@@ -14,6 +15,11 @@ import httpx
 
 from mcp_atlassian_with_bitbucket_and_privacy.privacy.runtime import (
     is_identity_privacy_runtime_active,
+)
+from mcp_atlassian_with_bitbucket_and_privacy.utils.env import get_int_env
+from mcp_atlassian_with_bitbucket_and_privacy.utils.http import (
+    DEFAULT_RETRY_MAX_RETRY_AFTER,
+    current_call_budget,
 )
 
 from .config import BitbucketConfig
@@ -28,6 +34,7 @@ from .paths import (
 from .paths import (
     path_tail as _tail,
 )
+from .transport import install_bounded_transport
 
 # Retry configuration
 _MAX_RETRIES = 3
@@ -38,6 +45,36 @@ _RETRY_BASE_DELAY = 1.0  # seconds
 _SERVER_SEARCH_PAGE_SIZE = 25
 
 logger = logging.getLogger("mcp-atlassian-with-bitbucket-and-privacy.bitbucket.client")
+
+
+def _retry_after_seconds(value: str | None) -> float | None:
+    """Parse a ``Retry-After`` delay in seconds, or None if unusable.
+
+    The value comes from the upstream, which may be hostile: negative and
+    non-finite values are ignored, and the result is capped at
+    ``ATLASSIAN_RETRY_MAX_RETRY_AFTER`` like the Jira and Confluence clients.
+    """
+    if not value:
+        return None
+    try:
+        seconds = float(value)
+    except ValueError:
+        return None
+    if not math.isfinite(seconds) or seconds < 0:
+        return None
+    cap = max(
+        0, get_int_env("ATLASSIAN_RETRY_MAX_RETRY_AFTER", DEFAULT_RETRY_MAX_RETRY_AFTER)
+    )
+    return min(seconds, float(cap))
+
+
+def _pause(seconds: float) -> None:
+    """Wait for a retry, ending early with an error if the call is stopped."""
+    budget = current_call_budget()
+    if budget is None:
+        time.sleep(seconds)
+    else:
+        budget.sleep(seconds)
 
 
 def _refuse_dot_segments(request: httpx.Request) -> None:
@@ -116,7 +153,7 @@ class BitbucketClient:
             keepalive_expiry=30,
         )
 
-        return httpx.Client(
+        client = httpx.Client(
             auth=auth,
             headers=headers,
             timeout=httpx.Timeout(self.config.timeout),
@@ -126,6 +163,8 @@ class BitbucketClient:
             limits=pool_limits,
             event_hooks={"request": [_refuse_dot_segments]},
         )
+        install_bounded_transport(client)
+        return client
 
     def _validate_connection(self) -> None:
         """Validate connection by making a lightweight API call."""
@@ -204,17 +243,16 @@ class BitbucketClient:
                 ):
                     delay = _RETRY_BASE_DELAY * (2**attempt)
                     # Respect Retry-After header if present
-                    retry_after = response.headers.get("Retry-After")
-                    if retry_after:
-                        try:
-                            delay = max(delay, float(retry_after))
-                        except ValueError:
-                            pass
+                    retry_after = _retry_after_seconds(
+                        response.headers.get("Retry-After")
+                    )
+                    if retry_after is not None:
+                        delay = max(delay, retry_after)
                     logger.warning(
                         f"Bitbucket API {method} {url} returned {response.status_code}, "
                         f"retrying in {delay:.1f}s (attempt {attempt + 1}/{_MAX_RETRIES})"
                     )
-                    time.sleep(delay)
+                    _pause(delay)
                     continue
 
                 response.raise_for_status()
@@ -238,7 +276,7 @@ class BitbucketClient:
                         f"Bitbucket API connection error: {e}, "
                         f"retrying in {delay:.1f}s (attempt {attempt + 1}/{_MAX_RETRIES})"
                     )
-                    time.sleep(delay)
+                    _pause(delay)
                     continue
                 raise
 
