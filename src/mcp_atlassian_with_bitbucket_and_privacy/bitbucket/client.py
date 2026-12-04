@@ -17,6 +17,17 @@ from mcp_atlassian_with_bitbucket_and_privacy.privacy.runtime import (
 )
 
 from .config import BitbucketConfig
+from .paths import (
+    ensure_relative_path,
+    ensure_within_base,
+    has_dot_segment,
+)
+from .paths import (
+    path_segment as _seg,
+)
+from .paths import (
+    path_tail as _tail,
+)
 
 # Retry configuration
 _MAX_RETRIES = 3
@@ -27,6 +38,25 @@ _RETRY_BASE_DELAY = 1.0  # seconds
 _SERVER_SEARCH_PAGE_SIZE = 25
 
 logger = logging.getLogger("mcp-atlassian-with-bitbucket-and-privacy.bitbucket.client")
+
+
+def _refuse_dot_segments(request: httpx.Request) -> None:
+    """Refuse any request whose path has an encoded dot segment.
+
+    Defence in depth on the transport, also for redirects. httpx resolves
+    literal ``.`` and ``..`` segments before this hook runs, so those are
+    stopped earlier, in ``_build_url``; this hook sees the percent-encoded
+    forms that a server would decode and resolve itself.
+
+    Args:
+        request: Outgoing request.
+
+    Raises:
+        ValueError: If the path contains a ``.`` or ``..`` segment.
+    """
+    raw_path = request.url.raw_path.decode("ascii", "replace").split("?", 1)[0]
+    if has_dot_segment(raw_path):
+        raise ValueError("Refusing Bitbucket request with a dot segment in its path")
 
 
 class BitbucketClient:
@@ -94,6 +124,7 @@ class BitbucketClient:
             proxy=proxy_url,
             follow_redirects=True,
             limits=pool_limits,
+            event_hooks={"request": [_refuse_dot_segments]},
         )
 
     def _validate_connection(self) -> None:
@@ -123,7 +154,11 @@ class BitbucketClient:
         """
         base = (base_url or self.config.api_base_url).rstrip("/")
         path = path.lstrip("/")
-        return f"{base}/{path}"
+        # Callers encode every argument; this refuses whatever slipped through.
+        ensure_relative_path(path)
+        url = f"{base}/{path}"
+        ensure_within_base(url, base)
+        return url
 
     def _request(
         self,
@@ -249,6 +284,8 @@ class BitbucketClient:
                 results.extend(values)
 
                 url = data.get("next")
+                if url:
+                    ensure_within_base(url, base_url or self.config.api_base_url)
                 params = {}  # Next URL already includes params
         else:
             # Server/DC uses start/limit pagination
@@ -318,13 +355,13 @@ class BitbucketClient:
         if self.config.is_cloud:
             if not workspace:
                 raise ValueError("Workspace is required for Bitbucket Cloud")
-            path = f"/repositories/{workspace}"
+            path = f"/repositories/{_seg(workspace)}"
             if query:
                 params["q"] = query
         else:
             project = project_key or self.config.project_key
             if project:
-                path = f"/projects/{project}/repos"
+                path = f"/projects/{_seg(project)}/repos"
             else:
                 path = "/repos"
             if query:
@@ -377,7 +414,7 @@ class BitbucketClient:
                 body["language"] = language
             return self._request(
                 "POST",
-                f"/repositories/{workspace}/{repo_slug}",
+                f"/repositories/{_seg(workspace)}/{_seg(repo_slug)}",
                 json_data=body,
             )
         else:
@@ -392,7 +429,7 @@ class BitbucketClient:
             }
             return self._request(
                 "POST",
-                f"/projects/{project}/repos",
+                f"/projects/{_seg(project)}/repos",
                 json_data=body,
             )
 
@@ -444,7 +481,7 @@ class BitbucketClient:
                 body["has_issues"] = has_issues
             return self._request(
                 "PUT",
-                f"/repositories/{workspace}/{repo_slug}",
+                f"/repositories/{_seg(workspace)}/{_seg(repo_slug)}",
                 json_data=body,
             )
         else:
@@ -457,7 +494,7 @@ class BitbucketClient:
                 body["public"] = not is_private
             return self._request(
                 "PUT",
-                f"/projects/{project}/repos/{repo_slug}",
+                f"/projects/{_seg(project)}/repos/{_seg(repo_slug)}",
                 json_data=body,
             )
 
@@ -479,12 +516,18 @@ class BitbucketClient:
         if self.config.is_cloud:
             if not workspace:
                 raise ValueError("Workspace is required for Bitbucket Cloud")
-            self._request("DELETE", f"/repositories/{workspace}/{repo_slug}")
+            self._request(
+                "DELETE",
+                f"/repositories/{_seg(workspace)}/{_seg(repo_slug)}",
+            )
         else:
             project = project_key or self.config.project_key
             if not project:
                 raise ValueError("Project key is required for Bitbucket Server/DC")
-            self._request("DELETE", f"/projects/{project}/repos/{repo_slug}")
+            self._request(
+                "DELETE",
+                f"/projects/{_seg(project)}/repos/{_seg(repo_slug)}",
+            )
 
     def fork_repository(
         self,
@@ -520,7 +563,7 @@ class BitbucketClient:
                 body["workspace"] = {"slug": target_workspace}
             return self._request(
                 "POST",
-                f"/repositories/{workspace}/{repo_slug}/forks",
+                f"/repositories/{_seg(workspace)}/{_seg(repo_slug)}/forks",
                 json_data=body,
             )
         else:
@@ -536,7 +579,7 @@ class BitbucketClient:
             body["slug"] = slug
             return self._request(
                 "POST",
-                f"/projects/{project}/repos/{repo_slug}",
+                f"/projects/{_seg(project)}/repos/{_seg(repo_slug)}",
                 json_data=body,
             )
 
@@ -564,7 +607,7 @@ class BitbucketClient:
             if not workspace:
                 raise ValueError("Workspace is required for Bitbucket Cloud")
             return self._paginate(
-                f"/repositories/{workspace}/{repo_slug}/forks",
+                f"/repositories/{_seg(workspace)}/{_seg(repo_slug)}/forks",
                 max_results=max_results,
             )
         else:
@@ -572,7 +615,7 @@ class BitbucketClient:
             if not project:
                 raise ValueError("Project key is required for Bitbucket Server/DC")
             return self._paginate(
-                f"/projects/{project}/repos/{repo_slug}/forks",
+                f"/projects/{_seg(project)}/repos/{_seg(repo_slug)}/forks",
                 max_results=max_results,
             )
 
@@ -596,12 +639,18 @@ class BitbucketClient:
         if self.config.is_cloud:
             if not workspace:
                 raise ValueError("Workspace is required for Bitbucket Cloud")
-            return self._request("GET", f"/repositories/{workspace}/{repo_slug}")
+            return self._request(
+                "GET",
+                f"/repositories/{_seg(workspace)}/{_seg(repo_slug)}",
+            )
         else:
             project = project_key or self.config.project_key
             if not project:
                 raise ValueError("Project key is required for Bitbucket Server/DC")
-            return self._request("GET", f"/projects/{project}/repos/{repo_slug}")
+            return self._request(
+                "GET",
+                f"/projects/{_seg(project)}/repos/{_seg(repo_slug)}",
+            )
 
     # ------------------------------------------------------------------
     # Pull Request operations
@@ -635,12 +684,12 @@ class BitbucketClient:
         if self.config.is_cloud:
             if not workspace:
                 raise ValueError("Workspace is required for Bitbucket Cloud")
-            path = f"/repositories/{workspace}/{repo_slug}/pullrequests"
+            path = f"/repositories/{_seg(workspace)}/{_seg(repo_slug)}/pullrequests"
         else:
             project = project_key or self.config.project_key
             if not project:
                 raise ValueError("Project key is required for Bitbucket Server/DC")
-            path = f"/projects/{project}/repos/{repo_slug}/pull-requests"
+            path = f"/projects/{_seg(project)}/repos/{_seg(repo_slug)}/pull-requests"
 
         results = self._paginate(path, params=params, max_results=max_results)
         if compact:
@@ -794,7 +843,7 @@ class BitbucketClient:
                 raise ValueError("Workspace is required for Bitbucket Cloud")
             result = self._request(
                 "GET",
-                f"/repositories/{workspace}/{repo_slug}/pullrequests/{pr_id}",
+                f"/repositories/{_seg(workspace)}/{_seg(repo_slug)}/pullrequests/{_seg(pr_id)}",
             )
         else:
             project = project_key or self.config.project_key
@@ -802,7 +851,7 @@ class BitbucketClient:
                 raise ValueError("Project key is required for Bitbucket Server/DC")
             result = self._request(
                 "GET",
-                f"/projects/{project}/repos/{repo_slug}/pull-requests/{pr_id}",
+                f"/projects/{_seg(project)}/repos/{_seg(repo_slug)}/pull-requests/{_seg(pr_id)}",
             )
 
         if compact:
@@ -853,7 +902,7 @@ class BitbucketClient:
                 body["reviewers"] = [{"uuid": r} for r in reviewers]
             return self._request(
                 "POST",
-                f"/repositories/{workspace}/{repo_slug}/pullrequests",
+                f"/repositories/{_seg(workspace)}/{_seg(repo_slug)}/pullrequests",
                 json_data=body,
             )
         else:
@@ -876,7 +925,7 @@ class BitbucketClient:
                 body["reviewers"] = [{"user": {"name": r}} for r in reviewers]
             return self._request(
                 "POST",
-                f"/projects/{project}/repos/{repo_slug}/pull-requests",
+                f"/projects/{_seg(project)}/repos/{_seg(repo_slug)}/pull-requests",
                 json_data=body,
             )
 
@@ -914,7 +963,7 @@ class BitbucketClient:
                 body["message"] = message
             return self._request(
                 "POST",
-                f"/repositories/{workspace}/{repo_slug}/pullrequests/{pr_id}/merge",
+                f"/repositories/{_seg(workspace)}/{_seg(repo_slug)}/pullrequests/{_seg(pr_id)}/merge",
                 json_data=body,
             )
         else:
@@ -928,7 +977,7 @@ class BitbucketClient:
                 body["message"] = message
             return self._request(
                 "POST",
-                f"/projects/{project}/repos/{repo_slug}/pull-requests/{pr_id}/merge",
+                f"/projects/{_seg(project)}/repos/{_seg(repo_slug)}/pull-requests/{_seg(pr_id)}/merge",
                 json_data=body,
             )
 
@@ -960,7 +1009,7 @@ class BitbucketClient:
             body: dict[str, Any] = {"content": {"raw": content}}
             return self._request(
                 "POST",
-                f"/repositories/{workspace}/{repo_slug}/pullrequests/{pr_id}/comments",
+                f"/repositories/{_seg(workspace)}/{_seg(repo_slug)}/pullrequests/{_seg(pr_id)}/comments",
                 json_data=body,
             )
         else:
@@ -970,7 +1019,7 @@ class BitbucketClient:
             body_server: dict[str, Any] = {"text": content}
             return self._request(
                 "POST",
-                f"/projects/{project}/repos/{repo_slug}/pull-requests/{pr_id}/comments",
+                f"/projects/{_seg(project)}/repos/{_seg(repo_slug)}/pull-requests/{_seg(pr_id)}/comments",
                 json_data=body_server,
             )
 
@@ -1016,7 +1065,7 @@ class BitbucketClient:
                 body["reviewers"] = [{"uuid": r} for r in reviewers]
             return self._request(
                 "PUT",
-                f"/repositories/{workspace}/{repo_slug}/pullrequests/{pr_id}",
+                f"/repositories/{_seg(workspace)}/{_seg(repo_slug)}/pullrequests/{_seg(pr_id)}",
                 json_data=body,
             )
         else:
@@ -1036,7 +1085,7 @@ class BitbucketClient:
                 body["reviewers"] = [{"user": {"name": r}} for r in reviewers]
             return self._request(
                 "PUT",
-                f"/projects/{project}/repos/{repo_slug}/pull-requests/{pr_id}",
+                f"/projects/{_seg(project)}/repos/{_seg(repo_slug)}/pull-requests/{_seg(pr_id)}",
                 json_data=body,
             )
 
@@ -1065,7 +1114,7 @@ class BitbucketClient:
                 raise ValueError("Workspace is required for Bitbucket Cloud")
             return self._request(
                 "POST",
-                f"/repositories/{workspace}/{repo_slug}/pullrequests/{pr_id}/decline",
+                f"/repositories/{_seg(workspace)}/{_seg(repo_slug)}/pullrequests/{_seg(pr_id)}/decline",
             )
         else:
             project = project_key or self.config.project_key
@@ -1074,7 +1123,7 @@ class BitbucketClient:
             pr = self.get_pull_request(repo_slug, pr_id, project_key=project)
             return self._request(
                 "POST",
-                f"/projects/{project}/repos/{repo_slug}/pull-requests/{pr_id}/decline",
+                f"/projects/{_seg(project)}/repos/{_seg(repo_slug)}/pull-requests/{_seg(pr_id)}/decline",
                 json_data={"version": pr.get("version", 0)},
             )
 
@@ -1103,7 +1152,7 @@ class BitbucketClient:
                 raise ValueError("Workspace is required for Bitbucket Cloud")
             return self._request(
                 "POST",
-                f"/repositories/{workspace}/{repo_slug}/pullrequests/{pr_id}/approve",
+                f"/repositories/{_seg(workspace)}/{_seg(repo_slug)}/pullrequests/{_seg(pr_id)}/approve",
             )
         else:
             project = project_key or self.config.project_key
@@ -1111,7 +1160,7 @@ class BitbucketClient:
                 raise ValueError("Project key is required for Bitbucket Server/DC")
             return self._request(
                 "POST",
-                f"/projects/{project}/repos/{repo_slug}/pull-requests/{pr_id}/approve",
+                f"/projects/{_seg(project)}/repos/{_seg(repo_slug)}/pull-requests/{_seg(pr_id)}/approve",
             )
 
     def unapprove_pull_request(
@@ -1136,7 +1185,7 @@ class BitbucketClient:
                 raise ValueError("Workspace is required for Bitbucket Cloud")
             self._request(
                 "DELETE",
-                f"/repositories/{workspace}/{repo_slug}/pullrequests/{pr_id}/approve",
+                f"/repositories/{_seg(workspace)}/{_seg(repo_slug)}/pullrequests/{_seg(pr_id)}/approve",
             )
         else:
             project = project_key or self.config.project_key
@@ -1144,7 +1193,7 @@ class BitbucketClient:
                 raise ValueError("Project key is required for Bitbucket Server/DC")
             self._request(
                 "DELETE",
-                f"/projects/{project}/repos/{repo_slug}/pull-requests/{pr_id}/approve",
+                f"/projects/{_seg(project)}/repos/{_seg(repo_slug)}/pull-requests/{_seg(pr_id)}/approve",
             )
 
     def request_changes_pull_request(
@@ -1172,7 +1221,7 @@ class BitbucketClient:
                 raise ValueError("Workspace is required for Bitbucket Cloud")
             return self._request(
                 "POST",
-                f"/repositories/{workspace}/{repo_slug}/pullrequests/{pr_id}/request-changes",
+                f"/repositories/{_seg(workspace)}/{_seg(repo_slug)}/pullrequests/{_seg(pr_id)}/request-changes",
             )
         else:
             project = project_key or self.config.project_key
@@ -1181,7 +1230,7 @@ class BitbucketClient:
             # Server/DC uses "needs work" status
             return self._request(
                 "PUT",
-                f"/projects/{project}/repos/{repo_slug}/pull-requests/{pr_id}/participants/@me",
+                f"/projects/{_seg(project)}/repos/{_seg(repo_slug)}/pull-requests/{_seg(pr_id)}/participants/@me",
                 json_data={"status": "NEEDS_WORK"},
             )
 
@@ -1211,7 +1260,7 @@ class BitbucketClient:
             if not workspace:
                 raise ValueError("Workspace is required for Bitbucket Cloud")
             return self._paginate(
-                f"/repositories/{workspace}/{repo_slug}/pullrequests/{pr_id}/commits",
+                f"/repositories/{_seg(workspace)}/{_seg(repo_slug)}/pullrequests/{_seg(pr_id)}/commits",
                 max_results=max_results,
             )
         else:
@@ -1219,7 +1268,7 @@ class BitbucketClient:
             if not project:
                 raise ValueError("Project key is required for Bitbucket Server/DC")
             return self._paginate(
-                f"/projects/{project}/repos/{repo_slug}/pull-requests/{pr_id}/commits",
+                f"/projects/{_seg(project)}/repos/{_seg(repo_slug)}/pull-requests/{_seg(pr_id)}/commits",
                 max_results=max_results,
             )
 
@@ -1249,7 +1298,7 @@ class BitbucketClient:
             if not workspace:
                 raise ValueError("Workspace is required for Bitbucket Cloud")
             return self._paginate(
-                f"/repositories/{workspace}/{repo_slug}/pullrequests/{pr_id}/comments",
+                f"/repositories/{_seg(workspace)}/{_seg(repo_slug)}/pullrequests/{_seg(pr_id)}/comments",
                 max_results=max_results,
             )
         else:
@@ -1258,7 +1307,7 @@ class BitbucketClient:
                 raise ValueError("Project key is required for Bitbucket Server/DC")
             # Server/DC: activities endpoint includes comments
             return self._paginate(
-                f"/projects/{project}/repos/{repo_slug}/pull-requests/{pr_id}/activities",
+                f"/projects/{_seg(project)}/repos/{_seg(repo_slug)}/pull-requests/{_seg(pr_id)}/activities",
                 max_results=max_results,
             )
 
@@ -1304,7 +1353,7 @@ class BitbucketClient:
             }
             return self._request(
                 "POST",
-                f"/repositories/{workspace}/{repo_slug}/pullrequests/{pr_id}/comments",
+                f"/repositories/{_seg(workspace)}/{_seg(repo_slug)}/pullrequests/{_seg(pr_id)}/comments",
                 json_data=body,
             )
         else:
@@ -1322,7 +1371,7 @@ class BitbucketClient:
             }
             return self._request(
                 "POST",
-                f"/projects/{project}/repos/{repo_slug}/pull-requests/{pr_id}/comments",
+                f"/projects/{_seg(project)}/repos/{_seg(repo_slug)}/pull-requests/{_seg(pr_id)}/comments",
                 json_data=body,
             )
 
@@ -1359,7 +1408,7 @@ class BitbucketClient:
             }
             return self._request(
                 "POST",
-                f"/repositories/{workspace}/{repo_slug}/pullrequests/{pr_id}/comments",
+                f"/repositories/{_seg(workspace)}/{_seg(repo_slug)}/pullrequests/{_seg(pr_id)}/comments",
                 json_data=body,
             )
         else:
@@ -1372,7 +1421,7 @@ class BitbucketClient:
             }
             return self._request(
                 "POST",
-                f"/projects/{project}/repos/{repo_slug}/pull-requests/{pr_id}/comments",
+                f"/projects/{_seg(project)}/repos/{_seg(repo_slug)}/pull-requests/{_seg(pr_id)}/comments",
                 json_data=body,
             )
 
@@ -1406,7 +1455,7 @@ class BitbucketClient:
             body: dict[str, Any] = {"content": {"raw": content}}
             return self._request(
                 "PUT",
-                f"/repositories/{workspace}/{repo_slug}/pullrequests/{pr_id}/comments/{comment_id}",
+                f"/repositories/{_seg(workspace)}/{_seg(repo_slug)}/pullrequests/{_seg(pr_id)}/comments/{_seg(comment_id)}",
                 json_data=body,
             )
         else:
@@ -1416,7 +1465,7 @@ class BitbucketClient:
             # Get current version for optimistic locking
             comment = self._request(
                 "GET",
-                f"/projects/{project}/repos/{repo_slug}/pull-requests/{pr_id}/comments/{comment_id}",
+                f"/projects/{_seg(project)}/repos/{_seg(repo_slug)}/pull-requests/{_seg(pr_id)}/comments/{_seg(comment_id)}",
             )
             body = {
                 "text": content,
@@ -1424,7 +1473,7 @@ class BitbucketClient:
             }
             return self._request(
                 "PUT",
-                f"/projects/{project}/repos/{repo_slug}/pull-requests/{pr_id}/comments/{comment_id}",
+                f"/projects/{_seg(project)}/repos/{_seg(repo_slug)}/pull-requests/{_seg(pr_id)}/comments/{_seg(comment_id)}",
                 json_data=body,
             )
 
@@ -1452,7 +1501,7 @@ class BitbucketClient:
                 raise ValueError("Workspace is required for Bitbucket Cloud")
             self._request(
                 "DELETE",
-                f"/repositories/{workspace}/{repo_slug}/pullrequests/{pr_id}/comments/{comment_id}",
+                f"/repositories/{_seg(workspace)}/{_seg(repo_slug)}/pullrequests/{_seg(pr_id)}/comments/{_seg(comment_id)}",
             )
         else:
             project = project_key or self.config.project_key
@@ -1461,11 +1510,11 @@ class BitbucketClient:
             # Get current version for optimistic locking
             comment = self._request(
                 "GET",
-                f"/projects/{project}/repos/{repo_slug}/pull-requests/{pr_id}/comments/{comment_id}",
+                f"/projects/{_seg(project)}/repos/{_seg(repo_slug)}/pull-requests/{_seg(pr_id)}/comments/{_seg(comment_id)}",
             )
             self._request(
                 "DELETE",
-                f"/projects/{project}/repos/{repo_slug}/pull-requests/{pr_id}/comments/{comment_id}",
+                f"/projects/{_seg(project)}/repos/{_seg(repo_slug)}/pull-requests/{_seg(pr_id)}/comments/{_seg(comment_id)}",
                 params={"version": comment.get("version", 0)},
             )
 
@@ -1501,7 +1550,7 @@ class BitbucketClient:
             if not workspace:
                 raise ValueError("Workspace is required for Bitbucket Cloud")
             return self._paginate(
-                f"/repositories/{workspace}/{repo_slug}/pullrequests/{pr_id}/statuses",
+                f"/repositories/{_seg(workspace)}/{_seg(repo_slug)}/pullrequests/{_seg(pr_id)}/statuses",
                 max_results=max_results,
             )
         else:
@@ -1516,7 +1565,7 @@ class BitbucketClient:
             ).get("id", "")
             if source_hash:
                 return self._paginate(
-                    f"/commits/{source_hash}",
+                    f"/commits/{_seg(source_hash)}",
                     max_results=max_results,
                     base_url=self.config.build_status_api_base_url,
                 )
@@ -1552,7 +1601,7 @@ class BitbucketClient:
                 raise ValueError("Workspace is required for Bitbucket Cloud")
             response = self._http.get(
                 self._build_url(
-                    f"/repositories/{workspace}/{repo_slug}/pullrequests/{pr_id}/diff"
+                    f"/repositories/{_seg(workspace)}/{_seg(repo_slug)}/pullrequests/{_seg(pr_id)}/diff"
                 ),
             )
             response.raise_for_status()
@@ -1563,7 +1612,7 @@ class BitbucketClient:
                 raise ValueError("Project key is required for Bitbucket Server/DC")
             diff_text = self._request(
                 "GET",
-                f"/projects/{project}/repos/{repo_slug}/pull-requests/{pr_id}/diff",
+                f"/projects/{_seg(project)}/repos/{_seg(repo_slug)}/pull-requests/{_seg(pr_id)}/diff",
             )
 
         if save_to_file:
@@ -1608,14 +1657,14 @@ class BitbucketClient:
         if self.config.is_cloud:
             if not workspace:
                 raise ValueError("Workspace is required for Bitbucket Cloud")
-            path = f"/repositories/{workspace}/{repo_slug}/refs/branches"
+            path = f"/repositories/{_seg(workspace)}/{_seg(repo_slug)}/refs/branches"
             if query:
                 params["q"] = f'name ~ "{query}"'
         else:
             project = project_key or self.config.project_key
             if not project:
                 raise ValueError("Project key is required for Bitbucket Server/DC")
-            path = f"/projects/{project}/repos/{repo_slug}/branches"
+            path = f"/projects/{_seg(project)}/repos/{_seg(repo_slug)}/branches"
             if query:
                 params["filterText"] = query
 
@@ -1652,7 +1701,7 @@ class BitbucketClient:
             }
             return self._request(
                 "POST",
-                f"/repositories/{workspace}/{repo_slug}/refs/branches",
+                f"/repositories/{_seg(workspace)}/{_seg(repo_slug)}/refs/branches",
                 json_data=body,
             )
         else:
@@ -1665,7 +1714,7 @@ class BitbucketClient:
             }
             return self._request(
                 "POST",
-                f"/projects/{project}/repos/{repo_slug}/branches",
+                f"/projects/{_seg(project)}/repos/{_seg(repo_slug)}/branches",
                 json_data=body,
             )
 
@@ -1694,7 +1743,7 @@ class BitbucketClient:
                 raise ValueError("Workspace is required for Bitbucket Cloud")
             self._request(
                 "DELETE",
-                f"/repositories/{workspace}/{repo_slug}/refs/branches/{branch_name}",
+                f"/repositories/{_seg(workspace)}/{_seg(repo_slug)}/refs/branches/{_tail(branch_name)}",
             )
         else:
             project = project_key or self.config.project_key
@@ -1702,7 +1751,7 @@ class BitbucketClient:
                 raise ValueError("Project key is required for Bitbucket Server/DC")
             self._request(
                 "DELETE",
-                f"/projects/{project}/repos/{repo_slug}/branches",
+                f"/projects/{_seg(project)}/repos/{_seg(repo_slug)}/branches",
                 json_data={"name": branch_name},
                 base_url=self.config.branch_utils_api_base_url,
             )
@@ -1734,7 +1783,7 @@ class BitbucketClient:
                 raise ValueError("Workspace is required for Bitbucket Cloud")
             return self._request(
                 "GET",
-                f"/repositories/{workspace}/{repo_slug}/branching-model",
+                f"/repositories/{_seg(workspace)}/{_seg(repo_slug)}/branching-model",
             )
         else:
             project = project_key or self.config.project_key
@@ -1742,7 +1791,7 @@ class BitbucketClient:
                 raise ValueError("Project key is required for Bitbucket Server/DC")
             return self._request(
                 "GET",
-                f"/projects/{project}/repos/{repo_slug}/branchmodel/configuration",
+                f"/projects/{_seg(project)}/repos/{_seg(repo_slug)}/branchmodel/configuration",
                 base_url=self.config.branch_utils_api_base_url,
             )
 
@@ -1773,7 +1822,7 @@ class BitbucketClient:
             if not workspace:
                 raise ValueError("Workspace is required for Bitbucket Cloud")
             return self._paginate(
-                f"/repositories/{workspace}/{repo_slug}/branch-restrictions",
+                f"/repositories/{_seg(workspace)}/{_seg(repo_slug)}/branch-restrictions",
                 max_results=max_results,
             )
         else:
@@ -1781,7 +1830,7 @@ class BitbucketClient:
             if not project:
                 raise ValueError("Project key is required for Bitbucket Server/DC")
             return self._paginate(
-                f"/projects/{project}/repos/{repo_slug}/restrictions",
+                f"/projects/{_seg(project)}/repos/{_seg(repo_slug)}/restrictions",
                 max_results=max_results,
                 base_url=self.config.branch_permissions_api_base_url,
             )
@@ -1816,14 +1865,17 @@ class BitbucketClient:
         if self.config.is_cloud:
             if not workspace:
                 raise ValueError("Workspace is required for Bitbucket Cloud")
-            path = f"/repositories/{workspace}/{repo_slug}/commits"
+            path = f"/repositories/{_seg(workspace)}/{_seg(repo_slug)}/commits"
             if branch:
-                path = f"/repositories/{workspace}/{repo_slug}/commits/{branch}"
+                path = (
+                    f"/repositories/{_seg(workspace)}/{_seg(repo_slug)}"
+                    f"/commits/{_tail(branch)}"
+                )
         else:
             project = project_key or self.config.project_key
             if not project:
                 raise ValueError("Project key is required for Bitbucket Server/DC")
-            path = f"/projects/{project}/repos/{repo_slug}/commits"
+            path = f"/projects/{_seg(project)}/repos/{_seg(repo_slug)}/commits"
             if branch:
                 params["until"] = branch
 
@@ -1854,7 +1906,7 @@ class BitbucketClient:
                 raise ValueError("Workspace is required for Bitbucket Cloud")
             return self._request(
                 "GET",
-                f"/repositories/{workspace}/{repo_slug}/commit/{commit_hash}",
+                f"/repositories/{_seg(workspace)}/{_seg(repo_slug)}/commit/{_seg(commit_hash)}",
             )
         else:
             project = project_key or self.config.project_key
@@ -1862,7 +1914,7 @@ class BitbucketClient:
                 raise ValueError("Project key is required for Bitbucket Server/DC")
             return self._request(
                 "GET",
-                f"/projects/{project}/repos/{repo_slug}/commits/{commit_hash}",
+                f"/projects/{_seg(project)}/repos/{_seg(repo_slug)}/commits/{_seg(commit_hash)}",
             )
 
     def compare_commits(
@@ -1892,7 +1944,7 @@ class BitbucketClient:
                 raise ValueError("Workspace is required for Bitbucket Cloud")
             return self._request(
                 "GET",
-                f"/repositories/{workspace}/{repo_slug}/diff/{source}..{destination}",
+                f"/repositories/{_seg(workspace)}/{_seg(repo_slug)}/diff/{_tail(source)}..{_tail(destination)}",
             )
         else:
             project = project_key or self.config.project_key
@@ -1900,7 +1952,7 @@ class BitbucketClient:
                 raise ValueError("Project key is required for Bitbucket Server/DC")
             return self._request(
                 "GET",
-                f"/projects/{project}/repos/{repo_slug}/compare/diff",
+                f"/projects/{_seg(project)}/repos/{_seg(repo_slug)}/compare/diff",
                 params={"from": source, "to": destination},
             )
 
@@ -1935,7 +1987,7 @@ class BitbucketClient:
             if not workspace:
                 raise ValueError("Workspace is required for Bitbucket Cloud")
             return self._paginate(
-                f"/repositories/{workspace}/{repo_slug}/commit/{commit_hash}/statuses",
+                f"/repositories/{_seg(workspace)}/{_seg(repo_slug)}/commit/{_seg(commit_hash)}/statuses",
                 max_results=max_results,
             )
         else:
@@ -1943,7 +1995,7 @@ class BitbucketClient:
             if not project:
                 raise ValueError("Project key is required for Bitbucket Server/DC")
             return self._paginate(
-                f"/commits/{commit_hash}",
+                f"/commits/{_seg(commit_hash)}",
                 max_results=max_results,
                 base_url=self.config.build_status_api_base_url,
             )
@@ -1992,7 +2044,7 @@ class BitbucketClient:
                 raise ValueError("Workspace is required for Bitbucket Cloud")
             return self._request(
                 "POST",
-                f"/repositories/{workspace}/{repo_slug}/commit/{commit_hash}/statuses/build",
+                f"/repositories/{_seg(workspace)}/{_seg(repo_slug)}/commit/{_seg(commit_hash)}/statuses/build",
                 json_data=body,
             )
         else:
@@ -2001,7 +2053,7 @@ class BitbucketClient:
                 raise ValueError("Project key is required for Bitbucket Server/DC")
             return self._request(
                 "POST",
-                f"/projects/{project}/repos/{repo_slug}/commits/{commit_hash}/builds",
+                f"/projects/{_seg(project)}/repos/{_seg(repo_slug)}/commits/{_seg(commit_hash)}/builds",
                 json_data=body,
             )
 
@@ -2033,7 +2085,7 @@ class BitbucketClient:
             body: dict[str, Any] = {"content": {"raw": content}}
             return self._request(
                 "POST",
-                f"/repositories/{workspace}/{repo_slug}/commit/{commit_hash}/comments",
+                f"/repositories/{_seg(workspace)}/{_seg(repo_slug)}/commit/{_seg(commit_hash)}/comments",
                 json_data=body,
             )
         else:
@@ -2043,7 +2095,7 @@ class BitbucketClient:
             body = {"text": content}
             return self._request(
                 "POST",
-                f"/projects/{project}/repos/{repo_slug}/commits/{commit_hash}/comments",
+                f"/projects/{_seg(project)}/repos/{_seg(repo_slug)}/commits/{_seg(commit_hash)}/comments",
                 json_data=body,
             )
 
@@ -2074,12 +2126,12 @@ class BitbucketClient:
         if self.config.is_cloud:
             if not workspace:
                 raise ValueError("Workspace is required for Bitbucket Cloud")
-            path = f"/repositories/{workspace}/{repo_slug}/refs/tags"
+            path = f"/repositories/{_seg(workspace)}/{_seg(repo_slug)}/refs/tags"
         else:
             project = project_key or self.config.project_key
             if not project:
                 raise ValueError("Project key is required for Bitbucket Server/DC")
-            path = f"/projects/{project}/repos/{repo_slug}/tags"
+            path = f"/projects/{_seg(project)}/repos/{_seg(repo_slug)}/tags"
 
         return self._paginate(path, max_results=max_results)
 
@@ -2118,7 +2170,7 @@ class BitbucketClient:
                 body["message"] = message
             return self._request(
                 "POST",
-                f"/repositories/{workspace}/{repo_slug}/refs/tags",
+                f"/repositories/{_seg(workspace)}/{_seg(repo_slug)}/refs/tags",
                 json_data=body,
             )
         else:
@@ -2132,7 +2184,7 @@ class BitbucketClient:
             }
             return self._request(
                 "POST",
-                f"/projects/{project}/repos/{repo_slug}/tags",
+                f"/projects/{_seg(project)}/repos/{_seg(repo_slug)}/tags",
                 json_data=body,
             )
 
@@ -2162,7 +2214,7 @@ class BitbucketClient:
                 raise ValueError("Workspace is required for Bitbucket Cloud")
             self._request(
                 "DELETE",
-                f"/repositories/{workspace}/{repo_slug}/refs/tags/{tag_name}",
+                f"/repositories/{_seg(workspace)}/{_seg(repo_slug)}/refs/tags/{_tail(tag_name)}",
             )
         else:
             project = project_key or self.config.project_key
@@ -2170,7 +2222,7 @@ class BitbucketClient:
                 raise ValueError("Project key is required for Bitbucket Server/DC")
             self._request(
                 "DELETE",
-                f"/projects/{project}/repos/{repo_slug}/tags/{tag_name}",
+                f"/projects/{_seg(project)}/repos/{_seg(repo_slug)}/tags/{_tail(tag_name)}",
                 base_url=self.config.git_api_base_url,
             )
 
@@ -2204,11 +2256,11 @@ class BitbucketClient:
         if self.config.is_cloud:
             if not workspace:
                 raise ValueError("Workspace is required for Bitbucket Cloud")
-            path = f"/repositories/{workspace}/{repo_slug}/src"
+            path = f"/repositories/{_seg(workspace)}/{_seg(repo_slug)}/src"
             if ref:
-                path = f"{path}/{ref}/{file_path}"
+                path = f"{path}/{_seg(ref)}/{_tail(file_path)}"
             else:
-                path = f"{path}/HEAD/{file_path}"
+                path = f"{path}/HEAD/{_tail(file_path)}"
             response = self._http.get(self._build_url(path), params=params)
             response.raise_for_status()
             return response.text
@@ -2218,7 +2270,10 @@ class BitbucketClient:
                 raise ValueError("Project key is required for Bitbucket Server/DC")
             # /browse returns the file in pages of lines (500 by default) and
             # would silently truncate longer files; /raw returns it whole.
-            path = f"/projects/{project}/repos/{repo_slug}/raw/{file_path}"
+            path = (
+                f"/projects/{_seg(project)}/repos/{_seg(repo_slug)}"
+                f"/raw/{_tail(file_path)}"
+            )
             if ref:
                 params["at"] = ref
             response = self._request("GET", path, params=params, raw_response=True)
@@ -2252,19 +2307,21 @@ class BitbucketClient:
         if self.config.is_cloud:
             if not workspace:
                 raise ValueError("Workspace is required for Bitbucket Cloud")
-            src_path = f"/repositories/{workspace}/{repo_slug}/src"
+            src_path = f"/repositories/{_seg(workspace)}/{_seg(repo_slug)}/src"
             if ref:
-                src_path = f"{src_path}/{ref}/{path}" if path else f"{src_path}/{ref}/"
+                ref_path = f"{src_path}/{_seg(ref)}/"
+                src_path = f"{ref_path}{_tail(path)}" if path else ref_path
             else:
-                src_path = f"{src_path}/HEAD/{path}" if path else f"{src_path}/HEAD/"
+                head_path = f"{src_path}/HEAD/"
+                src_path = f"{head_path}{_tail(path)}" if path else head_path
             return self._paginate(src_path, params=params, max_results=max_results)
         else:
             project = project_key or self.config.project_key
             if not project:
                 raise ValueError("Project key is required for Bitbucket Server/DC")
-            browse_path = f"/projects/{project}/repos/{repo_slug}/browse"
+            browse_path = f"/projects/{_seg(project)}/repos/{_seg(repo_slug)}/browse"
             if path:
-                browse_path = f"{browse_path}/{path}"
+                browse_path = f"{browse_path}/{_tail(path)}"
             if ref:
                 params["at"] = ref
             data = self._request("GET", browse_path, params=params)
@@ -2309,7 +2366,7 @@ class BitbucketClient:
                 raise ValueError("Workspace is required for Bitbucket Cloud")
             search_query = query if not repo_slug else f"{query} repo:{repo_slug}"
             return self._paginate(
-                f"/workspaces/{workspace}/search/code",
+                f"/workspaces/{_seg(workspace)}/search/code",
                 params={"search_query": search_query},
                 max_results=max_results,
             )
@@ -2442,18 +2499,21 @@ class BitbucketClient:
             if not workspace:
                 raise ValueError("Workspace is required for Bitbucket Cloud")
             # Cloud: annotation endpoint for blame
-            path = f"/repositories/{workspace}/{repo_slug}/src"
+            path = f"/repositories/{_seg(workspace)}/{_seg(repo_slug)}/src"
             if ref:
-                path = f"{path}/{ref}/{file_path}"
+                path = f"{path}/{_seg(ref)}/{_tail(file_path)}"
             else:
-                path = f"{path}/HEAD/{file_path}"
+                path = f"{path}/HEAD/{_tail(file_path)}"
             params["annotate"] = "true"
             return self._request("GET", path, params=params)
         else:
             project = project_key or self.config.project_key
             if not project:
                 raise ValueError("Project key is required for Bitbucket Server/DC")
-            path = f"/projects/{project}/repos/{repo_slug}/browse/{file_path}"
+            path = (
+                f"/projects/{_seg(project)}/repos/{_seg(repo_slug)}"
+                f"/browse/{_tail(file_path)}"
+            )
             if ref:
                 params["at"] = ref
             params["blame"] = ""
@@ -2487,18 +2547,18 @@ class BitbucketClient:
         if self.config.is_cloud:
             if not workspace:
                 raise ValueError("Workspace is required for Bitbucket Cloud")
-            path = f"/repositories/{workspace}/{repo_slug}/filehistory"
+            path = f"/repositories/{_seg(workspace)}/{_seg(repo_slug)}/filehistory"
             if ref:
-                path = f"{path}/{ref}/{file_path}"
+                path = f"{path}/{_seg(ref)}/{_tail(file_path)}"
             else:
-                path = f"{path}/HEAD/{file_path}"
+                path = f"{path}/HEAD/{_tail(file_path)}"
             # filehistory endpoint doesn't use path param, it's in the URL
             return self._paginate(path, max_results=max_results)
         else:
             project = project_key or self.config.project_key
             if not project:
                 raise ValueError("Project key is required for Bitbucket Server/DC")
-            commit_path = f"/projects/{project}/repos/{repo_slug}/commits"
+            commit_path = f"/projects/{_seg(project)}/repos/{_seg(repo_slug)}/commits"
             if ref:
                 params["until"] = ref
             return self._paginate(commit_path, params=params, max_results=max_results)
@@ -2529,14 +2589,14 @@ class BitbucketClient:
             if not workspace:
                 raise ValueError("Workspace is required for Bitbucket Cloud")
             return self._paginate(
-                f"/repositories/{workspace}/{repo_slug}/hooks",
+                f"/repositories/{_seg(workspace)}/{_seg(repo_slug)}/hooks",
             )
         else:
             project = project_key or self.config.project_key
             if not project:
                 raise ValueError("Project key is required for Bitbucket Server/DC")
             return self._paginate(
-                f"/projects/{project}/repos/{repo_slug}/webhooks",
+                f"/projects/{_seg(project)}/repos/{_seg(repo_slug)}/webhooks",
             )
 
     def create_webhook(
@@ -2576,7 +2636,7 @@ class BitbucketClient:
             }
             return self._request(
                 "POST",
-                f"/repositories/{workspace}/{repo_slug}/hooks",
+                f"/repositories/{_seg(workspace)}/{_seg(repo_slug)}/hooks",
                 json_data=body,
             )
         else:
@@ -2591,7 +2651,7 @@ class BitbucketClient:
             }
             return self._request(
                 "POST",
-                f"/projects/{project}/repos/{repo_slug}/webhooks",
+                f"/projects/{_seg(project)}/repos/{_seg(repo_slug)}/webhooks",
                 json_data=body,
             )
 
@@ -2637,7 +2697,7 @@ class BitbucketClient:
                 body["description"] = description
             return self._request(
                 "PUT",
-                f"/repositories/{workspace}/{repo_slug}/hooks/{webhook_id}",
+                f"/repositories/{_seg(workspace)}/{_seg(repo_slug)}/hooks/{_seg(webhook_id)}",
                 json_data=body,
             )
         else:
@@ -2650,7 +2710,7 @@ class BitbucketClient:
                 body["name"] = description
             return self._request(
                 "PUT",
-                f"/projects/{project}/repos/{repo_slug}/webhooks/{webhook_id}",
+                f"/projects/{_seg(project)}/repos/{_seg(repo_slug)}/webhooks/{_seg(webhook_id)}",
                 json_data=body,
             )
 
@@ -2676,7 +2736,7 @@ class BitbucketClient:
                 raise ValueError("Workspace is required for Bitbucket Cloud")
             self._request(
                 "DELETE",
-                f"/repositories/{workspace}/{repo_slug}/hooks/{webhook_id}",
+                f"/repositories/{_seg(workspace)}/{_seg(repo_slug)}/hooks/{_seg(webhook_id)}",
             )
         else:
             project = project_key or self.config.project_key
@@ -2684,7 +2744,7 @@ class BitbucketClient:
                 raise ValueError("Project key is required for Bitbucket Server/DC")
             self._request(
                 "DELETE",
-                f"/projects/{project}/repos/{repo_slug}/webhooks/{webhook_id}",
+                f"/projects/{_seg(project)}/repos/{_seg(repo_slug)}/webhooks/{_seg(webhook_id)}",
             )
 
     # ------------------------------------------------------------------
@@ -2717,7 +2777,7 @@ class BitbucketClient:
         if not ws:
             raise ValueError("Workspace is required for Bitbucket Cloud")
         return self._paginate(
-            f"/repositories/{ws}/{repo_slug}/pipelines",
+            f"/repositories/{_seg(ws)}/{_seg(repo_slug)}/pipelines",
             params={"sort": "-created_on"},
             max_results=max_results,
         )
@@ -2744,7 +2804,7 @@ class BitbucketClient:
             raise ValueError("Workspace is required for Bitbucket Cloud")
         return self._request(
             "GET",
-            f"/repositories/{ws}/{repo_slug}/pipelines/{pipeline_uuid}",
+            f"/repositories/{_seg(ws)}/{_seg(repo_slug)}/pipelines/{_seg(pipeline_uuid)}",
         )
 
     def trigger_pipeline(
@@ -2780,7 +2840,7 @@ class BitbucketClient:
             body["variables"] = [{"key": k, "value": v} for k, v in variables.items()]
         return self._request(
             "POST",
-            f"/repositories/{ws}/{repo_slug}/pipelines",
+            f"/repositories/{_seg(ws)}/{_seg(repo_slug)}/pipelines",
             json_data=body,
         )
 
@@ -2803,7 +2863,7 @@ class BitbucketClient:
             raise ValueError("Workspace is required for Bitbucket Cloud")
         self._request(
             "POST",
-            f"/repositories/{ws}/{repo_slug}/pipelines/{pipeline_uuid}/stopPipeline",
+            f"/repositories/{_seg(ws)}/{_seg(repo_slug)}/pipelines/{_seg(pipeline_uuid)}/stopPipeline",
         )
 
     def get_pipeline_step_log(
@@ -2830,8 +2890,8 @@ class BitbucketClient:
             raise ValueError("Workspace is required for Bitbucket Cloud")
         response = self._http.get(
             self._build_url(
-                f"/repositories/{ws}/{repo_slug}/pipelines/{pipeline_uuid}"
-                f"/steps/{step_uuid}/log"
+                f"/repositories/{_seg(ws)}/{_seg(repo_slug)}/pipelines/{_seg(pipeline_uuid)}"
+                f"/steps/{_seg(step_uuid)}/log"
             ),
         )
         response.raise_for_status()
@@ -2858,7 +2918,7 @@ class BitbucketClient:
         if not ws:
             raise ValueError("Workspace is required for Bitbucket Cloud")
         return self._paginate(
-            f"/repositories/{ws}/{repo_slug}/pipelines_config/variables",
+            f"/repositories/{_seg(ws)}/{_seg(repo_slug)}/pipelines_config/variables",
             max_results=max_results,
         )
 
@@ -2889,7 +2949,7 @@ class BitbucketClient:
         body = {"key": key, "value": value, "secured": secured}
         return self._request(
             "POST",
-            f"/repositories/{ws}/{repo_slug}/pipelines_config/variables",
+            f"/repositories/{_seg(ws)}/{_seg(repo_slug)}/pipelines_config/variables",
             json_data=body,
         )
 
@@ -2913,7 +2973,7 @@ class BitbucketClient:
             raise ValueError("Workspace is required for Bitbucket Cloud")
         return self._request(
             "GET",
-            f"/repositories/{ws}/{repo_slug}/pipelines_config",
+            f"/repositories/{_seg(ws)}/{_seg(repo_slug)}/pipelines_config",
         )
 
     # ------------------------------------------------------------------
@@ -2939,7 +2999,7 @@ class BitbucketClient:
         if not ws:
             raise ValueError("Workspace is required for Bitbucket Cloud")
         return self._paginate(
-            f"/repositories/{ws}/{repo_slug}/environments",
+            f"/repositories/{_seg(ws)}/{_seg(repo_slug)}/environments",
         )
 
     def get_deployment(
@@ -2964,7 +3024,7 @@ class BitbucketClient:
             raise ValueError("Workspace is required for Bitbucket Cloud")
         return self._request(
             "GET",
-            f"/repositories/{ws}/{repo_slug}/environments/{environment_uuid}",
+            f"/repositories/{_seg(ws)}/{_seg(repo_slug)}/environments/{_seg(environment_uuid)}",
         )
 
     def list_deployment_releases(
@@ -2990,7 +3050,7 @@ class BitbucketClient:
         if not ws:
             raise ValueError("Workspace is required for Bitbucket Cloud")
         return self._paginate(
-            f"/repositories/{ws}/{repo_slug}/deployments",
+            f"/repositories/{_seg(ws)}/{_seg(repo_slug)}/deployments",
             params={"environment": environment_uuid},
             max_results=max_results,
         )
@@ -3034,12 +3094,12 @@ class BitbucketClient:
             ws = workspace or self.config.workspace
             if not ws:
                 raise ValueError("Workspace is required for Bitbucket Cloud")
-            return self._request("GET", f"/workspaces/{ws}")
+            return self._request("GET", f"/workspaces/{_seg(ws)}")
         else:
             project = project_key or self.config.project_key
             if not project:
                 raise ValueError("Project key is required for Bitbucket Server/DC")
-            return self._request("GET", f"/projects/{project}")
+            return self._request("GET", f"/projects/{_seg(project)}")
 
     def list_workspace_members(
         self,
@@ -3062,7 +3122,7 @@ class BitbucketClient:
             if not ws:
                 raise ValueError("Workspace is required for Bitbucket Cloud")
             return self._paginate(
-                f"/workspaces/{ws}/members",
+                f"/workspaces/{_seg(ws)}/members",
                 max_results=max_results,
             )
         else:
@@ -3070,7 +3130,7 @@ class BitbucketClient:
             if not project:
                 raise ValueError("Project key is required for Bitbucket Server/DC")
             return self._paginate(
-                f"/projects/{project}/permissions/users",
+                f"/projects/{_seg(project)}/permissions/users",
                 max_results=max_results,
             )
 
@@ -3096,14 +3156,14 @@ class BitbucketClient:
             if not workspace:
                 raise ValueError("Workspace is required for Bitbucket Cloud")
             return self._paginate(
-                f"/repositories/{workspace}/{repo_slug}/default-reviewers",
+                f"/repositories/{_seg(workspace)}/{_seg(repo_slug)}/default-reviewers",
             )
         else:
             project = project_key or self.config.project_key
             if not project:
                 raise ValueError("Project key is required for Bitbucket Server/DC")
             return self._paginate(
-                f"/projects/{project}/repos/{repo_slug}/conditions",
+                f"/projects/{_seg(project)}/repos/{_seg(repo_slug)}/conditions",
             )
 
     def add_default_reviewer(
@@ -3131,7 +3191,7 @@ class BitbucketClient:
                 raise ValueError("Workspace is required for Bitbucket Cloud")
             return self._request(
                 "PUT",
-                f"/repositories/{workspace}/{repo_slug}/default-reviewers/{username}",
+                f"/repositories/{_seg(workspace)}/{_seg(repo_slug)}/default-reviewers/{_seg(username)}",
             )
         else:
             project = project_key or self.config.project_key
@@ -3145,6 +3205,6 @@ class BitbucketClient:
             }
             return self._request(
                 "POST",
-                f"/projects/{project}/repos/{repo_slug}/conditions",
+                f"/projects/{_seg(project)}/repos/{_seg(repo_slug)}/conditions",
                 json_data=body,
             )
