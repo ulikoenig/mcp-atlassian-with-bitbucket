@@ -76,6 +76,7 @@ class _MarkdownConverter(MarkdownConverter):
         super().__init__(**options)
         self._li_positions: dict[int, dict[int, int]] = {}
         self._tr_counts: dict[int, int] = {}
+        self._thead_by_parent: dict[int, bool] = {}
 
     def convert_soup(self, soup: BeautifulSoup) -> str:
         _flatten_deep_elements(soup)
@@ -97,6 +98,13 @@ class _MarkdownConverter(MarkdownConverter):
             count = len(parent.find_all("tr"))
             self._tr_counts[id(parent)] = count
         return count
+
+    def _has_thead(self, parent: Tag) -> bool:
+        cached = self._thead_by_parent.get(id(parent))
+        if cached is None:
+            cached = parent.find("thead") is not None
+            self._thead_by_parent[id(parent)] = cached
+        return cached
 
     def convert_li(self, el: Tag, text: str, parent_tags: set[str]) -> str:
         parent = el.parent
@@ -137,7 +145,7 @@ class _MarkdownConverter(MarkdownConverter):
             is_first_row
             and parent_name == "tbody"
             and grandparent is not None
-            and len(grandparent.find_all(["thead"])) < 1
+            and not self._has_thead(grandparent)
         )
         overline = ""
         underline = ""
@@ -166,11 +174,6 @@ class _MarkdownConverter(MarkdownConverter):
             overline += "| " + " | ".join([""] * full_colspan) + " |" + "\n"
             overline += "| " + " | ".join(["---"] * full_colspan) + " |" + "\n"
         return overline + "|" + text + "\n" + underline
-
-
-def md(html: str, **options: Any) -> str:
-    """Convert HTML to Markdown with markdownify options."""
-    return str(_MarkdownConverter(**options).convert(html))
 
 
 # Child positions per parent, kept while a soup pass replaces elements.
@@ -290,28 +293,13 @@ def _strip1_pre(text: str) -> str:
     return stripped[:-1] if stripped.endswith("\n") else text
 
 
-class _LinearTableConverter(MarkdownConverter):  # type: ignore[misc]
-    """MarkdownConverter whose cost is linear in the size of untrusted HTML.
+class _LinearWhitespaceConverter(_MarkdownConverter):
+    """Converter whose whitespace handling is linear in the size of untrusted HTML.
 
-    markdownify's ``convert_tr`` rescans the whole parent of a ``tbody`` for a
-    ``thead`` on every first row of every ``tbody``, and its whitespace regexes
-    for text nodes and ``<pre>`` bodies backtrack quadratically on long runs of
-    blanks. With untrusted content that is quadratic. This subclass computes
-    the ``thead`` presence once per parent element and handles whitespace in
-    linear time; the output is identical.
+    markdownify's whitespace regexes for text nodes and ``<pre>`` bodies
+    backtrack quadratically on long runs of blanks. This subclass handles
+    whitespace in linear time; the output is identical.
     """
-
-    def __init__(self, **options: Any) -> None:
-        super().__init__(**options)
-        self._thead_by_parent: dict[int, bool] = {}
-
-    def _has_thead(self, parent: Any) -> bool:
-        key = id(parent)
-        cached = self._thead_by_parent.get(key)
-        if cached is None:
-            cached = parent.find("thead") is not None
-            self._thead_by_parent[key] = cached
-        return cached
 
     def process_text(self, el: Any, parent_tags: Any = None) -> str:
         if parent_tags is None:
@@ -364,52 +352,10 @@ class _LinearTableConverter(MarkdownConverter):  # type: ignore[misc]
 
         return f"\n\n```{code_language}\n{text}\n```\n\n"
 
-    def convert_tr(self, el: Any, text: str, parent_tags: Any) -> str:
-        cells = el.find_all(["td", "th"])
-        is_first_row = el.find_previous_sibling() is None
-        is_headrow = all(cell.name == "th" for cell in cells) or (
-            el.parent.name == "thead"
-            # avoid multiple tr in thead
-            and len(el.parent.find_all("tr", limit=2)) == 1
-        )
-        is_head_row_missing = (is_first_row and el.parent.name != "tbody") or (
-            is_first_row
-            and el.parent.name == "tbody"
-            and not self._has_thead(el.parent.parent)
-        )
-        options: dict[str, Any] = self.options  # type: ignore[attr-defined]
-        overline = ""
-        underline = ""
-        full_colspan = 0
-        for cell in cells:
-            if "colspan" in cell.attrs and cell["colspan"].isdigit():
-                full_colspan += max(1, min(1000, int(cell["colspan"])))
-            else:
-                full_colspan += 1
-        if (
-            is_headrow or (is_head_row_missing and options["table_infer_header"])
-        ) and is_first_row:
-            # first row and: is headline, or headline is missing and header
-            # inference is enabled -> print headline underline
-            underline += "| " + " | ".join(["---"] * full_colspan) + " |" + "\n"
-        elif (is_head_row_missing and not options["table_infer_header"]) or (
-            is_first_row
-            and (
-                el.parent.name == "table"
-                or (el.parent.name == "tbody" and not el.parent.find_previous_sibling())
-            )
-        ):
-            # headline missing with inference disabled, or first row (not a
-            # headline) whose parent is a table or a leading tbody -> print an
-            # empty headline above this row
-            overline += "| " + " | ".join([""] * full_colspan) + " |" + "\n"
-            overline += "| " + " | ".join(["---"] * full_colspan) + " |" + "\n"
-        return overline + "|" + text + "\n" + underline
-
 
 def md(html: str, **options: Any) -> str:
     """Convert HTML to Markdown (drop-in for ``markdownify.markdownify``)."""
-    return str(_LinearTableConverter(**options).convert(html))
+    return str(_LinearWhitespaceConverter(**options).convert(html))
 
 
 def _extract_blocks(
