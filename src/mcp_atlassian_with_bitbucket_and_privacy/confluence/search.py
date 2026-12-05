@@ -183,7 +183,17 @@ class SearchMixin(ConfluenceClient):
         Raises:
             MCPAtlassianAuthenticationError: If authentication fails
                 with the Confluence API (401/403)
+            ValueError: While identity privacy is active. A fragment match on
+                real names and logins returned under stable aliases would show
+                which alias belongs to which person, so no query is sent.
         """
+        # Defence in depth behind the tool-level refusal: nothing else may
+        # reach the fragment match (Cloud CQL or the Server/DC group scan).
+        if is_identity_privacy_runtime_active():
+            raise ValueError(
+                "User search by name, login or email is not available while "
+                "identity privacy is active."
+            )
         limit = clamp_limit(limit, context="confluence.search_user")
 
         if self.config.is_cloud:

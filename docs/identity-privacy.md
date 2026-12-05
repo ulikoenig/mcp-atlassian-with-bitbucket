@@ -88,6 +88,9 @@ The user search tools `jira_search_assignable_users` and
 email addresses. Together with stable aliases they would reveal which alias
 belongs to which person, so both refuse every query while identity privacy is
 active. Use the aliases returned by other tools instead.
+The refusal is enforced twice: in the tool and in the Confluence client, so
+neither the Server/DC group scan nor the Cloud CQL user search can be
+reached with a name fragment in this mode.
 
 Changing a single master key changes aliases immediately. A versioned keyring
 supports a controlled transition:
