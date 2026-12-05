@@ -10,6 +10,9 @@ or to make the server buffer an unbounded response. This transport therefore
 * caps the timeout of every socket operation, also while the status line and
   headers are still being read, at the time left in the budget, so a server
   that drips one byte at a time cannot keep a thread past the deadline;
+* resolves every host once, refuses the connection if any address is not
+  globally routable, and connects to a validated address, so neither a
+  redirect nor a rebinding name can reach an internal service;
 * decodes ``Content-Encoding`` itself, in small steps, and stops reading when
   the decoded body passes ``ATLASSIAN_MAX_RESPONSE_BYTES`` or the call budget
   ends, so a small compressed body cannot expand into memory.
@@ -33,6 +36,12 @@ from mcp_atlassian_with_bitbucket_and_privacy.utils.http import (
     ResponseTooLargeError,
     current_call_budget,
     max_response_bytes,
+    resolve_address,
+)
+from mcp_atlassian_with_bitbucket_and_privacy.utils.urls import (
+    _check_ip_address,
+    _get_domain_allowlist,
+    _hostname_matches_allowlist,
 )
 
 # Bytes of decoded output produced per decoder call.
@@ -265,6 +274,77 @@ class _BudgetBackend(httpcore.NetworkBackend):
         self._inner.sleep(seconds)
 
 
+class _PinnedBackend(httpcore.NetworkBackend):
+    """Network backend that connects only to validated addresses.
+
+    The host of a request, and of every redirect hop, is resolved here exactly
+    once. If any resulting address is loopback, private, link-local or
+    otherwise not global, no connection is made; otherwise the connection goes
+    to one of those addresses. httpcore takes the name for TLS from the
+    request, so certificates are still verified against the hostname.
+
+    Hosts in ``trusted`` (the operator-configured Bitbucket, which may live on
+    a private network) are exempt, and hosts under ``MCP_ALLOWED_URL_DOMAINS``
+    may use private-network addresses but never loopback or metadata ones.
+    """
+
+    def __init__(
+        self, inner: httpcore.NetworkBackend, trusted: Iterable[tuple[str, int]] = ()
+    ) -> None:
+        self._inner = inner
+        self._trusted = {(host.lower(), port) for host, port in trusted}
+
+    def connect_tcp(
+        self,
+        host: str,
+        port: int,
+        timeout: float | None = None,
+        local_address: str | None = None,
+        socket_options: Iterable[Any] | None = None,
+    ) -> httpcore.NetworkStream:
+        if (host.lower(), port) in self._trusted:
+            return self._inner.connect_tcp(
+                host, port, timeout, local_address, socket_options
+            )
+        allow_private = _hostname_matches_allowlist(
+            host.lower(), _get_domain_allowlist() or []
+        )
+        budget = current_call_budget()
+        bounded = budget is not None and budget.deadline is not None
+        try:
+            infos = resolve_address(host, port, timeout, bounded=bounded)
+        except OSError as exc:
+            raise httpcore.ConnectError(str(exc)) from exc
+        addresses = list(dict.fromkeys(info[4][0] for info in infos))
+        for address in addresses:
+            # A scope id ("fe80::1%eth0") would make the literal unparseable.
+            if _check_ip_address(address.split("%", 1)[0], allow_private=allow_private):
+                message = f"SSRF blocked: {host} resolves to non-global address"
+                raise httpcore.ConnectError(message)
+        error: Exception | None = None
+        for address in addresses:
+            try:
+                return self._inner.connect_tcp(
+                    address, port, timeout, local_address, socket_options
+                )
+            except httpcore.ConnectError as exc:
+                error = exc
+                if budget is not None:
+                    budget.check()
+        raise error or httpcore.ConnectError(f"No address found for {host}")
+
+    def connect_unix_socket(
+        self,
+        path: str,
+        timeout: float | None = None,
+        socket_options: Iterable[Any] | None = None,
+    ) -> httpcore.NetworkStream:
+        raise httpcore.ConnectError("Unix sockets are not allowed")
+
+    def sleep(self, seconds: float) -> None:
+        self._inner.sleep(seconds)
+
+
 class BoundedTransport(httpx.BaseTransport):
     """Wrap a transport so its requests and responses stay within bounds."""
 
@@ -294,7 +374,14 @@ class BoundedTransport(httpx.BaseTransport):
         self._inner.close()
 
 
-def install_bounded_transport(client: httpx.Client) -> None:
+def _uses_proxy(pool: Any) -> bool:
+    """Whether connections of ``pool`` go to a proxy, which resolves for us."""
+    return isinstance(pool, httpcore.HTTPProxy | httpcore.SOCKSProxy)
+
+
+def install_bounded_transport(
+    client: httpx.Client, *, trusted: Iterable[tuple[str, int]] | None = None
+) -> None:
     """Route every request of ``client``, proxied or not, through the bounds.
 
     httpx builds the default transport and one per proxy itself, and ignores
@@ -304,6 +391,9 @@ def install_bounded_transport(client: httpx.Client) -> None:
 
     Args:
         client: Client created with its default transports.
+        trusted: ``(host, port)`` endpoints exempt from the address check, such
+            as the operator-configured Bitbucket. ``None`` turns pinning off;
+            an empty collection pins every host.
     """
     transports = [client._transport]  # noqa: SLF001
     transports += [t for t in client._mounts.values() if t is not None]  # noqa: SLF001
@@ -311,6 +401,8 @@ def install_bounded_transport(client: httpx.Client) -> None:
         pool = getattr(transport, "_pool", None)
         backend = getattr(pool, "_network_backend", None)
         if backend is not None:
+            if trusted is not None and not _uses_proxy(pool):
+                backend = _PinnedBackend(backend, trusted)
             pool._network_backend = _BudgetBackend(backend)  # noqa: SLF001
     client._transport = BoundedTransport(client._transport)  # noqa: SLF001
     client._mounts = {  # noqa: SLF001

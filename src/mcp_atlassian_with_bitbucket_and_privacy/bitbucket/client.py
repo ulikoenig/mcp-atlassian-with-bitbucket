@@ -6,12 +6,14 @@ with automatic platform detection based on URL.
 
 import logging
 import math
+import os
+import ssl
 import tempfile
 import time
 from collections.abc import Callable
-from urllib.parse import urlsplit
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -23,6 +25,7 @@ from mcp_atlassian_with_bitbucket_and_privacy.utils.http import (
     DEFAULT_RETRY_MAX_RETRY_AFTER,
     current_call_budget,
 )
+from mcp_atlassian_with_bitbucket_and_privacy.utils.ssrf_adapter import url_origin
 
 from .config import BitbucketConfig
 from .paths import (
@@ -89,6 +92,47 @@ def _origin(url: httpx.URL | str) -> tuple[str, str, int | None]:
     if port is None:
         port = {"http": 80, "https": 443}.get(parsed.scheme)
     return (parsed.scheme.lower(), parsed.host.lower(), port)
+
+
+_DEFAULT_PORTS = {"http": 80, "https": 443}
+
+
+def _environment_ca_context() -> ssl.SSLContext | bool:
+    """Build the TLS context a request-named host is verified with.
+
+    httpx reads CA locations from the environment only with ``trust_env``,
+    which is off for such hosts, so the same variables are read here:
+    ``REQUESTS_CA_BUNDLE``, ``CURL_CA_BUNDLE`` and ``SSL_CERT_FILE`` (a file or
+    a directory) and ``SSL_CERT_DIR``. Unreadable locations fall back to the
+    default trust store; the host is verified either way.
+    """
+    location = (
+        os.environ.get("REQUESTS_CA_BUNDLE")
+        or os.environ.get("CURL_CA_BUNDLE")
+        or os.environ.get("SSL_CERT_FILE")
+    )
+    directory = os.environ.get("SSL_CERT_DIR")
+    try:
+        if location and os.path.isdir(location):
+            return ssl.create_default_context(capath=location)
+        if location:
+            return ssl.create_default_context(cafile=location)
+        if directory:
+            return ssl.create_default_context(capath=directory)
+    except (OSError, ssl.SSLError):
+        logger.warning("Ignoring unreadable CA location from the environment")
+    return True
+
+
+def _is_operator_url(url: str) -> bool:
+    """Whether *url* has the exact origin of a service the operator configured.
+
+    The origin of ``BITBUCKET_URL`` comes from the server environment, which a
+    request cannot influence. A URL from a request header gets no such trust
+    unless it names exactly that origin.
+    """
+    origin = url_origin(url)
+    return origin is not None and origin == url_origin(os.environ.get("BITBUCKET_URL"))
 
 
 def _origin_guard(config: BitbucketConfig) -> Callable[[httpx.Request], None]:
@@ -196,17 +240,36 @@ class BitbucketClient:
             keepalive_expiry=30,
         )
 
+        operator = _is_operator_url(self.config.url)
+        verify: bool | ssl.SSLContext = self.config.ssl_verify
+        if not operator:
+            # A host named by a request header may not use the deployment's
+            # proxy (the proxy would resolve the target, past the address
+            # check) and is always verified. httpx would otherwise pick up
+            # proxies and CA bundles from the environment, so those are read
+            # here and passed explicitly.
+            proxy_url = None
+            verify = _environment_ca_context()
+
         client = httpx.Client(
             auth=auth,
             headers=headers,
             timeout=httpx.Timeout(self.config.timeout),
-            verify=self.config.ssl_verify,
+            verify=verify,
             proxy=proxy_url,
+            trust_env=operator,
             follow_redirects=True,
             limits=pool_limits,
             event_hooks={"request": [_origin_guard(self.config), _refuse_dot_segments]},
         )
-        install_bounded_transport(client)
+        # Only the operator's own Bitbucket may live on a private network.
+        api = httpx.URL(self.config.api_base_url)
+        install_bounded_transport(
+            client,
+            trusted=[(api.host, api.port or _DEFAULT_PORTS[api.scheme])]
+            if operator
+            else [],
+        )
         return client
 
     def _validate_connection(self) -> None:

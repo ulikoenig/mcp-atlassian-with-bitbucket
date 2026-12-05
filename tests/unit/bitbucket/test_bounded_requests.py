@@ -322,7 +322,10 @@ class TestDecoding:
 
 
 class TestInstallation:
-    def test_real_client_is_wrapped_including_proxy_mounts(self) -> None:
+    def test_real_client_is_wrapped_including_proxy_mounts(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("BITBUCKET_URL", "https://bitbucket.company.com")
         config = BitbucketConfig(
             url="https://bitbucket.company.com",
             auth_type="pat",
@@ -369,13 +372,16 @@ class TestSockets:
 
         return f"http://127.0.0.1:{listener.getsockname()[1]}", close
 
-    def _real_client(self, url: str) -> Any:
+    def _real_client(self, url: str, monkeypatch: pytest.MonkeyPatch) -> Any:
+        monkeypatch.setenv("BITBUCKET_URL", url)
         client = BitbucketClient.__new__(BitbucketClient)
         client.config = BitbucketConfig(url=url, auth_type="pat", personal_token="t")
         client._http = client._create_http_client()
         return client
 
-    def test_a_header_drip_ends_at_the_deadline(self) -> None:
+    def test_a_header_drip_ends_at_the_deadline(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         def script(conn: Any) -> None:
             try:
                 conn.recv(65536)
@@ -388,7 +394,7 @@ class TestSockets:
 
         url, close = self._serve(script)
         try:
-            client = self._real_client(url)
+            client = self._real_client(url, monkeypatch)
             budget = CallBudget(time.monotonic() + 1.0)
             started = time.monotonic()
             with pytest.raises((TimeoutError, httpx.TimeoutException)):
@@ -397,14 +403,16 @@ class TestSockets:
         finally:
             close()
 
-    def test_a_server_that_never_answers_ends_at_the_deadline(self) -> None:
+    def test_a_server_that_never_answers_ends_at_the_deadline(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         def script(conn: Any) -> None:
             time.sleep(10)
             conn.close()
 
         url, close = self._serve(script)
         try:
-            client = self._real_client(url)
+            client = self._real_client(url, monkeypatch)
             budget = CallBudget(time.monotonic() + 0.5)
             started = time.monotonic()
             with pytest.raises((TimeoutError, httpx.TimeoutException)):
