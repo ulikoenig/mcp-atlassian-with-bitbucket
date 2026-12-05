@@ -59,6 +59,13 @@ from mcp_atlassian_with_bitbucket_and_privacy.utils.truncation import (
     is_truncated,
     more_certainly_exist,
 )
+from mcp_atlassian_with_bitbucket_and_privacy.utils.urls import (
+    CONFLUENCE_ID_PATTERN,
+    OPTIONAL_CONFLUENCE_ID_PATTERN,
+    TEMPLATE_ID_PATTERN,
+    path_segment,
+    validate_confluence_id,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -233,7 +240,7 @@ def _get_attachment_metadata(
     if v2_adapter:
         return v2_adapter.get_attachment_by_id(attachment_id)
     base_url = confluence_fetcher.config.url.rstrip("/")
-    url = f"{base_url}/rest/api/content/{attachment_id}"
+    url = f"{base_url}/rest/api/content/{path_segment(attachment_id)}"
     resp_meta = confluence_fetcher.confluence._session.get(url)
     resp_meta.raise_for_status()
     return resp_meta.json()
@@ -437,6 +444,8 @@ async def get_page(
 
             # Resolve page ID from URL or tiny link
             page_id_str = _resolve_page_id(page_id_str)
+            # Whatever the reference resolved to ends up in a REST path.
+            validate_confluence_id(page_id_str, "page_id")
 
             page_object = await run_fetcher_call(
                 confluence_fetcher.get_page_content,
@@ -494,7 +503,8 @@ async def get_page_children(
     parent_id: Annotated[
         str,
         Field(
-            description="The ID of the parent page whose children you want to retrieve"
+            pattern=CONFLUENCE_ID_PATTERN,
+            description="The ID of the parent page whose children you want to retrieve",
         ),
     ],
     expand: Annotated[
@@ -652,11 +662,12 @@ async def get_comments(
     page_id: Annotated[
         str,
         Field(
+            pattern=CONFLUENCE_ID_PATTERN,
             description=(
                 "Confluence page ID (numeric ID, can be parsed from URL, "
                 "e.g. from 'https://example.atlassian.net/wiki/spaces/TEAM/pages/123456789/Page+Title' "
                 "-> '123456789')"
-            )
+            ),
         ),
     ],
 ) -> str:
@@ -693,12 +704,13 @@ async def get_labels(
     page_id: Annotated[
         str,
         Field(
+            pattern=CONFLUENCE_ID_PATTERN,
             description=(
                 "Confluence content ID (page, blog post, or attachment). "
                 "For pages: numeric ID from URL (e.g., '123456789'). "
                 "For attachments: ID with 'att' prefix (e.g., 'att123456789'). "
                 "Works with any Confluence content type that supports labels."
-            )
+            ),
         ),
     ],
 ) -> str:
@@ -727,12 +739,13 @@ async def add_label(
     page_id: Annotated[
         str,
         Field(
+            pattern=CONFLUENCE_ID_PATTERN,
             description=(
                 "Confluence content ID to label. "
                 "For pages/blogs: numeric ID (e.g., '123456789'). "
                 "For attachments: ID with 'att' prefix (e.g., 'att123456789'). "
                 "Use get_attachments to find attachment IDs."
-            )
+            ),
         ),
     ],
     name: Annotated[
@@ -799,6 +812,7 @@ async def create_page(
     parent_id: Annotated[
         str | None,
         Field(
+            pattern=OPTIONAL_CONFLUENCE_ID_PATTERN,
             description="(Optional) parent page ID. If provided, this page will be created as a child of the specified page",
             default=None,
         ),
@@ -966,7 +980,12 @@ async def create_page(
 @check_write_access
 async def update_page(
     ctx: Context,
-    page_id: Annotated[str, Field(description="The ID of the page to update")],
+    page_id: Annotated[
+        str,
+        Field(
+            pattern=CONFLUENCE_ID_PATTERN, description="The ID of the page to update"
+        ),
+    ],
     title: Annotated[str, Field(description="The new title of the page")],
     content: Annotated[
         str | None,
@@ -988,7 +1007,11 @@ async def update_page(
     ] = None,
     parent_id: Annotated[
         str | None,
-        Field(description="Optional the new parent page ID", default=None),
+        Field(
+            pattern=OPTIONAL_CONFLUENCE_ID_PATTERN,
+            description="Optional the new parent page ID",
+            default=None,
+        ),
         BeforeValidator(lambda x: str(x) if x is not None else None),
     ] = None,
     content_format: Annotated[
@@ -1146,7 +1169,12 @@ async def update_page(
 @check_write_access
 async def update_page_section(
     ctx: Context,
-    page_id: Annotated[str, Field(description="The ID of the page to update")],
+    page_id: Annotated[
+        str,
+        Field(
+            pattern=CONFLUENCE_ID_PATTERN, description="The ID of the page to update"
+        ),
+    ],
     heading_text: Annotated[
         str,
         Field(
@@ -1253,7 +1281,12 @@ async def update_page_section(
 @check_write_access
 async def delete_page(
     ctx: Context,
-    page_id: Annotated[str, Field(description="The ID of the page to delete")],
+    page_id: Annotated[
+        str,
+        Field(
+            pattern=CONFLUENCE_ID_PATTERN, description="The ID of the page to delete"
+        ),
+    ],
 ) -> str:
     """Delete an existing Confluence page.
 
@@ -1298,10 +1331,13 @@ async def delete_page(
 @check_write_access
 async def move_page(
     ctx: Context,
-    page_id: Annotated[str, Field(description="ID of the page to move")],
+    page_id: Annotated[
+        str, Field(pattern=CONFLUENCE_ID_PATTERN, description="ID of the page to move")
+    ],
     target_parent_id: Annotated[
         str | None,
         Field(
+            pattern=OPTIONAL_CONFLUENCE_ID_PATTERN,
             description=(
                 "Target parent page ID. If omitted with target_space_key, "
                 "moves to space root."
@@ -1369,7 +1405,11 @@ async def move_page(
 async def add_comment(
     ctx: Context,
     page_id: Annotated[
-        str, Field(description="The ID of the page to add a comment to")
+        str,
+        Field(
+            pattern=CONFLUENCE_ID_PATTERN,
+            description="The ID of the page to add a comment to",
+        ),
     ],
     body: Annotated[
         str,
@@ -1443,7 +1483,11 @@ async def add_comment(
 async def reply_to_comment(
     ctx: Context,
     comment_id: Annotated[
-        str, Field(description="The ID of the parent comment to reply to")
+        str,
+        Field(
+            pattern=CONFLUENCE_ID_PATTERN,
+            description="The ID of the parent comment to reply to",
+        ),
     ],
     body: Annotated[
         str,
@@ -1516,7 +1560,11 @@ async def reply_to_comment(
 async def get_inline_comments(
     ctx: Context,
     page_id: Annotated[
-        str, Field(description="The ID of the page to get inline comments from")
+        str,
+        Field(
+            pattern=CONFLUENCE_ID_PATTERN,
+            description="The ID of the page to get inline comments from",
+        ),
     ],
 ) -> str:
     """Get all inline comments for a Confluence page.
@@ -1569,7 +1617,11 @@ async def get_inline_comments(
 async def add_inline_comment(
     ctx: Context,
     page_id: Annotated[
-        str, Field(description="The ID of the page to add the inline comment to")
+        str,
+        Field(
+            pattern=CONFLUENCE_ID_PATTERN,
+            description="The ID of the page to add the inline comment to",
+        ),
     ],
     body: Annotated[
         str,
@@ -1786,11 +1838,12 @@ async def get_page_history(
     page_id: Annotated[
         str,
         Field(
+            pattern=CONFLUENCE_ID_PATTERN,
             description=(
                 "Confluence page ID (numeric ID, can be found in the page URL). "
                 "For example, in 'https://example.atlassian.net/wiki/spaces/TEAM/pages/123456789/Page+Title', "
                 "the page ID is '123456789'."
-            )
+            ),
         ),
     ],
     version: Annotated[
@@ -1869,11 +1922,12 @@ async def get_page_diff(
     page_id: Annotated[
         str,
         Field(
+            pattern=CONFLUENCE_ID_PATTERN,
             description=(
                 "Confluence page ID (numeric ID, can be found in the page URL). "
                 "For example, in 'https://example.atlassian.net/wiki/spaces/TEAM/"
                 "pages/123456789/Page+Title', the page ID is '123456789'."
-            )
+            ),
         ),
     ],
     from_version: Annotated[
@@ -1947,11 +2001,12 @@ async def get_page_views(
     page_id: Annotated[
         str,
         Field(
+            pattern=CONFLUENCE_ID_PATTERN,
             description=(
                 "Confluence page ID (numeric ID, can be found in the page URL). "
                 "For example, in 'https://example.atlassian.net/wiki/spaces/TEAM/pages/123456789/Page+Title', "
                 "the page ID is '123456789'."
-            )
+            ),
         ),
     ],
     include_title: Annotated[
@@ -2019,11 +2074,12 @@ async def upload_attachment(
     content_id: Annotated[
         str,
         Field(
+            pattern=CONFLUENCE_ID_PATTERN,
             description=(
                 "The ID of the Confluence content (page or blog post) to attach the file to. "
                 "Page IDs can be found in the page URL or by using the search/get_page tools. "
                 "Example: '123456789'"
-            )
+            ),
         ),
     ],
     file_path: Annotated[
@@ -2167,11 +2223,12 @@ async def upload_attachments(
     content_id: Annotated[
         str,
         Field(
+            pattern=CONFLUENCE_ID_PATTERN,
             description=(
                 "The ID of the Confluence content (page or blog post) to attach files to. "
                 "Example: '123456789'. If uploading multiple files with the same names, "
                 "new versions will be created automatically."
-            )
+            ),
         ),
     ],
     file_paths: Annotated[
@@ -2266,10 +2323,11 @@ async def get_attachments(
     content_id: Annotated[
         str,
         Field(
+            pattern=CONFLUENCE_ID_PATTERN,
             description=(
                 "The ID of the Confluence content (page or blog post) to list attachments for. "
                 "Example: '123456789'"
-            )
+            ),
         ),
     ],
     start: Annotated[
@@ -2542,10 +2600,11 @@ async def download_content_attachments(
     content_id: Annotated[
         str,
         Field(
+            pattern=CONFLUENCE_ID_PATTERN,
             description=(
                 "The ID of the Confluence content (page or blog post) to download attachments from. "
                 "Example: '123456789'"
-            )
+            ),
         ),
     ],
 ) -> list[TextContent | EmbeddedResource]:
@@ -2745,10 +2804,11 @@ async def get_page_images(
     content_id: Annotated[
         str,
         Field(
+            pattern=CONFLUENCE_ID_PATTERN,
             description=(
                 "The ID of the Confluence page or blog post to retrieve "
                 "images from. Example: '123456789'"
-            )
+            ),
         ),
     ],
 ) -> list[TextContent | ImageContent]:
@@ -2961,7 +3021,10 @@ async def get_page_template(
     ctx: Context,
     template_id: Annotated[
         str,
-        Field(description="The ID of the template to retrieve."),
+        Field(
+            pattern=TEMPLATE_ID_PATTERN,
+            description="The ID of the template to retrieve.",
+        ),
     ],
 ) -> str:
     """Get a Cloud page template by ID, including its storage-format body."""
@@ -3007,11 +3070,15 @@ async def create_page_from_template(
     ],
     template_id: Annotated[
         str,
-        Field(description="ID of the template to use as the page body."),
+        Field(
+            pattern=TEMPLATE_ID_PATTERN,
+            description="ID of the template to use as the page body.",
+        ),
     ],
     parent_id: Annotated[
         str | None,
         Field(
+            pattern=OPTIONAL_CONFLUENCE_ID_PATTERN,
             default=None,
             description="Optional ID of the parent page.",
         ),
@@ -3049,7 +3116,9 @@ async def create_page_from_template(
 )
 async def get_page_restrictions(
     ctx: Context,
-    page_id: Annotated[str, Field(description="The ID of the page")],
+    page_id: Annotated[
+        str, Field(pattern=CONFLUENCE_ID_PATTERN, description="The ID of the page")
+    ],
 ) -> str:
     """Get view and edit restrictions for a Confluence page.
 
@@ -3081,7 +3150,12 @@ async def get_page_restrictions(
 @check_write_access
 async def set_page_restrictions(
     ctx: Context,
-    page_id: Annotated[str, Field(description="The ID of the page to restrict")],
+    page_id: Annotated[
+        str,
+        Field(
+            pattern=CONFLUENCE_ID_PATTERN, description="The ID of the page to restrict"
+        ),
+    ],
     read_users: Annotated[
         list[str] | None,
         Field(
@@ -3163,7 +3237,10 @@ async def set_page_restrictions(
 @check_write_access
 async def copy_page(
     ctx: Context,
-    source_page_id: Annotated[str, Field(description="The ID of the page to copy")],
+    source_page_id: Annotated[
+        str,
+        Field(pattern=CONFLUENCE_ID_PATTERN, description="The ID of the page to copy"),
+    ],
     destination_space_key: Annotated[
         str,
         Field(description="Space key for the new page (e.g. 'DEV', 'TEAM')"),
@@ -3172,6 +3249,7 @@ async def copy_page(
     destination_parent_id: Annotated[
         str | None,
         Field(
+            pattern=OPTIONAL_CONFLUENCE_ID_PATTERN,
             description=(
                 "(Optional) Parent page ID in the destination space. "
                 "When omitted the page is created at the space root."
@@ -3236,10 +3314,11 @@ async def check_content_permissions(
     content_id: Annotated[
         str,
         Field(
+            pattern=CONFLUENCE_ID_PATTERN,
             description=(
                 "Confluence content ID (page, blog post, comment, or attachment). "
                 "Example: '123456789'"
-            )
+            ),
         ),
     ],
     user_identifier: Annotated[
@@ -3301,12 +3380,13 @@ async def get_space_permissions(
     space_id: Annotated[
         str,
         Field(
+            pattern=CONFLUENCE_ID_PATTERN,
             description=(
                 "Numeric ID of the Confluence space. This is the internal space ID, "
                 "not the space key. Example: '98304'. You can find the space ID from "
                 "the Confluence REST API (GET /wiki/api/v2/spaces) or from the "
                 "space URL."
-            )
+            ),
         ),
     ],
     limit: Annotated[

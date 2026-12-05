@@ -239,3 +239,100 @@ class TestPermissionsMixin:
         assert permissions_mixin._permissions_rest_base_url() == (
             "https://api.atlassian.com/ex/confluence/cloud-id"
         )
+
+    # ---- response shape ----
+
+    def test_check_content_permissions_keeps_only_has_permission(
+        self, permissions_mixin
+    ):
+        """Extra upstream fields never reach the client."""
+        mock_response = MagicMock()
+        mock_response.json.return_value = {
+            "hasPermission": True,
+            "body": {"storage": {"value": "<p>secret</p>"}},
+            "accountId": "5b10a2844c20165700ede21g",
+        }
+        permissions_mixin.confluence._session.post.return_value = mock_response
+
+        result = permissions_mixin.check_content_permissions(
+            content_id="1", user_identifier="u", operation="read"
+        )
+
+        assert result == {"hasPermission": True}
+
+    @pytest.mark.parametrize(
+        "payload",
+        [{}, {"hasPermission": "yes"}, {"hasPermission": 1}, [], "x", None],
+    )
+    def test_check_content_permissions_fails_closed_on_unexpected_shape(
+        self, permissions_mixin, payload
+    ):
+        mock_response = MagicMock()
+        mock_response.json.return_value = payload
+        permissions_mixin.confluence._session.post.return_value = mock_response
+
+        with pytest.raises(ValueError, match="Unexpected response shape"):
+            permissions_mixin.check_content_permissions(
+                content_id="1", user_identifier="u", operation="read"
+            )
+
+    def test_get_space_permissions_keeps_only_documented_fields(
+        self, permissions_mixin
+    ):
+        """Page content and stray identifiers are dropped from the answer."""
+        mock_response = MagicMock()
+        mock_response.json.return_value = {
+            "results": [
+                {
+                    "id": "p1",
+                    "principal": {
+                        "type": "user",
+                        "id": "acc-1",
+                        "email": "a@example.invalid",
+                    },
+                    "operation": {"key": "read", "targetType": "space"},
+                    "body": {"storage": {"value": "<p>secret</p>"}},
+                }
+            ],
+            "_links": {"next": "/wiki/api/v2/spaces/1/permissions?cursor=c"},
+            "accountId": "5b10a2844c20165700ede21g",
+            "body": {"storage": {"value": "<p>secret</p>"}},
+        }
+        permissions_mixin.confluence._session.get.return_value = mock_response
+
+        result = permissions_mixin.get_space_permissions(space_id="1")
+
+        assert result == {
+            "results": [
+                {
+                    "id": "p1",
+                    "principal": {"type": "user", "id": "acc-1"},
+                    "operation": {"key": "read", "targetType": "space"},
+                }
+            ],
+            "_links": {"next": "/wiki/api/v2/spaces/1/permissions?cursor=c"},
+        }
+
+    @pytest.mark.parametrize(
+        "payload",
+        [{}, {"results": "x"}, {"results": ["x"]}, {"results": [[]]}, [], None],
+    )
+    def test_get_space_permissions_fails_closed_on_unexpected_shape(
+        self, permissions_mixin, payload
+    ):
+        mock_response = MagicMock()
+        mock_response.json.return_value = payload
+        permissions_mixin.confluence._session.get.return_value = mock_response
+
+        with pytest.raises(ValueError, match="Unexpected response shape"):
+            permissions_mixin.get_space_permissions(space_id="1")
+
+    def test_get_space_permissions_drops_an_external_next_link(self, permissions_mixin):
+        mock_response = MagicMock()
+        mock_response.json.return_value = {
+            "results": [],
+            "_links": {"next": "https://evil.example.invalid/x"},
+        }
+        permissions_mixin.confluence._session.get.return_value = mock_response
+
+        assert permissions_mixin.get_space_permissions(space_id="1") == {"results": []}

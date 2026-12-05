@@ -4,6 +4,7 @@ import logging
 from typing import Any
 
 from ..models.confluence import ConfluenceLabel
+from ..utils.urls import single_segment_ids
 from .client import ConfluenceClient
 from .v2_adapter import ConfluenceV2Adapter
 
@@ -30,6 +31,7 @@ class LabelsMixin(ConfluenceClient):
             )
         return None
 
+    @single_segment_ids("page_id")
     def get_page_labels(self, page_id: str) -> list[ConfluenceLabel]:
         """
         Get all labels for a specific page.
@@ -70,6 +72,7 @@ class LabelsMixin(ConfluenceClient):
                 f"Failed fetching labels from page {page_id}: {str(e)}"
             ) from e
 
+    @single_segment_ids("page_id")
     def add_page_label(self, page_id: str, name: str) -> list[ConfluenceLabel]:
         """
         Add a label to a Confluence page.

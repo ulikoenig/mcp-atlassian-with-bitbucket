@@ -24,7 +24,11 @@ from ..utils.media import (
     read_capped,
 )
 from ..utils.ssrf_adapter import ensure_attachment_origin
-from ..utils.urls import resolve_relative_url
+from ..utils.urls import (
+    path_segment,
+    resolve_relative_url,
+    single_segment_ids,
+)
 from .client import ConfluenceClient
 from .protocols import AttachmentsOperationsProto
 from .v2_adapter import ConfluenceV2Adapter
@@ -35,7 +39,7 @@ logger = logging.getLogger("mcp-confluence")
 #: Confluence attachment IDs: ``att`` followed by digits, or bare digits.
 #: Anything else (``/``, ``..``, ``%2F``, ``?``) would be interpolated into an
 #: authenticated REST URL and could reach endpoints the tool never intends.
-ATTACHMENT_ID_PATTERN = r"^(att)?\d+$"
+ATTACHMENT_ID_PATTERN = r"^(att)?[0-9]{1,32}$"
 _ATTACHMENT_ID_RE = re.compile(ATTACHMENT_ID_PATTERN)
 
 #: How much of an error response body is kept in an upload error message.
@@ -145,6 +149,7 @@ class AttachmentsMixin(ConfluenceClient, AttachmentsOperationsProto):
             url, (self.config.url, getattr(self.confluence, "url", None))
         )
 
+    @single_segment_ids("attachment_id", "content_id")
     def _resolve_attachment_download_url(
         self,
         download_url: str | None,
@@ -207,8 +212,8 @@ class AttachmentsMixin(ConfluenceClient, AttachmentsOperationsProto):
         # /download/attachments/... paths. See:
         # https://developer.atlassian.com/cloud/confluence/rest/v1/api-group-content---attachments/
         v1_url = (
-            f"{base}/rest/api/content/{content_id}"
-            f"/child/attachment/{attachment_id}/download"
+            f"{base}/rest/api/content/{path_segment(content_id)}"
+            f"/child/attachment/{path_segment(attachment_id)}/download"
         )
         # Keep only the documented ``version`` query param (the endpoint honours
         # it) so a version-specific link still resolves to that version; drop the
@@ -218,6 +223,7 @@ class AttachmentsMixin(ConfluenceClient, AttachmentsOperationsProto):
             v1_url = f"{v1_url}?{urllib.parse.urlencode({'version': version})}"
         return v1_url
 
+    @single_segment_ids("content_id")
     def upload_attachment(
         self,
         content_id: str,
@@ -295,6 +301,7 @@ class AttachmentsMixin(ConfluenceClient, AttachmentsOperationsProto):
             logger.error(f"Error uploading attachment: {error_msg}")
             return {"success": False, "error": error_msg}
 
+    @single_segment_ids("content_id")
     def upload_attachments(
         self,
         content_id: str,
@@ -356,6 +363,7 @@ class AttachmentsMixin(ConfluenceClient, AttachmentsOperationsProto):
             "failed": failed,
         }
 
+    @single_segment_ids("content_id")
     def upload_attachment_from_content(
         self,
         content_id: str,
@@ -548,6 +556,7 @@ class AttachmentsMixin(ConfluenceClient, AttachmentsOperationsProto):
             logger.error(f"Error downloading attachment: {str(e)}")
             return False
 
+    @single_segment_ids("content_id")
     def download_content_attachments(
         self, content_id: str, target_dir: str
     ) -> dict[str, Any]:
@@ -651,6 +660,7 @@ class AttachmentsMixin(ConfluenceClient, AttachmentsOperationsProto):
             "failed": failed,
         }
 
+    @single_segment_ids("content_id")
     def get_content_attachments(
         self,
         content_id: str,
@@ -741,6 +751,7 @@ class AttachmentsMixin(ConfluenceClient, AttachmentsOperationsProto):
             logger.error(f"Error getting attachments: {error_msg}")
             return {"success": False, "error": error_msg}
 
+    @single_segment_ids("content_id")
     def _upload_attachment_direct(
         self,
         content_id: str,
@@ -778,6 +789,7 @@ class AttachmentsMixin(ConfluenceClient, AttachmentsOperationsProto):
             # Propagate error details instead of swallowing them
             raise
 
+    @single_segment_ids("content_id")
     def _upload_attachment_from_bytes(
         self,
         content_id: str,
@@ -814,6 +826,7 @@ class AttachmentsMixin(ConfluenceClient, AttachmentsOperationsProto):
             )
             raise
 
+    @single_segment_ids("content_id")
     def _find_attachments_by_filename(
         self,
         content_id: str,
@@ -849,6 +862,7 @@ class AttachmentsMixin(ConfluenceClient, AttachmentsOperationsProto):
         att_list.raise_for_status()
         return att_list.json().get("results", [])
 
+    @single_segment_ids("content_id")
     def _send_attachment_request(
         self,
         content_id: str,
@@ -897,7 +911,7 @@ class AttachmentsMixin(ConfluenceClient, AttachmentsOperationsProto):
         )
 
         base_url = self._rest_base_url()
-        url = f"{base_url}/rest/api/content/{content_id}/child/attachment"
+        url = f"{base_url}/rest/api/content/{path_segment(content_id)}/child/attachment"
 
         # Server/DC requires "no-check" (with hyphen) to bypass XSRF validation.
         headers = {"X-Atlassian-Token": "no-check"}
@@ -931,8 +945,8 @@ class AttachmentsMixin(ConfluenceClient, AttachmentsOperationsProto):
                     file_obj.seek(0)
                 att_id = att_results[0]["id"]
                 update_url = (
-                    f"{base_url}/rest/api/content/{content_id}"
-                    f"/child/attachment/{att_id}/data"
+                    f"{base_url}/rest/api/content/{path_segment(content_id)}"
+                    f"/child/attachment/{path_segment(att_id)}/data"
                 )
                 response = self.confluence._session.post(
                     update_url,
@@ -962,6 +976,7 @@ class AttachmentsMixin(ConfluenceClient, AttachmentsOperationsProto):
                 attachment[_COMMENT_WARNING_KEY] = warning
         return attachment
 
+    @single_segment_ids("content_id")
     def _set_attachment_comment(
         self,
         content_id: str,
@@ -986,8 +1001,8 @@ class AttachmentsMixin(ConfluenceClient, AttachmentsOperationsProto):
         try:
             validate_attachment_id(str(attachment_id))
             response = self.confluence._session.put(
-                f"{self._rest_base_url()}/rest/api/content/{content_id}"
-                f"/child/attachment/{attachment_id}",
+                f"{self._rest_base_url()}/rest/api/content/{path_segment(content_id)}"
+                f"/child/attachment/{path_segment(attachment_id)}",
                 json={
                     "id": attachment_id,
                     "type": "attachment",
@@ -1008,6 +1023,7 @@ class AttachmentsMixin(ConfluenceClient, AttachmentsOperationsProto):
             return f"The attachment was uploaded but its comment was not set: {e}"
         return None
 
+    @single_segment_ids("attachment_id")
     def delete_attachment(self, attachment_id: str) -> dict[str, Any]:
         """
         Delete an attachment by ID.
@@ -1039,7 +1055,7 @@ class AttachmentsMixin(ConfluenceClient, AttachmentsOperationsProto):
                 )
                 # Use v1 API endpoint for deletion
                 base_url = self._rest_base_url()
-                url = f"{base_url}/rest/api/content/{attachment_id}"
+                url = f"{base_url}/rest/api/content/{path_segment(attachment_id)}"
                 response = self.confluence._session.delete(url)
                 response.raise_for_status()
 

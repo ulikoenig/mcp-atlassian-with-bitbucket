@@ -16,6 +16,7 @@ from ..privacy.personal_space import hide_owner_title
 from ..privacy.runtime import is_identity_privacy_runtime_active
 from ..utils.decorators import handle_auth_errors
 from ..utils.pagination import clamp_limit
+from ..utils.urls import path_segment, single_segment_ids
 from .client import ConfluenceClient
 from .utils import emoji_to_hex_id, extract_emoji_from_property
 from .v2_adapter import ConfluenceV2Adapter
@@ -171,6 +172,7 @@ class PagesMixin(ConfluenceClient):
         item_type = item.get("type", "page")
         return item_type == "page" or (include_folders and item_type == "folder")
 
+    @single_segment_ids("page_id")
     def _get_v2_page_children_items(
         self,
         v2_adapter: ConfluenceV2Adapter,
@@ -265,6 +267,7 @@ class PagesMixin(ConfluenceClient):
         return enriched_items
 
     @handle_auth_errors("Confluence API")
+    @single_segment_ids("page_id")
     def get_page_content(
         self, page_id: str, *, convert_to_markdown: bool = True
     ) -> ConfluencePage:
@@ -358,6 +361,7 @@ class PagesMixin(ConfluenceClient):
             raise Exception(f"Error retrieving page content: {str(e)}") from e
 
     @handle_auth_errors("Confluence API")
+    @single_segment_ids("page_id")
     def get_page_ancestors(self, page_id: str) -> list[ConfluencePage]:
         """
         Get ancestors (parent pages) of a specific page.
@@ -394,6 +398,7 @@ class PagesMixin(ConfluenceClient):
             logger.debug("Full exception details:", exc_info=True)
             return []
 
+    @single_segment_ids("page_id")
     def _get_page_emoji(self, page_id: str) -> str | None:
         """Get the page title emoji from content properties.
 
@@ -434,6 +439,7 @@ class PagesMixin(ConfluenceClient):
             logger.debug(f"Error fetching emoji for page {page_id}: {str(e)}")
             return None
 
+    @single_segment_ids("page_id", "property_key")
     def _set_single_property(
         self, page_id: str, property_key: str, value: str | None
     ) -> bool:
@@ -516,6 +522,7 @@ class PagesMixin(ConfluenceClient):
             )
             return False
 
+    @single_segment_ids("page_id")
     def _set_page_emoji(self, page_id: str, emoji: str | None) -> bool:
         """Set or remove the page title emoji.
 
@@ -561,6 +568,7 @@ class PagesMixin(ConfluenceClient):
             logger.warning(f"Error setting emoji for page {page_id}: {str(e)}")
             return False
 
+    @single_segment_ids("page_id")
     def _get_page_width(self, page_id: str) -> str | None:
         """Get the page layout width from content properties.
 
@@ -600,6 +608,7 @@ class PagesMixin(ConfluenceClient):
             logger.debug(f"Error fetching page width for page {page_id}: {str(e)}")
             return None
 
+    @single_segment_ids("page_id")
     def _set_page_width(self, page_id: str, width: str | None) -> bool:
         """Set the page layout width.
 
@@ -790,6 +799,7 @@ class PagesMixin(ConfluenceClient):
 
         return page_models
 
+    @single_segment_ids("parent_id")
     def create_page(
         self,
         space_key: str,
@@ -911,6 +921,7 @@ class PagesMixin(ConfluenceClient):
                 f"Failed to create page '{title}' in space {space_key}: {str(e)}"
             ) from e
 
+    @single_segment_ids("page_id")
     def _read_back_created_page(self, page_id: str) -> ConfluencePage:
         """Read a page that was just created.
 
@@ -933,6 +944,7 @@ class PagesMixin(ConfluenceClient):
                 time.sleep(_READ_BACK_DELAY_SECONDS)
         raise AssertionError("unreachable")  # pragma: no cover
 
+    @single_segment_ids("page_id", "parent_id")
     def update_page(
         self,
         page_id: str,
@@ -1051,6 +1063,7 @@ class PagesMixin(ConfluenceClient):
             logger.error(f"Error updating page {page_id}: {str(e)}")
             raise Exception(f"Failed to update page {page_id}: {str(e)}") from e
 
+    @single_segment_ids("page_id")
     def update_page_section(
         self,
         page_id: str,
@@ -1206,6 +1219,7 @@ class PagesMixin(ConfluenceClient):
             version_comment=version_comment,
         )
 
+    @single_segment_ids("page_id")
     def get_page_children(
         self,
         page_id: str,
@@ -1519,6 +1533,7 @@ class PagesMixin(ConfluenceClient):
             logger.error(f"Error fetching page tree for space '{space_key}': {e}")
             raise Exception(f"Failed to fetch page tree: {e}") from e
 
+    @single_segment_ids("page_id")
     def delete_page(self, page_id: str) -> bool:
         """
         Delete a Confluence page by its ID.
@@ -1573,6 +1588,7 @@ class PagesMixin(ConfluenceClient):
             raise Exception(f"Failed to delete page {page_id}: {str(e)}") from e
 
     @handle_auth_errors("Confluence API")
+    @single_segment_ids("page_id")
     def get_page_history(
         self,
         page_id: str,
@@ -1666,6 +1682,7 @@ class PagesMixin(ConfluenceClient):
             raise Exception(f"Error getting page history: {str(e)}") from e
 
     @handle_auth_errors("Confluence API")
+    @single_segment_ids("page_id", "target_parent_id")
     def move_page(
         self,
         page_id: str,
@@ -1748,6 +1765,7 @@ class PagesMixin(ConfluenceClient):
             logger.error(f"Error moving page {page_id}: {str(e)}")
             raise Exception(f"Failed to move page {page_id}: {str(e)}") from e
 
+    @single_segment_ids("page_id", "target_parent_id")
     def _verify_page_moved(
         self,
         page_id: str,
@@ -1791,6 +1809,7 @@ class PagesMixin(ConfluenceClient):
             )
 
     @handle_auth_errors("Confluence API")
+    @single_segment_ids("page_id")
     def get_page_version_diff(
         self,
         page_id: str,
@@ -1840,6 +1859,7 @@ class PagesMixin(ConfluenceClient):
         }
 
     @handle_auth_errors("Confluence API")
+    @single_segment_ids("source_page_id", "destination_parent_id")
     def copy_page(
         self,
         source_page_id: str,
@@ -1886,7 +1906,7 @@ class PagesMixin(ConfluenceClient):
                 }
                 result = self.confluence.post(
                     f"{self._v1_rest_base_url()}/rest/api/content/"
-                    f"{source_page_id}/copy",
+                    f"{path_segment(source_page_id)}/copy",
                     data=payload,
                     absolute=True,
                 )

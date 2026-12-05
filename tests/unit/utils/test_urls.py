@@ -10,9 +10,13 @@ import requests
 
 from mcp_atlassian_with_bitbucket_and_privacy.utils.urls import (
     _check_ip_address,
+    ensure_single_segment_id,
     is_atlassian_cloud_url,
     make_ssrf_redirect_hook,
+    path_segment,
     resolve_relative_url,
+    single_segment_ids,
+    validate_confluence_id,
     validate_url_for_ssrf,
 )
 
@@ -579,3 +583,70 @@ def test_dependencies_redirect_hook_error_is_constant() -> None:
         )(response)
 
     assert str(excinfo.value) == "Redirect blocked (SSRF): the URL is not allowed"
+
+
+@pytest.mark.parametrize("value", ["1", "123456", "att123456", "9" * 32])
+def test_validate_confluence_id_accepts_confluence_ids(value: str) -> None:
+    assert validate_confluence_id(value) == value
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["", "att", "1/2", "1?x", "1#x", "1%2F2", " 1", "1\n", "..", "١٢٣", "9" * 33],
+)
+def test_validate_confluence_id_refuses_everything_else(value: str) -> None:
+    with pytest.raises(ValueError, match="page_id"):
+        validate_confluence_id(value, "page_id")
+
+
+@pytest.mark.parametrize("value", ["1", "att-1", "source_123", "a.b~c", "x" * 128])
+def test_ensure_single_segment_id_accepts_plain_segments(value: str) -> None:
+    assert ensure_single_segment_id(value) == value
+
+
+@pytest.mark.parametrize(
+    "value",
+    [".", "..", "", "a/b", "a?b", "a#b", "a%2Fb", "a b", "a\\b", "a;b", "x" * 129],
+)
+def test_ensure_single_segment_id_refuses_structure(value: str) -> None:
+    with pytest.raises(ValueError, match="path segment"):
+        ensure_single_segment_id(value)
+
+
+def test_single_segment_ids_checks_named_arguments_before_the_call() -> None:
+    calls: list[tuple[object, ...]] = []
+
+    @single_segment_ids("page_id", "others")
+    def method(self: object, page_id: str, *, others: list[str] | None = None) -> str:
+        calls.append((page_id, others))
+        return page_id
+
+    assert method(object(), "1", others=["2", "3"]) == "1"
+    assert method(object(), "", others=None) == ""  # unset: the callee reports it
+    for args, kwargs in (
+        (("1/x",), {}),
+        (("1",), {"others": ["2", "3?x"]}),
+        (("..",), {}),
+    ):
+        with pytest.raises(ValueError, match="path segment"):
+            method(object(), *args, **kwargs)
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize("value", [".", "..", " .. "])
+def test_path_segment_refuses_dot_segments(value: str) -> None:
+    with pytest.raises(ValueError, match="dot segment"):
+        path_segment(value)
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("a/b", "a%2Fb"),
+        ("1?x#y", "1%3Fx%23y"),
+        ("%2e%2e", "%252e%252e"),
+        ("...", "..."),
+    ],
+)
+def test_path_segment_encodes_everything_else(value: str, expected: str) -> None:
+    assert path_segment(value) == expected

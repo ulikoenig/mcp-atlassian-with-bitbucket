@@ -519,7 +519,7 @@ async def test_confluence_cloud_move_sends_the_rest_position(
     ]
 
 
-def test_confluence_adapter_move_encodes_ids_and_rejects_unknown_position(
+def test_confluence_adapter_move_refuses_bad_ids_and_unknown_position(
     wire: Callable[[Router], Sent],
 ) -> None:
     sent = wire(_confluence_router)
@@ -527,10 +527,14 @@ def test_confluence_adapter_move_encodes_ids_and_rejects_unknown_position(
     assert adapter is not None
     with pytest.raises(ValueError):
         adapter.move_page(page_id="111", position="append/999", target_id="222")
+    with pytest.raises(ValueError):
+        adapter.move_page(page_id="1/x", position="append", target_id="222")
+    with pytest.raises(ValueError):
+        adapter.move_page(page_id="111", position="append", target_id="2?y")
     assert sent == []
-    adapter.move_page(page_id="1/x", position="append", target_id="2?y")
+    adapter.move_page(page_id="111", position="append", target_id="222")
     assert sent == [
-        ("PUT", "/ex/confluence/cid-0000/rest/api/content/1%2Fx/move/append/2%3Fy")
+        ("PUT", "/ex/confluence/cid-0000/rest/api/content/111/move/append/222")
     ]
 
 
@@ -559,3 +563,411 @@ async def test_confluence_server_move_sends_the_action_position(
     posts = [p for m, p in sent if m == "POST" and "movepage.action" in p]
     assert len(posts) == 1, sent
     assert f"position={action_position}" in posts[0]
+
+
+# --- Confluence ids -------------------------------------------------------------
+
+
+def _confluence_cloud_basic() -> ConfluenceFetcher:
+    """Cloud fetcher without a spaces allowlist (the default deployment)."""
+    return ConfluenceFetcher(
+        config=ConfluenceConfig(
+            url="https://example.atlassian.net/wiki",
+            auth_type="basic",
+            username="u@example.invalid",
+            api_token="dummy",
+        )
+    )
+
+
+def _confluence_cloud_oauth_open() -> ConfluenceFetcher:
+    return ConfluenceFetcher(
+        config=ConfluenceConfig(
+            url="https://example.atlassian.net/wiki",
+            auth_type="oauth",
+            oauth_config=BYOAccessTokenOAuthConfig(
+                cloud_id="cid-0000", access_token="dummy-token"
+            ),
+        )
+    )
+
+
+async def _call_confluence(
+    fetcher: ConfluenceFetcher, tool: str, args: dict[str, Any]
+) -> Any:
+    with patch(
+        "mcp_atlassian_with_bitbucket_and_privacy.servers.confluence.get_confluence_fetcher",
+        AsyncMock(return_value=fetcher),
+    ):
+        async with Client(transport=FastMCPTransport(confluence_mcp)) as client:
+            return await client.call_tool(tool, args)
+
+
+_BAD_CONFLUENCE_IDS = [
+    "../../x",
+    "123/permission",
+    "123?expand=body",
+    "123#x",
+    "123%2Fx",
+    "..%2F..%2Fx",
+    " 123",
+    "123\n",
+    "١٢٣",
+    "att",
+    "1" * 33,
+]
+
+# (tool, other required arguments, id parameter)
+_CONFLUENCE_ID_TOOLS = [
+    pytest.param("get_page_children", {}, "parent_id", id="get_page_children"),
+    pytest.param("get_comments", {}, "page_id", id="get_comments"),
+    pytest.param("get_labels", {}, "page_id", id="get_labels"),
+    pytest.param("add_label", {"name": "x"}, "page_id", id="add_label"),
+    pytest.param("update_page", {"title": "t"}, "page_id", id="update_page"),
+    pytest.param(
+        "update_page_section",
+        {"heading_text": "h", "new_content": "c"},
+        "page_id",
+        id="update_page_section",
+    ),
+    pytest.param("delete_page", {}, "page_id", id="delete_page"),
+    pytest.param("move_page", {"target_parent_id": "222"}, "page_id", id="move_page"),
+    pytest.param("add_comment", {"body": "b"}, "page_id", id="add_comment"),
+    pytest.param(
+        "reply_to_comment", {"body": "b"}, "comment_id", id="reply_to_comment"
+    ),
+    pytest.param("get_inline_comments", {}, "page_id", id="get_inline_comments"),
+    pytest.param(
+        "add_inline_comment",
+        {"body": "b", "text_selection": "t"},
+        "page_id",
+        id="add_inline_comment",
+    ),
+    pytest.param("get_page_history", {"version": 1}, "page_id", id="history"),
+    pytest.param(
+        "get_page_diff", {"from_version": 1, "to_version": 2}, "page_id", id="diff"
+    ),
+    pytest.param("get_page_views", {}, "page_id", id="get_page_views"),
+    pytest.param("upload_attachment", {}, "content_id", id="upload_attachment"),
+    pytest.param(
+        "upload_attachments",
+        {"file_paths": "a.txt"},
+        "content_id",
+        id="upload_attachments",
+    ),
+    pytest.param("get_attachments", {}, "content_id", id="get_attachments"),
+    pytest.param(
+        "download_content_attachments",
+        {},
+        "content_id",
+        id="download_content_attachments",
+    ),
+    pytest.param("get_page_images", {}, "content_id", id="get_page_images"),
+    pytest.param("get_page_restrictions", {}, "page_id", id="get_restrictions"),
+    pytest.param("set_page_restrictions", {}, "page_id", id="set_restrictions"),
+    pytest.param(
+        "copy_page",
+        {"destination_space_key": "S", "new_title": "n"},
+        "source_page_id",
+        id="copy_page",
+    ),
+    pytest.param(
+        "check_content_permissions",
+        {"user_identifier": "u", "operation": "read"},
+        "content_id",
+        id="check_content_permissions",
+    ),
+    pytest.param("get_space_permissions", {}, "space_id", id="space_permissions"),
+]
+
+# Optional IDs: an empty string means "not set" and stays accepted.
+_CONFLUENCE_OPTIONAL_ID_TOOLS = [
+    pytest.param(
+        "create_page", {"space_key": "S", "title": "t"}, "parent_id", id="create_page"
+    ),
+    pytest.param(
+        "update_page", {"page_id": "111", "title": "t"}, "parent_id", id="update_page"
+    ),
+    pytest.param("move_page", {"page_id": "111"}, "target_parent_id", id="move_page"),
+    pytest.param(
+        "create_page_from_template",
+        {"space_key": "S", "title": "t", "template_id": "7"},
+        "parent_id",
+        id="create_page_from_template",
+    ),
+    pytest.param(
+        "copy_page",
+        {"source_page_id": "111", "destination_space_key": "S", "new_title": "n"},
+        "destination_parent_id",
+        id="copy_page",
+    ),
+]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("bad", [*_BAD_CONFLUENCE_IDS, ""])
+@pytest.mark.parametrize(("tool", "args", "param"), _CONFLUENCE_ID_TOOLS)
+async def test_confluence_id_argument_is_refused_before_any_request(
+    wire: Callable[[Router], Sent],
+    tool: str,
+    args: dict[str, Any],
+    param: str,
+    bad: str,
+) -> None:
+    sent = wire(_confluence_router)
+    with pytest.raises(ToolError) as refused:
+        await _call_confluence(_confluence_cloud_basic(), tool, {**args, param: bad})
+    assert param in str(refused.value)
+    assert "pattern" in str(refused.value)
+    assert sent == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("bad", _BAD_CONFLUENCE_IDS)
+@pytest.mark.parametrize(("tool", "args", "param"), _CONFLUENCE_OPTIONAL_ID_TOOLS)
+async def test_confluence_optional_id_argument_is_refused_before_any_request(
+    wire: Callable[[Router], Sent],
+    tool: str,
+    args: dict[str, Any],
+    param: str,
+    bad: str,
+) -> None:
+    sent = wire(_confluence_router)
+    with pytest.raises(ToolError) as refused:
+        await _call_confluence(_confluence_cloud_basic(), tool, {**args, param: bad})
+    assert param in str(refused.value)
+    assert sent == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "reference",
+    [
+        "123/permission",
+        "123?expand=body",
+        "https://example.atlassian.net/wiki/x/../../rest/api/space",
+        "not-a-page",
+        "..",
+    ],
+)
+async def test_confluence_get_page_reference_must_resolve_to_a_numeric_id(
+    wire: Callable[[Router], Sent], reference: str
+) -> None:
+    sent = wire(_confluence_router)
+    result = await _call_confluence(
+        _confluence_server(), "get_page", {"page_id": reference}
+    )
+    assert "error" in json.loads(result.content[0].text)
+    assert sent == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("tool", "args", "make", "expected"),
+    [
+        pytest.param(
+            "delete_page",
+            {"page_id": "123456"},
+            _confluence_server,
+            ("DELETE", "/rest/api/content/123456"),
+            id="delete_page",
+        ),
+        pytest.param(
+            "get_space_permissions",
+            {"space_id": "98304"},
+            _confluence_cloud_basic,
+            ("GET", "/wiki/api/v2/spaces/98304/permissions?limit=25"),
+            id="space_permissions",
+        ),
+        pytest.param(
+            "check_content_permissions",
+            {"content_id": "att123456", "user_identifier": "u", "operation": "read"},
+            _confluence_cloud_basic,
+            ("POST", "/wiki/rest/api/content/att123456/permission/check"),
+            id="content_permissions",
+        ),
+        pytest.param(
+            "get_page_views",
+            {"page_id": "123456789012345678"},
+            _confluence_cloud_basic,
+            ("GET", "/wiki/rest/api/analytics/content/123456789012345678/views"),
+            id="page_views-long",
+        ),
+    ],
+)
+async def test_confluence_valid_ids_reach_their_endpoint(
+    wire: Callable[[Router], Sent],
+    tool: str,
+    args: dict[str, Any],
+    make: Callable[[], ConfluenceFetcher],
+    expected: tuple[str, str],
+) -> None:
+    sent = wire(_confluence_router)
+    try:
+        await _call_confluence(make(), tool, args)
+    except ToolError as error:
+        # The canned body may not parse; a schema refusal must not happen.
+        assert "validation error" not in str(error).lower(), error
+    assert expected in sent, sent
+
+
+_BAD_LIBRARY_IDS = ["1/x", "1?x=", "1#x", "..", "1%2Fx", "1\\x"]
+
+
+def _library_calls() -> list[Any]:
+    def server(call: Callable[[ConfluenceFetcher, str], Any]) -> Any:
+        return (_confluence_server, call)
+
+    def cloud(call: Callable[[ConfluenceFetcher, str], Any]) -> Any:
+        return (_confluence_cloud_basic, call)
+
+    def oauth(call: Callable[[ConfluenceFetcher, str], Any]) -> Any:
+        return (_confluence_cloud_oauth_open, call)
+
+    def adapter(f: ConfluenceFetcher) -> Any:
+        assert f._v2_adapter is not None
+        return f._v2_adapter
+
+    calls = {
+        "get_page_content": server(lambda f, i: f.get_page_content(i)),
+        "get_page_ancestors": server(lambda f, i: f.get_page_ancestors(i)),
+        "get_page_children": server(lambda f, i: f.get_page_children(i)),
+        "get_page_history": server(lambda f, i: f.get_page_history(i, 1)),
+        "delete_page": server(lambda f, i: f.delete_page(i)),
+        "update_page": server(lambda f, i: f.update_page(i, "t", "b")),
+        "update_page_parent": server(
+            lambda f, i: f.update_page("111", "t", "b", parent_id=i)
+        ),
+        "create_page_parent": server(
+            lambda f, i: f.create_page("S", "t", "b", parent_id=i)
+        ),
+        "move_page": server(lambda f, i: f.move_page(i, target_parent_id="222")),
+        "move_page_target": server(lambda f, i: f.move_page("111", target_parent_id=i)),
+        "copy_page": server(lambda f, i: f.copy_page(i, "S", "n")),
+        "get_page_comments": server(lambda f, i: f.get_page_comments(i)),
+        "add_comment": server(lambda f, i: f.add_comment(i, "c")),
+        "reply_to_comment": server(lambda f, i: f.reply_to_comment(i, "c")),
+        "get_inline_comments": server(lambda f, i: f.get_inline_comments(i)),
+        "get_page_labels": server(lambda f, i: f.get_page_labels(i)),
+        "add_page_label": server(lambda f, i: f.add_page_label(i, "n")),
+        "get_page_restrictions": server(lambda f, i: f.get_page_restrictions(i)),
+        "set_page_restrictions": server(lambda f, i: f.set_page_restrictions(i)),
+        "get_content_attachments": server(lambda f, i: f.get_content_attachments(i)),
+        "delete_attachment": server(lambda f, i: f.delete_attachment(i)),
+        "get_page_views": cloud(lambda f, i: f.get_page_views(i)),
+        "check_content_permissions": cloud(
+            lambda f, i: f.check_content_permissions(i, "u", "read")
+        ),
+        "get_space_permissions": cloud(lambda f, i: f.get_space_permissions(i)),
+        "v2_get_page": oauth(lambda f, i: adapter(f).get_page(i)),
+        "v2_delete_page": oauth(lambda f, i: adapter(f).delete_page(i)),
+        "v2_get_page_views": oauth(lambda f, i: adapter(f).get_page_views(i)),
+        "v2_get_attachment": oauth(lambda f, i: adapter(f).get_attachment_by_id(i)),
+        "v2_delete_attachment": oauth(lambda f, i: adapter(f).delete_attachment(i)),
+        "v2_footer_comment": oauth(lambda f, i: adapter(f).get_footer_comment(i)),
+        "v2_page_labels": oauth(lambda f, i: adapter(f).get_page_labels(i)),
+        "v2_page_versions": oauth(lambda f, i: adapter(f).get_page_versions_list(i)),
+        "v2_direct_children": oauth(
+            lambda f, i: adapter(f).get_page_direct_children(i)
+        ),
+    }
+    return [pytest.param(*call, id=name) for name, call in calls.items()]
+
+
+@pytest.mark.parametrize("bad", _BAD_LIBRARY_IDS)
+@pytest.mark.parametrize(("make", "call"), _library_calls())
+def test_confluence_library_calls_refuse_ids_that_change_the_path(
+    wire: Callable[[Router], Sent],
+    make: Callable[[], ConfluenceFetcher],
+    call: Callable[[ConfluenceFetcher, str], Any],
+    bad: str,
+) -> None:
+    sent = wire(_confluence_router)
+    with pytest.raises(ValueError, match="path segment"):
+        call(make(), bad)
+    assert sent == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "bad", ["..", ".", ".x", "a/b", "a?b", "a#b", "a%2Fb", "a b", ""]
+)
+@pytest.mark.parametrize(
+    ("tool", "args"),
+    [
+        pytest.param("get_page_template", {}, id="get_page_template"),
+        pytest.param(
+            "create_page_from_template",
+            {"space_key": "S", "title": "t"},
+            id="create_page_from_template",
+        ),
+    ],
+)
+async def test_confluence_template_id_is_one_plain_path_segment(
+    wire: Callable[[Router], Sent], tool: str, args: dict[str, Any], bad: str
+) -> None:
+    sent = wire(_confluence_router)
+    with pytest.raises(ToolError) as refused:
+        await _call_confluence(
+            _confluence_cloud_basic(), tool, {**args, "template_id": bad}
+        )
+    assert "template_id" in str(refused.value)
+    assert sent == []
+
+
+@pytest.mark.anyio
+async def test_confluence_valid_template_ids_reach_their_endpoint(
+    wire: Callable[[Router], Sent],
+) -> None:
+    sent = wire(_confluence_router)
+    for template_id in ("7", "123456789", "a1b2-c3d4_e5.f6"):
+        try:
+            await _call_confluence(
+                _confluence_cloud_basic(),
+                "get_page_template",
+                {"template_id": template_id},
+            )
+        except ToolError as error:
+            assert "validation error" not in str(error).lower(), error
+        assert ("GET", f"/wiki/rest/api/template/{template_id}") in sent, sent
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("group", ["..", "."])
+async def test_confluence_group_name_cannot_be_a_dot_segment(
+    wire: Callable[[Router], Sent], group: str
+) -> None:
+    sent = wire(_confluence_router)
+    try:
+        await _call_confluence(
+            _confluence_server(), "search_user", {"query": "x", "group_name": group}
+        )
+    except ToolError:
+        pass
+    assert [p for _, p in sent if "member" in p] == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("tool", ["download_attachment", "delete_attachment"])
+@pytest.mark.parametrize("bad", ["١٢٣", "att١٢٣", "1" * 33, "123\n", "123/x"])
+async def test_confluence_attachment_id_must_be_ascii_digits(
+    wire: Callable[[Router], Sent], tool: str, bad: str
+) -> None:
+    sent = wire(_confluence_router)
+    with pytest.raises(ToolError):
+        await _call_confluence(_confluence_server(), tool, {"attachment_id": bad})
+    assert sent == []
+
+
+@pytest.mark.parametrize("bad", ["../x", "a/b", "..", "a?b"])
+def test_confluence_property_keys_are_one_plain_path_segment(
+    wire: Callable[[Router], Sent], bad: str
+) -> None:
+    sent = wire(_confluence_router)
+    with pytest.raises(ValueError, match="path segment"):
+        _confluence_server()._set_single_property("111", bad, "v")
+    adapter = _confluence_cloud_oauth_open()._v2_adapter
+    assert adapter is not None
+    with pytest.raises(ValueError, match="path segment"):
+        adapter._get_property("111", bad)
+    assert sent == []

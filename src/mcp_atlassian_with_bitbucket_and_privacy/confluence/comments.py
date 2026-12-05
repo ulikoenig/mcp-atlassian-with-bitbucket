@@ -10,6 +10,7 @@ import requests
 from ..models.confluence import ConfluenceComment
 from ..privacy.runtime import is_identity_privacy_runtime_active
 from ..utils.truncation import mark_truncated, merge_truncation
+from ..utils.urls import single_segment_ids
 from .client import ConfluenceClient
 from .scope import allowed_space_keys
 from .v2_adapter import (
@@ -55,6 +56,7 @@ class CommentsMixin(ConfluenceClient):
             return "body.storage.value"
         return "body.view.value"
 
+    @single_segment_ids("page_id")
     def _get_all_v1_page_comments(
         self,
         page_id: str,
@@ -137,6 +139,7 @@ class CommentsMixin(ConfluenceClient):
             )
         return None
 
+    @single_segment_ids("page_id")
     def get_page_comments(
         self, page_id: str, *, return_markdown: bool = True
     ) -> list[ConfluenceComment]:
@@ -267,6 +270,7 @@ class CommentsMixin(ConfluenceClient):
         )
         raise ValueError(error_msg)
 
+    @single_segment_ids("page_id")
     def add_comment(
         self, page_id: str, content: str, content_format: str = "markdown"
     ) -> ConfluenceComment | None:
@@ -318,6 +322,7 @@ class CommentsMixin(ConfluenceClient):
             logger.debug("Full exception details for adding comment:", exc_info=True)
             return None
 
+    @single_segment_ids("comment_id")
     def reply_to_comment(
         self, comment_id: str, content: str, content_format: str = "markdown"
     ) -> ConfluenceComment | None:
@@ -394,6 +399,7 @@ class CommentsMixin(ConfluenceClient):
         page_id = reference.get("id")
         return str(page_id) if page_id is not None else None
 
+    @single_segment_ids("comment_id")
     def _resolve_page_id_for_parent_comment(self, comment_id: str) -> str:
         """Resolve the page containing a parent comment, including nested replies.
 
@@ -423,6 +429,7 @@ class CommentsMixin(ConfluenceClient):
 
         raise ValueError(f"Could not resolve page for parent comment {comment_id}")
 
+    @single_segment_ids("page_id")
     def get_inline_comments(
         self, page_id: str, *, return_markdown: bool = True
     ) -> list[ConfluenceComment]:
@@ -508,6 +515,7 @@ class CommentsMixin(ConfluenceClient):
             logger.debug("Full exception details for inline comments:", exc_info=True)
             return []
 
+    @single_segment_ids("page_id")
     def add_inline_comment(
         self,
         page_id: str,

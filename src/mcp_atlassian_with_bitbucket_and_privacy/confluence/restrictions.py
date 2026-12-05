@@ -7,6 +7,7 @@ from requests.exceptions import HTTPError
 
 from ..privacy.runtime import is_identity_privacy_runtime_active
 from ..utils.decorators import handle_auth_errors
+from ..utils.urls import path_segment, single_segment_ids
 from .client import ConfluenceClient
 
 logger = logging.getLogger("mcp-atlassian-with-bitbucket-and-privacy")
@@ -29,6 +30,7 @@ class RestrictionsMixin(ConfluenceClient):
     """Mixin for Confluence page restriction operations."""
 
     @handle_auth_errors("Confluence API")
+    @single_segment_ids("page_id")
     def get_page_restrictions(self, page_id: str) -> dict[str, Any]:
         """Get view and edit restrictions for a Confluence page.
 
@@ -50,7 +52,7 @@ class RestrictionsMixin(ConfluenceClient):
         try:
             data = self.confluence.get(
                 f"{self._v1_rest_base_url()}/rest/api/content/"
-                f"{page_id}/restriction/byOperation",
+                f"{path_segment(page_id)}/restriction/byOperation",
                 absolute=True,
             )
 
@@ -104,6 +106,7 @@ class RestrictionsMixin(ConfluenceClient):
             ) from e
 
     @handle_auth_errors("Confluence API")
+    @single_segment_ids("page_id")
     def set_page_restrictions(
         self,
         page_id: str,
@@ -176,7 +179,7 @@ class RestrictionsMixin(ConfluenceClient):
             ]
 
             response = self.confluence._session.put(
-                f"{self._v1_rest_base_url()}/rest/api/content/{page_id}/restriction",
+                f"{self._v1_rest_base_url()}/rest/api/content/{path_segment(page_id)}/restriction",
                 json=payload,
                 headers={
                     "Accept": "application/json",

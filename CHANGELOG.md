@@ -107,6 +107,17 @@ All notable changes to this project will be documented in this file.
   the pseudonymous alias or a neutral placeholder; no REST name lookup in privacy mode
 - Identity privacy: Jira component lead and real assignee logins are pseudonymized
 - Identity privacy: /healthz reports identity_privacy (off, anonymize or pseudonymize); the startup log shows mode, correlation scope and rotation without key material
+- Confluence tools only accept numeric content, comment and space IDs (an `att`
+  prefix is allowed for attachments). An ID with `/`, `?`, `#`, a dot segment or
+  its percent-encoded form is rejected before any request, so it can no longer
+  reach other REST endpoints; `get_page` applies the same check after resolving
+  a URL or tiny link. Optional parent IDs may still be empty. Attachment IDs
+  are limited to 32 ASCII digits, template IDs to one plain path segment. Library
+  code encodes every ID as one path segment as well, and a lone `.` or `..` is
+  refused instead of kept literal.
+- `get_space_permissions` and `check_content_permissions` return only the
+  documented fields (`hasPermission`; assignment `id`, `principal`, `operation`
+  and the pagination link) and fail with an error on an unexpected answer.
 
 ### Changed
 

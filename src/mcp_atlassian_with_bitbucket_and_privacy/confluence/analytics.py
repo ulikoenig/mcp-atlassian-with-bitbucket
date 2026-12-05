@@ -16,6 +16,7 @@ from requests.exceptions import HTTPError
 from ..models.confluence.analytics import PageViews, PageViewsBatchResponse
 from ..privacy.personal_space import hide_owner_title
 from ..privacy.runtime import is_identity_privacy_runtime_active
+from ..utils.urls import path_segment, single_segment_ids
 
 logger = logging.getLogger("mcp-atlassian-with-bitbucket-and-privacy")
 
@@ -34,6 +35,7 @@ class AnalyticsMixin:
     config: Any
     v2_adapter: Any
 
+    @single_segment_ids("page_id")
     def get_page_views(
         self,
         page_id: str,
@@ -125,6 +127,7 @@ class AnalyticsMixin:
                 total_views=0,
             )
 
+    @single_segment_ids("page_id")
     def _get_page_views_direct(
         self,
         page_id: str,
@@ -140,11 +143,15 @@ class AnalyticsMixin:
         Raises:
             HTTPError: If the API request fails
         """
-        url = f"{self.confluence.url}/rest/api/analytics/content/{page_id}/views"
+        url = (
+            f"{self.confluence.url}/rest/api/analytics/content/"
+            f"{path_segment(page_id)}/views"
+        )
         response = self.confluence._session.get(url)
         response.raise_for_status()
         return response.json()
 
+    @single_segment_ids("page_ids")
     def batch_get_page_views(
         self,
         page_ids: list[str],

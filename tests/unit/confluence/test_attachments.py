@@ -1186,11 +1186,13 @@ class TestAttachmentsMixin:
 
         # Mock ConfluenceAttachment.from_api_response
         mock_attachment1 = MagicMock()
+        mock_attachment1.id = "att1"
         mock_attachment1.title = "test1.txt"
         mock_attachment1.download_url = "/download/test1.txt"
         mock_attachment1.file_size = 100
 
         mock_attachment2 = MagicMock()
+        mock_attachment2.id = "att2"
         mock_attachment2.title = "test2.txt"
         mock_attachment2.download_url = "/download/test2.txt"
         mock_attachment2.file_size = 200
@@ -1242,6 +1244,7 @@ class TestAttachmentsMixin:
 
         # Mock attachment
         mock_attachment = MagicMock()
+        mock_attachment.id = "att3"
         mock_attachment.title = "test1.txt"
         mock_attachment.download_url = "/download/test1.txt"
         mock_attachment.file_size = 100
@@ -1347,11 +1350,13 @@ class TestAttachmentsMixin:
 
         # Mock attachments
         mock_attachment1 = MagicMock()
+        mock_attachment1.id = "att4"
         mock_attachment1.title = "test1.txt"
         mock_attachment1.download_url = "/download/test1.txt"
         mock_attachment1.file_size = 100
 
         mock_attachment2 = MagicMock()
+        mock_attachment2.id = "att5"
         mock_attachment2.title = "test2.txt"
         mock_attachment2.download_url = "/download/test2.txt"
         mock_attachment2.file_size = 200
@@ -1398,6 +1403,7 @@ class TestAttachmentsMixin:
 
         # Mock attachment with no URL
         mock_attachment = MagicMock()
+        mock_attachment.id = "att6"
         mock_attachment.title = "test1.txt"
         mock_attachment.download_url = None  # No URL
         mock_attachment.file_size = 100
