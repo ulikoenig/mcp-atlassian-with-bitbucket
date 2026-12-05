@@ -308,6 +308,9 @@ Header values containing sensitive information are automatically masked in logs.
     ATLASSIAN_PROXY_WPAD_ENABLE=true
     ATLASSIAN_PROXY_WPAD_URL=http://wpad/wpad.dat
     ```
+    - PAC/WPAD errors and logs show the PAC URL without its credentials
+      (user, password), query and fragment. Check the operator-side
+      configuration if you need the full value.
   </Accordion>
 </AccordionGroup>
 

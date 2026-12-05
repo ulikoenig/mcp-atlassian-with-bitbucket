@@ -11,6 +11,7 @@ import hashlib
 import logging
 import os
 import threading
+import traceback
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
@@ -51,6 +52,7 @@ from mcp_atlassian_with_bitbucket_and_privacy.utils.env import (
 from mcp_atlassian_with_bitbucket_and_privacy.utils.oauth import OAuthConfig
 from mcp_atlassian_with_bitbucket_and_privacy.utils.proxy import (
     get_proxy_settings_from_env,
+    scrub_url_userinfo,
 )
 from mcp_atlassian_with_bitbucket_and_privacy.utils.ssrf_adapter import (
     is_operator_trusted_url,
@@ -756,11 +758,20 @@ def _create_and_validate(
                         "failed validation",
                         exc_info=True,
                     )
+        # Library errors can echo a proxy URL with userinfo; scrub the text and
+        # the traceback before they reach the log or the MCP client.
+        detail = scrub_url_userinfo(str(e))
         logger.error(
-            f"{fn_name}: Failed to create/validate {auth_desc} {spec.name}Fetcher: {e}",
-            exc_info=True,
+            "%s: Failed to create/validate %s %sFetcher: %s\n%s",
+            fn_name,
+            auth_desc,
+            spec.name,
+            detail,
+            scrub_url_userinfo("".join(traceback.format_exception(e))),
         )
-        raise ValueError(f"Invalid {auth_desc} {spec.name} token or configuration: {e}")
+        raise ValueError(
+            f"Invalid {auth_desc} {spec.name} token or configuration: {detail}"
+        ) from None
 
 
 async def _validate_for_request(

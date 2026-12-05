@@ -2,6 +2,7 @@
 Unit tests for proxy handling in Jira and Confluence clients (mocked requests).
 """
 
+import logging
 import os
 from unittest.mock import MagicMock, patch
 
@@ -733,3 +734,285 @@ def test_pac_session_keeps_dot_segment_refusal(service):
     assert isinstance(session, _NoProxyAwarePACSession)
     with pytest.raises(ValueError, match="'..' segment"):
         session.get(f"{url}/rest/api/2/issue/A-1/../../../wiki/rest/api/content/1")
+
+
+_PAC_USER = "pac-svc-user"
+_PAC_PASSWORD = "pac-s3cret-pw"
+_CREDENTIAL_PAC_URL = f"http://{_PAC_USER}:{_PAC_PASSWORD}@pac.internal.test/wpad.dat"
+
+
+def _assert_no_pac_secret(text: str) -> None:
+    assert _PAC_USER not in text
+    assert _PAC_PASSWORD not in text
+
+
+@pytest.mark.security_regression
+@pytest.mark.parametrize(
+    "url",
+    [
+        _CREDENTIAL_PAC_URL,
+        f"http://{_PAC_USER}:p@ss@pac.internal.test:8080/wpad.dat?token=abc#frag",
+        f"http://{_PAC_USER}@[::1]:8080/wpad.dat",
+    ],
+)
+def test_redact_url_drops_userinfo_query_and_fragment(url):
+    """Redacted PAC URLs keep host and path but no credentials or tokens."""
+    from mcp_atlassian_with_bitbucket_and_privacy.utils.proxy import _redact_url
+
+    redacted = _redact_url(url)
+    _assert_no_pac_secret(redacted)
+    assert "token" not in redacted
+    assert "frag" not in redacted
+    assert "@" not in redacted
+    assert "wpad.dat" in redacted
+
+
+@pytest.mark.security_regression
+def test_scrub_secret_url_removes_raw_url_and_foreign_userinfo():
+    """Third-party error text must lose the raw URL and any other userinfo."""
+    from mcp_atlassian_with_bitbucket_and_privacy.utils.proxy import (
+        _scrub_secret_url,
+    )
+
+    text = f"boom {_CREDENTIAL_PAC_URL} via https://other-user:" + f"other-pw@proxy.test/x"
+    scrubbed = _scrub_secret_url(text, _CREDENTIAL_PAC_URL)
+    _assert_no_pac_secret(scrubbed)
+    assert "other-user" not in scrubbed
+    assert "other-pw" not in scrubbed
+    assert "pac.internal.test" in scrubbed
+
+
+@pytest.mark.security_regression
+@pytest.mark.parametrize("service", ["Jira", "Confluence"])
+@pytest.mark.parametrize(
+    "failure",
+    ["fetch_none", "malformed", "evaluation", "unexpected"],
+)
+def test_pac_failure_messages_and_logs_do_not_leak_credentials(
+    service, failure, caplog
+):
+    """PAC failure errors and logs must not carry the PAC URL userinfo."""
+    _load_pac_file.cache_clear()
+    config = JiraConfig(
+        url="https://test.atlassian.net",
+        auth_type="basic",
+        username="user",
+        api_token="token",
+        proxy_wpad_enable=True,
+        proxy_wpad_url=_CREDENTIAL_PAC_URL,
+    )
+    pac_module = "mcp_atlassian_with_bitbucket_and_privacy.utils.proxy"
+    leaky = f"cannot load {_CREDENTIAL_PAC_URL}"
+    try:
+        if failure == "fetch_none":
+            ctx = patch(f"{pac_module}.get_pac", return_value=None)
+        elif failure == "malformed":
+            ctx = patch(f"{pac_module}.get_pac", side_effect=MalformedPacError(leaky))
+        elif failure == "evaluation":
+            pac = MagicMock()
+            pac.find_proxy_for_url.side_effect = ValueError(leaky)
+            ctx = patch(f"{pac_module}.get_pac", return_value=pac)
+        else:
+            ctx = patch(f"{pac_module}.get_pac", side_effect=RuntimeError(leaky))
+        with caplog.at_level("DEBUG"), ctx:
+            with pytest.raises(ValueError) as excinfo:
+                apply_proxy_configuration(
+                    logger=logging.getLogger("test-pac-leak"),
+                    service_name=service,
+                    session=Session(),
+                    config=config,
+                    target_url=config.url,
+                )
+    finally:
+        _load_pac_file.cache_clear()
+
+    error = excinfo.value
+    _assert_no_pac_secret(str(error))
+    assert error.__cause__ is None
+    assert error.__suppress_context__
+    assert service in str(error)
+    assert "pac.internal.test" in str(error)
+    _assert_no_pac_secret(caplog.text)
+
+
+@pytest.mark.security_regression
+def test_pac_failure_credentials_do_not_reach_dependency_error_or_log(caplog):
+    """The request-scoped fetcher path must not forward the PAC URL secret.
+
+    Runs the real fetcher construction through ``_create_and_validate``, the
+    function whose ``ValueError`` text reaches MCP clients and whose ERROR log
+    (with traceback) goes to the operator log.
+    """
+    from mcp_atlassian_with_bitbucket_and_privacy.servers.dependencies import (
+        _create_and_validate,
+        _jira_spec,
+    )
+
+    _load_pac_file.cache_clear()
+    config = JiraConfig(
+        url="https://test.atlassian.net",
+        auth_type="basic",
+        username="user",
+        api_token="token",
+        proxy_wpad_enable=True,
+        proxy_wpad_url=_CREDENTIAL_PAC_URL,
+    )
+    request = MagicMock()
+    request.state = MagicMock(spec=[])
+    try:
+        with (
+            caplog.at_level("DEBUG"),
+            patch(
+                "mcp_atlassian_with_bitbucket_and_privacy.utils.proxy.get_pac",
+                return_value=None,
+            ),
+        ):
+            with pytest.raises(ValueError, match="PAC") as excinfo:
+                _create_and_validate(request, _jira_spec(), config, "basic")
+    finally:
+        _load_pac_file.cache_clear()
+
+    _assert_no_pac_secret(str(excinfo.value))
+    _assert_no_pac_secret(caplog.text)
+    assert "pac.internal.test" in str(excinfo.value)
+
+
+@pytest.mark.security_regression
+@pytest.mark.parametrize(
+    "url",
+    [
+        f"{_PAC_USER}:{_PAC_PASSWORD}@pac.internal.test/wpad.dat",
+        f"http://{_PAC_USER}:12#{_PAC_PASSWORD}@pac.internal.test/wpad.dat",
+        f"http://{_PAC_USER}:12?{_PAC_PASSWORD}@pac.internal.test/wpad.dat",
+        f"http://{_PAC_USER}:12/{_PAC_PASSWORD}@pac.internal.test/wpad.dat",
+    ],
+)
+def test_ambiguous_pac_url_is_refused_without_echoing_credentials(url, caplog):
+    """Unencoded special characters in credentials must not leak or half-load."""
+    from mcp_atlassian_with_bitbucket_and_privacy.utils.proxy import _redact_url
+
+    _assert_no_pac_secret(_redact_url(url))
+    config = JiraConfig(
+        url="https://test.atlassian.net",
+        auth_type="basic",
+        username="user",
+        api_token="token",
+        proxy_wpad_enable=True,
+        proxy_wpad_url=url,
+    )
+    _load_pac_file.cache_clear()
+    with (
+        caplog.at_level("DEBUG"),
+        patch(
+            "mcp_atlassian_with_bitbucket_and_privacy.utils.proxy.get_pac"
+        ) as mock_get_pac,
+    ):
+        with pytest.raises(ValueError, match="percent-encode") as excinfo:
+            apply_proxy_configuration(
+                logger=logging.getLogger("test-pac-leak"),
+                service_name="Jira",
+                session=Session(),
+                config=config,
+                target_url=config.url,
+            )
+    mock_get_pac.assert_not_called()
+    _assert_no_pac_secret(str(excinfo.value))
+    _assert_no_pac_secret(caplog.text)
+    assert "Jira" in str(excinfo.value)
+
+
+@pytest.mark.security_regression
+def test_pac_credentials_are_sent_as_auth_not_in_the_url():
+    """The PAC is fetched with session auth; the URL given to pypac has none."""
+    _load_pac_file.cache_clear()
+    pac_url = f"http://{_PAC_USER}:p%40ss@pac.internal.test/wpad.dat"
+    try:
+        with patch(
+            "mcp_atlassian_with_bitbucket_and_privacy.utils.proxy.get_pac",
+            return_value=object(),
+        ) as mock_get_pac:
+            _load_pac_file(pac_url, verify=True, cert=None, trust_env=False)
+    finally:
+        _load_pac_file.cache_clear()
+
+    kwargs = mock_get_pac.call_args.kwargs
+    assert kwargs["url"] == "http://pac.internal.test/wpad.dat"
+    assert kwargs["session"].auth == (_PAC_USER, "p@ss")
+
+
+@pytest.mark.security_regression
+def test_pypac_download_log_does_not_contain_pac_credentials(caplog):
+    """Real pypac download (wrong content type) must not log the userinfo."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    class _Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(b"<html></html>")
+
+        def log_message(self, *args: object) -> None:
+            return
+
+    server = HTTPServer(("127.0.0.1", 0), _Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    pac_url = (
+        f"http://{_PAC_USER}:{_PAC_PASSWORD}@127.0.0.1:{server.server_port}/wpad.dat"
+    )
+    config = JiraConfig(
+        url="https://test.atlassian.net",
+        auth_type="basic",
+        username="user",
+        api_token="token",
+        proxy_wpad_enable=True,
+        proxy_wpad_url=pac_url,
+    )
+    _load_pac_file.cache_clear()
+    try:
+        with caplog.at_level("DEBUG"):
+            with pytest.raises(ValueError, match="Jira") as excinfo:
+                apply_proxy_configuration(
+                    logger=logging.getLogger("test-pac-leak"),
+                    service_name="Jira",
+                    session=Session(),
+                    config=config,
+                    target_url=config.url,
+                )
+    finally:
+        server.shutdown()
+        server.server_close()
+        _load_pac_file.cache_clear()
+
+    assert "content-type" in caplog.text  # pypac really ran and logged
+    _assert_no_pac_secret(caplog.text)
+    _assert_no_pac_secret(str(excinfo.value))
+
+
+@pytest.mark.security_regression
+def test_explicit_proxy_userinfo_does_not_reach_dependency_error_or_log(caplog):
+    """requests echoes an unparseable proxy URL; the sink must scrub it."""
+    from mcp_atlassian_with_bitbucket_and_privacy.servers.dependencies import (
+        _create_and_validate,
+        _jira_spec,
+    )
+
+    config = JiraConfig(
+        url="https://test.atlassian.net",
+        auth_type="basic",
+        username="user",
+        api_token="token",
+        https_proxy=f"http://{_PAC_USER}:{_PAC_PASSWORD}@127.0.0.1:99999/",
+    )
+    request = MagicMock()
+    request.state = MagicMock(spec=[])
+    spec = _jira_spec()
+    with caplog.at_level("DEBUG"):
+        with pytest.raises(ValueError) as excinfo:
+            _create_and_validate(request, spec, config, "basic")
+
+    assert "Invalid" in str(excinfo.value)
+    _assert_no_pac_secret(str(excinfo.value))
+    _assert_no_pac_secret(caplog.text)

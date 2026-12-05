@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from functools import lru_cache
 from typing import Any, Protocol, cast
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit, urlunsplit
 
 from requests import Session
 from requests.utils import should_bypass_proxies
@@ -34,6 +35,93 @@ PAC_ALLOWED_CONTENT_TYPES = (
     "text/plain",
 )
 PAC_FETCH_TIMEOUT_SECONDS = 10
+_URL_USERINFO_RE = re.compile(r"(?P<scheme>[A-Za-z][A-Za-z0-9+.-]*://)[^/\s]*@")
+_URL_AUTHORITY_RE = re.compile(
+    r"(?P<scheme>[A-Za-z][A-Za-z0-9+.-]*)://(?P<authority>[^/?#]*)(?P<rest>.*)",
+    re.DOTALL,
+)
+_INVALID_URL = "<invalid URL>"
+
+
+def _split_url_credentials(url: str) -> tuple[str, str | None, str | None] | None:
+    """Split userinfo off an absolute URL without trusting ``urlsplit``.
+
+    ``urlsplit`` ends the authority at an unencoded ``#``, ``?`` or ``/`` in a
+    password, which would leave part of the password in the "host". Such
+    URLs, and URLs without ``scheme://``, are rejected instead of guessed.
+
+    Args:
+        url: The configured URL.
+
+    Returns:
+        ``(url_without_userinfo, username, password)`` with decoded
+        credentials (``None`` when absent), or ``None`` when the URL is
+        ambiguous or not absolute.
+    """
+    match = _URL_AUTHORITY_RE.fullmatch(url)
+    if match is None or "@" in match["rest"]:
+        return None
+    authority = match["authority"]
+    if "@" not in authority:
+        return url, None, None
+    userinfo, _, host_port = authority.rpartition("@")
+    username, _, password = userinfo.partition(":")
+    clean = f"{match['scheme']}://{host_port}{match['rest']}"
+    return clean, unquote(username), unquote(password) if ":" in userinfo else None
+
+
+def _redact_url(url: str) -> str:
+    """Return a URL that is safe to log or show to a client.
+
+    Userinfo (``user:password@``), query and fragment can carry credentials or
+    tokens, so only scheme, host, port and path are kept. Fails closed.
+
+    Args:
+        url: The URL to redact.
+
+    Returns:
+        The URL without userinfo, query and fragment, or a placeholder when
+        the URL cannot be split reliably.
+    """
+    parts = _split_url_credentials(url)
+    if parts is None:
+        return _INVALID_URL
+    try:
+        split = urlsplit(parts[0])
+    except ValueError:
+        return _INVALID_URL
+    return urlunsplit((split.scheme, split.netloc, split.path, "", ""))
+
+
+def scrub_url_userinfo(text: str) -> str:
+    """Remove the userinfo of every absolute URL in a text.
+
+    Use for error text from third-party libraries (for example ``requests``
+    echoing a proxy URL) before it is logged or returned to a client.
+
+    Args:
+        text: Text that may contain URLs with ``user:password@``.
+
+    Returns:
+        The text with every URL userinfo replaced by ``<redacted>``.
+    """
+    return _URL_USERINFO_RE.sub(r"\g<scheme><redacted>@", text)
+
+
+def _scrub_secret_url(text: str, url: str) -> str:
+    """Remove a configured URL and any URL userinfo from an error text.
+
+    Args:
+        text: Error text, possibly produced by a third-party library.
+        url: The configured URL whose raw form must not survive.
+
+    Returns:
+        The text with the raw URL replaced by its redacted form and the
+        userinfo of every remaining URL removed.
+    """
+    if url:
+        text = text.replace(url, _redact_url(url))
+    return scrub_url_userinfo(text)
 
 
 class ProxyConfigProtocol(Protocol):
@@ -86,19 +174,32 @@ def _load_pac_file(
         )
         raise ValueError(msg)
 
+    # The credentials go to the HTTP layer via session auth, never through
+    # the URL: pypac logs the URL it downloads from.
+    credential_parts = _split_url_credentials(pac_url)
+    if credential_parts is None:
+        msg = (
+            "The PAC URL is not a valid absolute URL; percent-encode special "
+            "characters (such as '@', '#', '?' or '/') in its credentials"
+        )
+        raise ValueError(msg)
+    fetch_url, username, password = credential_parts
+
     bootstrap_session = Session()
+    if username is not None:
+        bootstrap_session.auth = (username, password or "")
     bootstrap_session.verify = verify
     bootstrap_session.cert = cert
     bootstrap_session.trust_env = trust_env
 
     pac = get_pac(
-        url=pac_url,
+        url=fetch_url,
         session=bootstrap_session,
         timeout=PAC_FETCH_TIMEOUT_SECONDS,
         allowed_content_types=list(PAC_ALLOWED_CONTENT_TYPES),
     )
     if pac is None:
-        msg = f"Unable to fetch PAC file from {pac_url}"
+        msg = f"Unable to fetch PAC file from {_redact_url(fetch_url)}"
         raise ValueError(msg)
     return pac
 
@@ -179,12 +280,12 @@ def apply_proxy_configuration(
         return session
 
     pac_url = config.proxy_wpad_url or DEFAULT_PROXY_WPAD_URL
+    safe_pac_url = _redact_url(pac_url)
     log_config_param(
         logger,
         service_name,
         "PROXY_WPAD_URL",
-        pac_url,
-        sensitive="@" in pac_url,
+        safe_pac_url,
     )
 
     try:
@@ -196,14 +297,17 @@ def apply_proxy_configuration(
         )
         _validate_pac_for_target_url(pac=pac, target_url=target_url)
     except MalformedPacError as e:
-        msg = f"{service_name} PAC file at {pac_url} is malformed: {e}"
-        raise ValueError(msg) from e
-    except ValueError as e:
-        msg = f"{service_name} WPAD/PAC configuration failed for {pac_url}: {e}"
-        raise ValueError(msg) from e
-    except Exception as e:  # pragma: no cover - defensive wrapper around pypac
-        msg = f"{service_name} WPAD/PAC configuration failed for {pac_url}: {e}"
-        raise ValueError(msg) from e
+        # "from None": the chained exception text would carry the raw URL into
+        # logged tracebacks.
+        detail = _scrub_secret_url(str(e), pac_url)
+        msg = f"{service_name} PAC file at {safe_pac_url} is malformed: {detail}"
+        raise ValueError(msg) from None
+    except Exception as e:  # noqa: BLE001 - defensive wrapper around pypac
+        detail = _scrub_secret_url(str(e), pac_url)
+        msg = (
+            f"{service_name} WPAD/PAC configuration failed for {safe_pac_url}: {detail}"
+        )
+        raise ValueError(msg) from None
 
     pac_session = _NoProxyAwarePACSession(pac=pac, no_proxy=config.no_proxy)
     _copy_session_state(source=session, target=pac_session)
