@@ -82,6 +82,60 @@ def _issue_references(value: object) -> list[object]:
 
 _REFERENCE_VERBS = ("set", "add", "edit")
 
+# What the field metadata says a custom field holds, for a write payload.
+# "issue" and "plain" are the labels of ``field_metadata_kinds``; its "drop"
+# label is a sprint field, "unknown" is a field the metadata does not classify.
+_SPRINT_KIND = "drop"
+_KEY_SHAPED = re.compile(r"\b[A-Za-z][A-Za-z0-9_]*-\d+\b")
+# Jira Software field types that are neither Epic Link nor Sprint (Epic Name,
+# Epic Status, Epic Color, Rank...) hold no reference.
+_PLAIN_VENDOR = "com.pyxis.greenhopper.jira:"
+
+
+def _sprint_references(value: object) -> list[object]:
+    """Return every sprint id a Sprint field value points at.
+
+    ``None``, ``""`` and an empty list clear the field and yield nothing. An
+    int or a ``{"id": ...}`` object yields its id, a list yields each item.
+    Anything else is returned unchanged so the check denies it.
+    """
+    if value is None or value == "" or value == []:
+        return []
+    refs: list[object] = []
+    for item in value if isinstance(value, list) else [value]:
+        if isinstance(item, dict) and set(item) == {"id"}:
+            item = item["id"]
+        is_int = isinstance(item, int) and not isinstance(item, bool)
+        refs.append(str(item) if is_int else item)
+    return refs
+
+
+def _shape_references(value: object) -> tuple[list[str], bool]:
+    """Find what looks like an issue reference in a value of unknown type.
+
+    Returns the issue keys found in the strings of ``value`` (nested lists and
+    objects are searched) and whether it holds a number or digit string, which
+    could be an issue or sprint id.
+    """
+    keys: list[str] = []
+    numeric = False
+    stack: list[object] = [value]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, dict):
+            stack.extend(node.values())
+        elif isinstance(node, list | tuple):
+            stack.extend(node)
+        elif isinstance(node, str):
+            text = node.strip()
+            found = _KEY_SHAPED.findall(text)
+            keys.extend(found)
+            if not found and text.isdigit():
+                numeric = True
+        elif isinstance(node, int | float) and not isinstance(node, bool):
+            numeric = True
+    return keys, numeric
+
 
 _BOARD_PROJECT_PAGES = 20
 
@@ -536,13 +590,20 @@ class ScopeMixin(JiraClient):
         fields: dict[str, Any] | None,
         update: dict[str, Any] | None = None,
     ) -> None:
-        """Check the issues a create, update or transition payload points at.
+        """Check the issues and sprints a create, update or transition payload names.
 
-        ``fields.parent``, the Epic Link custom field, and the ``parent``,
-        Epic Link and ``issuelinks`` operations of an ``update`` payload each
-        name another issue. Writing them would attach the issue to an issue
-        outside the allowlist, so every named issue must be allowed. Clearing
-        a parent or epic link (``None``) is allowed.
+        ``parent``, the ``issuelinks`` operations of an ``update`` payload and
+        every custom field the field metadata classifies as an issue reference
+        (Epic Link, Parent Link) each name another issue. Sprint custom fields
+        name a sprint. Writing them would attach the issue to an object
+        outside the allowlist, so every named issue must be allowed and every
+        named sprint must come from an allowed board. Clearing a reference
+        (``None``) is allowed.
+
+        A custom field the metadata does not classify is checked by the shape
+        of its value: a key-shaped string must name an allowed issue. When the
+        metadata cannot be read, a custom field holding a number or digit
+        string is refused too, because it could be an issue or sprint id.
 
         Args:
             fields: The ``fields`` payload sent to Jira.
@@ -552,15 +613,35 @@ class ScopeMixin(JiraClient):
             return
         fields = fields or {}
         update = update or {}
+        kinds: dict[str, str] | None = {}
         epic_link = None
-        if any(k.startswith("customfield_") for k in (*fields, *update)):
+        names = {normalize_field_name(str(k)) for k in (*fields, *update)}
+        if names - {"parent", "issuelinks"}:
             epic_link = self._epic_link_field_id()
+            kinds = self._write_field_kinds()
 
         refs: list[object] = []
-        for name, value in fields.items():
+        sprints: list[object] = []
+
+        def collect(name: object, value: object) -> None:
+            label = normalize_field_name(str(name))
             # Any spelling of "parent" is checked, not only the exact key.
-            if name == epic_link or str(name).strip().lower() == "parent":
+            if name == epic_link or label == "parent":
                 refs.extend(_issue_references(value))
+                return
+            kind = (kinds or {}).get(label)
+            if kind == "issue":
+                refs.extend(_issue_references(value))
+            elif kind == _SPRINT_KIND:
+                sprints.extend(_sprint_references(value))
+            elif kind is None and label.startswith("customfield_"):
+                keys, numeric = _shape_references(value)
+                refs.extend(keys)
+                if numeric and kinds is None:
+                    raise _denied("custom field", name)
+
+        for name, value in fields.items():
+            collect(name, value)
         for name, operations in update.items():
             ops = operations if isinstance(operations, list) else [operations]
             for op in ops:
@@ -570,15 +651,44 @@ class ScopeMixin(JiraClient):
                     if verb not in op:
                         continue
                     value = op[verb]
-                    if name == epic_link or str(name).strip().lower() == "parent":
-                        refs.extend(_issue_references(value))
-                    elif name == "issuelinks" and isinstance(value, dict):
-                        for side in ("inwardIssue", "outwardIssue"):
-                            if side in value:
-                                refs.extend(_issue_references(value[side]))
+                    if name == "issuelinks":
+                        if isinstance(value, dict):
+                            for side in ("inwardIssue", "outwardIssue"):
+                                if side in value:
+                                    refs.extend(_issue_references(value[side]))
+                    else:
+                        collect(name, value)
         for ref in refs:
             if ref is not None:
                 self.ensure_issue_allowed(ref)
+        for sprint in sprints:
+            self.ensure_sprint_allowed(sprint)
+
+    def _write_field_kinds(self) -> dict[str, str] | None:
+        """Classify the custom fields of the instance from its field metadata.
+
+        Same classification as the read-side filter (``field_metadata_kinds``),
+        keyed by normalised field id and name; the other Jira Software field
+        types (Epic Name, Story Points...) hold no reference and count as
+        plain. None means the metadata could not be read or is empty.
+        """
+        get_fields = getattr(self, "get_fields", None)
+        if not callable(get_fields):
+            return None
+        try:
+            fields = get_fields(raise_errors=True)
+            if not fields:
+                return None
+            kinds: dict[str, str] = dict(field_metadata_kinds(fields))
+            for field in fields:
+                custom = str((field.get("schema") or {}).get("custom") or "")
+                key = normalize_field_name(str(field.get("id") or ""))
+                if key and key not in kinds and custom.startswith(_PLAIN_VENDOR):
+                    kinds[key] = "plain"
+            return kinds
+        except Exception as e:  # noqa: BLE001 - any failure means "unknown"
+            logger.warning(f"Could not read the Jira field metadata: {e}")
+            return None
 
     def ensure_issues_allowed(self, issue_keys: object) -> None:
         """Check every issue in a list or comma-separated string."""

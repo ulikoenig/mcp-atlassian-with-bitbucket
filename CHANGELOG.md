@@ -144,6 +144,14 @@ All notable changes to this project will be documented in this file.
   and `attachments_base64` inside `fields` or `additional_fields`, and other
   spellings of `parent` are handled like `parent` (only the key is sent).
   Spellings of `parent` such as `Parent` are checked in transitions too.
+- With `JIRA_PROJECTS_FILTER` set, the write guard finds reference fields by
+  field metadata instead of one Epic Link id: every custom field of the Epic
+  Link or Parent Link type must name an allowed issue, and every Sprint field
+  value must be a sprint of an allowed board, in create, batch create, update,
+  transition and the post-creation Epic update. A custom field of an unknown
+  type is checked when its value is a key-shaped string. When the field
+  metadata cannot be read, a custom field holding a number or an issue key is
+  refused instead of the check being skipped.
 
 ### Changed
 
