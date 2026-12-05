@@ -8,6 +8,7 @@ from ..models import JiraWorklog
 from ..models.jira.adf import adf_to_text
 from ..utils import parse_date
 from ..utils.truncation import mark_truncated
+from ..utils.urls import path_segment
 from .client import JiraClient
 
 logger = logging.getLogger("mcp-jira")
@@ -133,13 +134,13 @@ class WorklogMixin(JiraClient):
             # Step 4: Add the worklog with remaining estimate adjustment
             if isinstance(worklog_data.get("comment"), dict) and self.config.is_cloud:
                 result = self._post_api3(
-                    f"issue/{issue_key}/worklog",
+                    f"issue/{path_segment(issue_key)}/worklog",
                     data=worklog_data,
                     params=params or None,
                 )
             else:
                 base_url = self.jira.resource_url("issue")
-                url = f"{base_url}/{issue_key}/worklog"
+                url = f"{base_url}/{path_segment(issue_key)}/worklog"
                 result = self.jira.post(url, data=worklog_data, params=params)
             if not isinstance(result, dict):
                 msg = f"Unexpected return value type from `jira.post`: {type(result)}"
@@ -223,7 +224,7 @@ class WorklogMixin(JiraClient):
             # pagination parameters, so Jira returns at most 20 entries by default.
             # We paginate explicitly to retrieve all worklogs regardless of count.
             base_url = self.jira.resource_url("issue")
-            url = f"{base_url}/{issue_key}/worklog"
+            url = f"{base_url}/{path_segment(issue_key)}/worklog"
             page_size = 100
             start_at = 0
             worklogs = []

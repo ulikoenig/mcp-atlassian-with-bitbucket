@@ -6,6 +6,7 @@ from typing import Any
 
 from requests import RequestException
 
+from ..utils.urls import ensure_single_segment_id
 from .client import JiraClient
 
 logger = logging.getLogger("mcp-jira")
@@ -60,6 +61,7 @@ class DevelopmentMixin(JiraClient):
         """
         try:
             # First, get the issue to obtain its numeric ID
+            ensure_single_segment_id(issue_key, "issue_key")
             issue = self.jira.get_issue(issue_key, fields="id")
             if not isinstance(issue, dict):
                 msg = f"Unexpected return value type from jira.get_issue: {type(issue)}"

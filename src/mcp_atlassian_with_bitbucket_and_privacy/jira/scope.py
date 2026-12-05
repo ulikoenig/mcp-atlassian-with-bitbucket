@@ -17,7 +17,7 @@ from typing import Any
 from ..exceptions import ScopeViolationError
 from ..models.jira.changelog_identity import field_metadata_identity_kinds
 from ..models.jira.issue import field_metadata_kinds, normalize_field_name
-from ..utils.urls import path_segment
+from ..utils.urls import ensure_single_segment_id, path_segment
 from .client import JiraClient
 
 logger = logging.getLogger("mcp-jira")
@@ -502,6 +502,8 @@ class ScopeMixin(JiraClient):
         if not isinstance(issue_key, str) or not issue_key.strip():
             raise _denied("issue", issue_key)
         try:
+            # The key goes into a REST path; anything but one plain segment denies.
+            ensure_single_segment_id(issue_key.strip(), "issue_key")
             issue = self.jira.issue(issue_key.strip(), fields="project")
             project = ((issue or {}).get("fields") or {}).get("project") or {}
             project_key = project.get("key")

@@ -971,3 +971,243 @@ def test_confluence_property_keys_are_one_plain_path_segment(
     with pytest.raises(ValueError, match="path segment"):
         adapter._get_property("111", bad)
     assert sent == []
+
+
+# --- Jira ids that were not covered by a schema pattern -----------------------
+
+
+def _jira_open() -> JiraFetcher:
+    """Server fetcher without a projects allowlist (the default deployment)."""
+    return JiraFetcher(
+        config=JiraConfig(
+            url="https://jira.example.test",
+            auth_type="pat",
+            personal_token="dummy",
+        )
+    )
+
+
+_BAD_JIRA_IDS = ["../../x", "1/x", "1?x=", "1#x", "1%2Fx", " 1", "1\n"]
+
+# (tool, other required arguments, id parameter, ids that must stay accepted)
+_JIRA_PATTERN_TOOLS = [
+    pytest.param("get_board_issues", {"jql": "x"}, "board_id", id="board_issues"),
+    pytest.param("get_sprints_from_board", {}, "board_id", id="sprints_from_board"),
+    pytest.param(
+        "create_sprint",
+        {"name": "n", "start_date": "2026-01-01", "end_date": "2026-01-02"},
+        "board_id",
+        id="create_sprint",
+    ),
+    pytest.param("get_sprint_issues", {}, "sprint_id", id="sprint_issues"),
+    pytest.param("update_sprint", {}, "sprint_id", id="update_sprint"),
+    pytest.param(
+        "add_issues_to_sprint", {"issue_keys": "A-1"}, "sprint_id", id="add_to_sprint"
+    ),
+    pytest.param("get_service_desk_queues", {}, "service_desk_id", id="queues"),
+    pytest.param(
+        "get_queue_issues", {"queue_id": "1"}, "service_desk_id", id="queue_issues"
+    ),
+    pytest.param("get_request_types", {}, "service_desk_id", id="request_types"),
+    pytest.param(
+        "get_request_type_fields",
+        {"request_type_id": "1"},
+        "service_desk_id",
+        id="request_type_fields",
+    ),
+    pytest.param(
+        "create_customer_request",
+        {"request_type_id": "1", "request_field_values": {}},
+        "service_desk_id",
+        id="create_customer_request",
+    ),
+    pytest.param("get_issue_proforma_forms", {}, "issue_key", id="forms"),
+    pytest.param(
+        "get_proforma_form_details", {"form_id": "i1"}, "issue_key", id="form_details"
+    ),
+    pytest.param(
+        "update_proforma_form_answers",
+        {"form_id": "i1", "answers": []},
+        "issue_key",
+        id="form_answers",
+    ),
+    pytest.param("get_issue_development_info", {}, "issue_key", id="dev_info"),
+    pytest.param("get_project_fields", {}, "project_key", id="project_fields"),
+    pytest.param(
+        "get_field_options", {"field_id": "summary"}, "project_key", id="field_options"
+    ),
+    pytest.param(
+        "download_attachments",
+        {"issue_key": "ALLOWED-1"},
+        "attachment_id",
+        id="download_attachments",
+    ),
+]
+
+_JIRA_FORM_ID_TOOLS = [
+    pytest.param(
+        "get_proforma_form_details", {"issue_key": "ALLOWED-1"}, id="form_details"
+    ),
+    pytest.param(
+        "update_proforma_form_answers",
+        {"issue_key": "ALLOWED-1", "answers": []},
+        id="form_answers",
+    ),
+]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("bad", _BAD_JIRA_IDS)
+@pytest.mark.parametrize(("tool", "args", "param"), _JIRA_PATTERN_TOOLS)
+async def test_jira_id_argument_is_refused_before_any_request(
+    wire: Callable[[Router], Sent],
+    tool: str,
+    args: dict[str, Any],
+    param: str,
+    bad: str,
+) -> None:
+    sent = wire(_jira_router)
+    with pytest.raises(ToolError) as refused:
+        await _call_jira(_jira_open(), tool, {**args, param: bad})
+    assert param in str(refused.value)
+    assert "pattern" in str(refused.value)
+    assert sent == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("bad", ["../x", "a/b", "a?b", "a#b", "a%2Fb", "a b", ""])
+@pytest.mark.parametrize(("tool", "args"), _JIRA_FORM_ID_TOOLS)
+async def test_jira_form_id_is_one_plain_path_segment(
+    wire: Callable[[Router], Sent], tool: str, args: dict[str, Any], bad: str
+) -> None:
+    sent = wire(_jira_router)
+    with pytest.raises(ToolError) as refused:
+        await _call_jira(_jira_open(), tool, {**args, "form_id": bad})
+    assert "form_id" in str(refused.value)
+    assert sent == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("tool", "args", "expected_path"),
+    [
+        pytest.param(
+            "get_sprints_from_board",
+            {"board_id": "42"},
+            "/rest/agile/1.0/board/42/sprint",
+            id="sprints_from_board",
+        ),
+        pytest.param(
+            "get_service_desk_queues",
+            {"service_desk_id": "4"},
+            "/rest/servicedeskapi/servicedesk/4/queue",
+            id="queues",
+        ),
+    ],
+)
+async def test_jira_valid_ids_reach_their_endpoint(
+    wire: Callable[[Router], Sent],
+    tool: str,
+    args: dict[str, Any],
+    expected_path: str,
+) -> None:
+    sent = wire(_jira_router)
+    try:
+        await _call_jira(_jira_open(), tool, args)
+    except ToolError as error:
+        # The canned body may not parse; a schema refusal must not happen.
+        assert "validation error" not in str(error).lower(), error
+    assert any(p.startswith(expected_path) for _, p in sent), sent
+
+
+@pytest.mark.parametrize(
+    ("call", "expected"),
+    [
+        pytest.param(
+            lambda f: f.add_issues_to_sprint("1/x?y", ["A-1"]),
+            "/rest/agile/1.0/sprint/1%2Fx%3Fy/issue",
+            id="sprint",
+        ),
+        pytest.param(
+            lambda f: f.get_remote_issue_links("A-1/x"),
+            "/rest/api/3/issue/A-1%2Fx/remotelink",
+            id="remote_links",
+        ),
+        pytest.param(
+            lambda f: f.get_request_types("4/x"),
+            "/rest/servicedeskapi/servicedesk/4%2Fx/requesttype",
+            id="request_types",
+        ),
+    ],
+)
+def test_jira_library_calls_encode_the_remaining_path_segments(
+    wire: Callable[[Router], Sent], call: Callable[[JiraFetcher], Any], expected: str
+) -> None:
+    sent = wire(_jira_router)
+    try:
+        call(_jira())
+    except Exception:  # noqa: BLE001 - only the wire path matters
+        pass
+    assert any(path.startswith(expected) for _, path in sent), sent
+
+
+@pytest.mark.parametrize("dots", ["..", "."])
+def test_jira_library_calls_refuse_dot_segments(
+    wire: Callable[[Router], Sent], dots: str
+) -> None:
+    sent = wire(_jira_router)
+    for call in (
+        lambda: _jira().add_issues_to_sprint(dots, ["A-1"]),
+        lambda: _jira().get_remote_issue_links(dots),
+    ):
+        try:
+            call()
+        except Exception:  # noqa: BLE001 - only the wire path matters
+            pass
+    assert sent == []
+
+
+_BAD_JIRA_KEYS = ["X/../../y", "../../project/X", "A-1/x", "A-1?x=", "A-1#x", ".."]
+
+# Tools that take a list of issue keys (a list or a comma-separated string).
+_JIRA_KEY_LIST_TOOLS = [
+    pytest.param("get_issues_development_info", {"issue_keys": None}, id="dev_info"),
+    pytest.param(
+        "add_issues_to_sprint", {"sprint_id": "1", "issue_keys": None}, id="sprint"
+    ),
+    pytest.param("move_issues_to_backlog", {"issue_keys": None}, id="backlog"),
+    pytest.param("batch_get_changelogs", {"issue_ids_or_keys": None}, id="changelogs"),
+]
+
+
+def _with_key(args: dict[str, Any], key: str) -> dict[str, Any]:
+    """Put ``key`` where the arguments have a ``None`` placeholder."""
+    list_valued = {"issue_ids_or_keys"}
+    return {
+        name: ([key] if name in list_valued else key) if value is None else value
+        for name, value in args.items()
+    }
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("bad", _BAD_JIRA_KEYS)
+@pytest.mark.parametrize(("tool", "args"), _JIRA_KEY_LIST_TOOLS)
+async def test_jira_key_lists_never_put_a_bad_key_into_a_rest_path(
+    wire: Callable[[Router], Sent], tool: str, args: dict[str, Any], bad: str
+) -> None:
+    sent = wire(_jira_router)
+    arguments = _with_key(args, bad)
+    # With an allowlist the scope guard denies the key. Its probe of an issue
+    # would be a request below /rest/api/; the sprint probe is an agile path.
+    with pytest.raises(ToolError):
+        await _call_jira(_jira(), tool, arguments)
+    assert [p for _, p in sent if p.startswith("/rest/api/")] == [], sent
+    sent.clear()
+    # Without one the key may travel in a request body, but a tool that looks the
+    # issue up by path (the development lookup) must not send anything.
+    try:
+        await _call_jira(_jira_open(), tool, arguments)
+    except ToolError:
+        pass
+    if tool == "get_issues_development_info":
+        assert sent == []

@@ -118,6 +118,14 @@ All notable changes to this project will be documented in this file.
 - `get_space_permissions` and `check_content_permissions` return only the
   documented fields (`hasPermission`; assignment `id`, `principal`, `operation`
   and the pagination link) and fail with an error on an unexpected answer.
+- Jira tools accept only plain IDs for board, sprint and service desk IDs
+  (digits), form IDs, project keys of `get_project_fields` and `get_field_options`,
+  attachment IDs, and the issue keys of the ProForma and development tools.
+  Several unencoded Jira REST paths (service desk requests, remote links,
+  sprint issues, worklogs, transitions, attachment upload) now encode each ID as
+  one path segment, and the keys in a list argument (`issue_keys`) are checked
+  for being one plain segment before the scope guard or the development lookup
+  puts them into a request path.
 
 ### Changed
 

@@ -139,7 +139,8 @@ ISSUE_KEY_PATTERN = get_regex_env(
 PROJECT_KEY_PATTERN = get_regex_env("JIRA_PROJECT_KEY_PATTERN", r"^[A-Z][A-Z0-9_]+$")
 # Sub-object IDs are placed in REST paths after the parent the scope guard
 # checked, so each must stay one segment of the expected shape.
-NUMERIC_ID_PATTERN = r"^\d+$"
+NUMERIC_ID_PATTERN = r"^[0-9]+$"
+FORM_ID_PATTERN = r"^[A-Za-z0-9_-]{1,64}$"
 FIELD_ID_PATTERN = r"^[A-Za-z0-9_]+$"
 
 
@@ -1409,6 +1410,7 @@ async def get_field_options(
     project_key: Annotated[
         str | None,
         Field(
+            pattern=PROJECT_KEY_PATTERN,
             description="Project key (required for Server/DC). Example: 'PROJ'",
             default=None,
         ),
@@ -1619,7 +1621,8 @@ async def download_attachments(
     attachment_id: Annotated[
         str | None,
         Field(
-            description="Optional Jira attachment ID to download exactly one attachment."
+            pattern=NUMERIC_ID_PATTERN,
+            description="Optional Jira attachment ID to download exactly one attachment.",
         ),
     ] = None,
     as_base64: Annotated[
@@ -1947,7 +1950,12 @@ async def get_agile_boards(
 )
 async def get_board_issues(
     ctx: Context,
-    board_id: Annotated[str, Field(description="The id of the board (e.g., '1001')")],
+    board_id: Annotated[
+        str,
+        Field(
+            pattern=NUMERIC_ID_PATTERN, description="The id of the board (e.g., '1001')"
+        ),
+    ],
     jql: Annotated[
         str,
         Field(
@@ -2028,7 +2036,10 @@ async def get_board_issues(
 )
 async def get_sprints_from_board(
     ctx: Context,
-    board_id: Annotated[str, Field(description="The id of board (e.g., '1000')")],
+    board_id: Annotated[
+        str,
+        Field(pattern=NUMERIC_ID_PATTERN, description="The id of board (e.g., '1000')"),
+    ],
     state: Annotated[
         str | None,
         Field(description="Sprint state (e.g., 'active', 'future', 'closed')"),
@@ -2072,7 +2083,12 @@ async def get_sprints_from_board(
 )
 async def get_sprint_issues(
     ctx: Context,
-    sprint_id: Annotated[str, Field(description="The id of sprint (e.g., '10001')")],
+    sprint_id: Annotated[
+        str,
+        Field(
+            pattern=NUMERIC_ID_PATTERN, description="The id of sprint (e.g., '10001')"
+        ),
+    ],
     fields: Annotated[
         str,
         Field(
@@ -3629,7 +3645,10 @@ async def transition_issue(
 @check_write_access
 async def create_sprint(
     ctx: Context,
-    board_id: Annotated[str, Field(description="The id of board (e.g., '1000')")],
+    board_id: Annotated[
+        str,
+        Field(pattern=NUMERIC_ID_PATTERN, description="The id of board (e.g., '1000')"),
+    ],
     name: Annotated[str, Field(description="Name of the sprint (e.g., 'Sprint 1')")],
     start_date: Annotated[
         str, Field(description="Start time for sprint (ISO 8601 format)")
@@ -3676,7 +3695,12 @@ async def create_sprint(
 @check_write_access
 async def update_sprint(
     ctx: Context,
-    sprint_id: Annotated[str, Field(description="The id of sprint (e.g., '10001')")],
+    sprint_id: Annotated[
+        str,
+        Field(
+            pattern=NUMERIC_ID_PATTERN, description="The id of sprint (e.g., '10001')"
+        ),
+    ],
     name: Annotated[
         str | None, Field(description="(Optional) New name for the sprint")
     ] = None,
@@ -3738,7 +3762,9 @@ async def update_sprint(
 @check_write_access
 async def add_issues_to_sprint(
     ctx: Context,
-    sprint_id: Annotated[str, Field(description="Sprint ID to add issues to")],
+    sprint_id: Annotated[
+        str, Field(pattern=NUMERIC_ID_PATTERN, description="Sprint ID to add issues to")
+    ],
     issue_keys: Annotated[
         str,
         Field(description="Comma-separated issue keys (e.g., 'PROJ-1,PROJ-2')"),
@@ -4106,7 +4132,7 @@ async def get_project_fields(
     ctx: Context,
     project_key: Annotated[
         str,
-        Field(description="The project key, e.g. 'PROJ'."),
+        Field(pattern=PROJECT_KEY_PATTERN, description="The project key, e.g. 'PROJ'."),
     ],
 ) -> str:
     """Get the fields available on issues of a project (the create schema),
@@ -4198,7 +4224,7 @@ async def get_service_desk_queues(
     ctx: Context,
     service_desk_id: Annotated[
         str,
-        Field(description="Service desk ID (e.g., '4')"),
+        Field(pattern=NUMERIC_ID_PATTERN, description="Service desk ID (e.g., '4')"),
     ],
     start_at: Annotated[
         int,
@@ -4245,7 +4271,7 @@ async def get_queue_issues(
     ctx: Context,
     service_desk_id: Annotated[
         str,
-        Field(description="Service desk ID (e.g., '4')"),
+        Field(pattern=NUMERIC_ID_PATTERN, description="Service desk ID (e.g., '4')"),
     ],
     queue_id: Annotated[
         str,
@@ -4297,7 +4323,7 @@ async def get_request_types(
     ctx: Context,
     service_desk_id: Annotated[
         str,
-        Field(description="Service desk ID (e.g., '4')"),
+        Field(pattern=NUMERIC_ID_PATTERN, description="Service desk ID (e.g., '4')"),
     ],
     start_at: Annotated[
         int,
@@ -4337,7 +4363,7 @@ async def get_request_type_fields(
     ctx: Context,
     service_desk_id: Annotated[
         str,
-        Field(description="Service desk ID (e.g., '4')"),
+        Field(pattern=NUMERIC_ID_PATTERN, description="Service desk ID (e.g., '4')"),
     ],
     request_type_id: Annotated[
         str,
@@ -4372,7 +4398,7 @@ async def create_customer_request(
     ctx: Context,
     service_desk_id: Annotated[
         str,
-        Field(description="Service desk ID (e.g., '4')"),
+        Field(pattern=NUMERIC_ID_PATTERN, description="Service desk ID (e.g., '4')"),
     ],
     request_type_id: Annotated[
         str,
@@ -4689,7 +4715,12 @@ async def update_version(
 )
 async def get_issue_proforma_forms(
     ctx: Context,
-    issue_key: Annotated[str, Field(description="Jira issue key (e.g., 'PROJ-123')")],
+    issue_key: Annotated[
+        str,
+        Field(
+            pattern=ISSUE_KEY_PATTERN, description="Jira issue key (e.g., 'PROJ-123')"
+        ),
+    ],
 ) -> str:
     """
     Get all ProForma forms associated with a Jira issue.
@@ -4744,11 +4775,17 @@ async def get_issue_proforma_forms(
 )
 async def get_proforma_form_details(
     ctx: Context,
-    issue_key: Annotated[str, Field(description="Jira issue key (e.g., 'PROJ-123')")],
+    issue_key: Annotated[
+        str,
+        Field(
+            pattern=ISSUE_KEY_PATTERN, description="Jira issue key (e.g., 'PROJ-123')"
+        ),
+    ],
     form_id: Annotated[
         str,
         Field(
-            description="ProForma form UUID (e.g., '1946b8b7-8f03-4dc0-ac2d-5fac0d960c6a')"
+            pattern=FORM_ID_PATTERN,
+            description="ProForma form UUID (e.g., '1946b8b7-8f03-4dc0-ac2d-5fac0d960c6a')",
         ),
     ],
 ) -> str:
@@ -4815,11 +4852,17 @@ async def get_proforma_form_details(
 @check_write_access
 async def update_proforma_form_answers(
     ctx: Context,
-    issue_key: Annotated[str, Field(description="Jira issue key (e.g., 'PROJ-123')")],
+    issue_key: Annotated[
+        str,
+        Field(
+            pattern=ISSUE_KEY_PATTERN, description="Jira issue key (e.g., 'PROJ-123')"
+        ),
+    ],
     form_id: Annotated[
         str,
         Field(
-            description="ProForma form UUID (e.g., '1946b8b7-8f03-4dc0-ac2d-5fac0d960c6a')"
+            pattern=FORM_ID_PATTERN,
+            description="ProForma form UUID (e.g., '1946b8b7-8f03-4dc0-ac2d-5fac0d960c6a')",
         ),
     ],
     answers: Annotated[
@@ -5086,7 +5129,12 @@ async def get_issue_sla(
 )
 async def get_issue_development_info(
     ctx: Context,
-    issue_key: Annotated[str, Field(description="Jira issue key (e.g., 'PROJ-123')")],
+    issue_key: Annotated[
+        str,
+        Field(
+            pattern=ISSUE_KEY_PATTERN, description="Jira issue key (e.g., 'PROJ-123')"
+        ),
+    ],
     application_type: Annotated[
         str | None,
         Field(
