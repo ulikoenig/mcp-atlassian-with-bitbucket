@@ -89,7 +89,8 @@ class ConfluenceUserSearchResult(ApiModel):
         if self.last_modified:
             result["last_modified"] = self.last_modified
 
-        if self.excerpt:
+        # The excerpt is rendered text that can carry display names.
+        if self.excerpt and not is_identity_privacy_runtime_active():
             result["excerpt"] = self.excerpt
 
         return result

@@ -13,6 +13,7 @@ from ..models.confluence import (
 )
 from ..models.confluence.common import ConfluenceUser
 from ..models.confluence.search import get_search_result_identifier
+from ..privacy.runtime import is_identity_privacy_runtime_active
 from ..utils.decorators import handle_atlassian_api_errors
 from ..utils.pagination import clamp_limit
 from ..utils.query_scope import and_scope_clause
@@ -129,7 +130,13 @@ class SearchMixin(ConfluenceClient):
             is_cloud=self.config.is_cloud,
         )
 
-        # Process result excerpts as content
+        # Process result excerpts as content. Excerpts are text that Confluence
+        # rendered from its search index, so a mention in them is a plain
+        # display name that the structural mention replacement cannot find.
+        # While identity privacy is active no excerpt is returned at all.
+        if is_identity_privacy_runtime_active():
+            return list(search_result.results)
+
         processed_pages = []
         for page in search_result.results:
             # Get the excerpt from the original search results

@@ -202,7 +202,9 @@ the login; without a stable alias, or for mentions that carry only an internal k
 they become the neutral placeholder `@Nutzer`. No REST name lookup runs in privacy
 mode. The raw Confluence storage format (`convert_to_markdown=false`) is unchanged. Code, diff,
 log, snippet, page body, Storage-format, comment body, and other general free
-text are not scanned in this release. `MCP_ATLASSIAN_UNSTRUCTURED_CONTENT_POLICY=deny`
+text are not scanned in this release. Confluence search excerpts are rendered text in which a mention is a plain
+display name, so `confluence_search` and user search return no excerpt while privacy
+is active. `MCP_ATLASSIAN_UNSTRUCTURED_CONTENT_POLICY=deny`
 blocks registered raw outputs instead of returning them.
 
 See [Free-text PII/NER Evaluation](free-text-pii-evaluation.md) for measured
