@@ -1,0 +1,108 @@
+"""Hide personal-space identifiers from tool responses.
+
+A personal Confluence space is keyed ``~username`` (Server/Data Center) or
+``~accountId`` (Cloud) and is named after its owner by default. Its key, name
+and every URL that embeds the key therefore identify a real person, next to
+the pseudonymized author of the same object. The helpers here are pure and
+service-agnostic (Bitbucket personal projects use the same ``~`` convention),
+so the service adapters share one definition of "personal" and one placeholder.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+PERSONAL_SPACE_KEY_PLACEHOLDER = "~personal-space"
+PERSONAL_SPACE_NAME_PLACEHOLDER = "Personal space"
+
+#: The space-key position of a Confluence URL: ``/display/~user``,
+#: ``/spaces/~id/pages/1``, ``/rest/api/space/~user`` and the query values
+#: ``spaceKey=~user`` or ``key=~user``; ``~`` may be percent-encoded as ``%7E``.
+#: Other ``~`` segments (a global page titled ``~notes``) are not touched.
+_PERSONAL_URL_SEGMENT = re.compile(
+    r"(?i)(/(?:display|spaces|space)/|[?&;](?:spaceKey|space|key)=)"
+    r"(?:~|%7e)[^/?#&\s\"'<>]*"
+)
+_URL_START = re.compile(r"(?:[A-Za-z][A-Za-z0-9+.\-]*://|/)")
+
+
+def is_personal_space_key(value: Any) -> bool:
+    """Return whether a value is a personal-space key (``~...``, ``%7E...``)."""
+    if not isinstance(value, str):
+        return False
+    text = value.strip()
+    return text.startswith("~") or text[:3].lower() == "%7e"
+
+
+def is_personal_space_mapping(value: dict[str, Any]) -> bool:
+    """Return whether a mapping describes a personal space.
+
+    A mapping counts when its ``key`` is a personal-space key, or when it is
+    typed ``personal`` and carries a key.
+    """
+    key = value.get("key")
+    if is_personal_space_key(key):
+        return True
+    return (
+        isinstance(key, str)
+        and bool(key.strip())
+        and str(value.get("type", "")).lower() == "personal"
+    )
+
+
+def looks_like_url(value: str) -> bool:
+    """Return whether a string starts like an absolute URL or a path."""
+    return _URL_START.match(value) is not None
+
+
+def scrub_personal_space_url(value: str) -> str:
+    """Replace personal-space segments in a URL or path by the key placeholder.
+
+    Args:
+        value: A URL, path or query string. Non-URL text is returned as is.
+
+    Returns:
+        The value with every personal-space key segment or query value
+        replaced; the rest of the URL is kept.
+    """
+    has_marker = "~" in value or "%7" in value.lower()
+    if not has_marker or not looks_like_url(value):
+        return value
+    return _PERSONAL_URL_SEGMENT.sub(
+        lambda match: match.group(1) + PERSONAL_SPACE_KEY_PLACEHOLDER, value
+    )
+
+
+def protect_personal_space_mapping(value: dict[str, Any]) -> dict[str, Any]:
+    """Return a copy of a personal-space mapping without owner-bearing fields.
+
+    The key and the name (which defaults to the owner's full name, or to
+    ``Space <key>`` for partial objects) are replaced. Other fields are kept;
+    callers still scrub their URLs.
+    """
+    result = dict(value)
+    result["key"] = PERSONAL_SPACE_KEY_PLACEHOLDER
+    for field in ("name", "title", "displayName", "display_name"):
+        if field in result:
+            result[field] = PERSONAL_SPACE_NAME_PLACEHOLDER
+    return result
+
+
+def title_names_space(title: Any, name: Any) -> bool:
+    """Return whether a page title equals or contains the space name."""
+    if not isinstance(title, str) or not isinstance(name, str) or not name.strip():
+        return False
+    return name.strip().casefold() in title.casefold()
+
+
+def hide_owner_title(title: str | None, space_key: Any) -> str | None:
+    """Return the placeholder instead of a page title inside a personal space.
+
+    For tools that return only a page title (diff, page views), where the
+    space name is not at hand to compare against. A home page is titled after
+    its owner by default.
+    """
+    if title and is_personal_space_key(space_key):
+        return PERSONAL_SPACE_NAME_PLACEHOLDER
+    return title

@@ -12,6 +12,8 @@ from bs4 import BeautifulSoup, Tag
 from requests.exceptions import HTTPError
 
 from ..models.confluence import ConfluencePage
+from ..privacy.personal_space import hide_owner_title
+from ..privacy.runtime import is_identity_privacy_runtime_active
 from ..utils.decorators import handle_auth_errors
 from ..utils.pagination import clamp_limit
 from .client import ConfluenceClient
@@ -1824,9 +1826,14 @@ class PagesMixin(ConfluenceClient):
         )
         diff_string = "\n".join(diff_lines)
 
+        title: str | None = to_page.title
+        if is_identity_privacy_runtime_active() and to_page.space:
+            # A home page is titled after the owner of a personal space.
+            title = hide_owner_title(title, to_page.space.key)
+
         return {
             "page_id": page_id,
-            "title": to_page.title,
+            "title": title,
             "from_version": from_version,
             "to_version": to_version,
             "diff": diff_string,

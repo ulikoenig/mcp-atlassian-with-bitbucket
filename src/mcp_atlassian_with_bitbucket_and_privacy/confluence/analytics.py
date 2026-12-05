@@ -14,6 +14,8 @@ from typing import Any
 from requests.exceptions import HTTPError
 
 from ..models.confluence.analytics import PageViews, PageViewsBatchResponse
+from ..privacy.personal_space import hide_owner_title
+from ..privacy.runtime import is_identity_privacy_runtime_active
 
 logger = logging.getLogger("mcp-atlassian-with-bitbucket-and-privacy")
 
@@ -62,8 +64,16 @@ class AnalyticsMixin:
         page_title = None
         if include_title:
             try:
-                page_info = self.confluence.get_page_by_id(page_id, expand="title")
+                privacy = is_identity_privacy_runtime_active()
+                page_info = self.confluence.get_page_by_id(
+                    page_id, expand="space" if privacy else "title"
+                )
                 page_title = page_info.get("title")
+                if privacy:
+                    # A home page is titled after its personal-space owner.
+                    space = page_info.get("space")
+                    space_key = space.get("key") if isinstance(space, dict) else None
+                    page_title = hide_owner_title(page_title, space_key)
             except Exception as e:
                 logger.warning(f"Could not fetch title for page {page_id}: {e}")
 

@@ -222,7 +222,18 @@ definition: the old and new values of every user-typed field (assignee, reporter
 creator, custom user pickers, multi-user pickers, request participants, approvers)
 are replaced by the protected identifier. Items of a custom field whose type is
 unknown, or whose field metadata cannot be read, are returned as `[withheld]`
-instead of their values; text, select, date and group fields keep their values. No REST name lookup runs in privacy
+instead of their values; text, select, date and group fields keep their values. Personal Confluence spaces (key `~username` on Server/Data Center, `~accountId` on
+Cloud) identify their owner, so every Confluence tool response replaces the key by
+`~personal-space` and the space name (the owner's name by default) by
+`Personal space`. Titles that name the owner are replaced the same way: a page
+title that contains the space name (or every title when only a fallback name is
+known), the first ancestor, the depth-0 page of a space tree, a space-type search
+hit, and the title in `confluence_get_page_diff` and `confluence_get_page_views`
+for a page in a personal space. In URL-shaped values the space-key position
+(`/display/~user`, `/spaces/~id/pages/...`, `/rest/api/space/~user`,
+`spaceKey=~user`) becomes the key placeholder. Global spaces are unchanged. Page
+and comment body text, including links inside it, and the title of a comment
+(`Re: <page title>`) are not scanned. No REST name lookup runs in privacy
 mode. The raw Confluence storage format (`convert_to_markdown=false`) is unchanged. Code, diff,
 log, snippet, page body, Storage-format, comment body, and other general free
 text are not scanned in this release. Confluence search excerpts are rendered text in which a mention is a plain

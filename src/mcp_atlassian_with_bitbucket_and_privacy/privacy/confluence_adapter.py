@@ -11,6 +11,15 @@ from .alias_roundtrip import AliasRoundtripRegistry
 from .classifier import IdentityClassifier
 from .config import IdentityPrivacyConfig
 from .current_user import CurrentIdentity
+from .personal_space import (
+    PERSONAL_SPACE_KEY_PLACEHOLDER,
+    PERSONAL_SPACE_NAME_PLACEHOLDER,
+    is_personal_space_key,
+    is_personal_space_mapping,
+    protect_personal_space_mapping,
+    scrub_personal_space_url,
+    title_names_space,
+)
 from .pseudonymizer import Pseudonymizer
 from .registry import ToolResponsePolicy, ToolService
 from .resolver import CanonicalIdentityResolver
@@ -64,6 +73,36 @@ _DISPLAY_SCALAR_FIELDS = frozenset(
     }
 )
 _IDENTITY_LIST_FIELDS = frozenset({"users", "members"})
+# Fields that can carry a space key; "id" does for a space-type search hit
+# that Confluence returned without a numeric space id.
+_SPACE_KEY_FIELDS = frozenset(
+    {
+        "id",
+        "space",
+        "space_key",
+        "spaceKey",
+        "target_space_key",
+        "destination_space_key",
+    }
+)
+
+
+def _is_fallback_space_name(space: dict[str, Any]) -> bool:
+    """Return whether a space name is only derived from the key.
+
+    Partial space objects carry no real name (the page model fills in
+    ``Space <key>``), so the owner's home-page title cannot be compared with
+    it and every title in that personal space is masked.
+    """
+    name = space.get("name")
+    key = space.get("key")
+    if not isinstance(name, str) or not name.strip():
+        return True
+    return (
+        name.strip() in {key, f"Space {key}"}
+        or is_personal_space_key(name)
+        or (name.startswith("Space ~"))
+    )
 
 
 class ConfluenceIdentityAdapter:
@@ -110,7 +149,12 @@ class ConfluenceIdentityAdapter:
         current_identity: CurrentIdentity | None,
         field_name: str | None = None,
     ) -> Any:
+        if isinstance(value, str):
+            return scrub_personal_space_url(value)
         if isinstance(value, dict):
+            original = value
+            if is_personal_space_mapping(value):
+                value = protect_personal_space_mapping(value)
             if self._is_user_search_wrapper(value):
                 return self._transform_user_search(
                     value,
@@ -121,14 +165,17 @@ class ConfluenceIdentityAdapter:
                     value,
                     current_identity=current_identity,
                 )
-            return {
-                key: self._walk_field(
-                    key,
-                    item,
-                    current_identity=current_identity,
-                )
-                for key, item in value.items()
-            }
+            return self._protect_space_titles(
+                original,
+                {
+                    key: self._walk_field(
+                        key,
+                        item,
+                        current_identity=current_identity,
+                    )
+                    for key, item in value.items()
+                },
+            )
         if isinstance(value, list):
             return [
                 self._walk(
@@ -147,6 +194,8 @@ class ConfluenceIdentityAdapter:
         *,
         current_identity: CurrentIdentity | None,
     ) -> Any:
+        if key in _SPACE_KEY_FIELDS and is_personal_space_key(value):
+            return PERSONAL_SPACE_KEY_PLACEHOLDER
         if key in _DISPLAY_SCALAR_FIELDS and isinstance(value, str):
             return self._transform_scalar_identity(
                 value,
@@ -175,6 +224,48 @@ class ConfluenceIdentityAdapter:
             current_identity=current_identity,
             field_name=key,
         )
+
+    @staticmethod
+    def _protect_space_titles(
+        original: dict[str, Any],
+        result: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Mask titles that a personal space names after its owner.
+
+        The name of a personal space, the title of its home page and a
+        space-type search hit are the owner's name by default. The home page
+        is the first ancestor of every page below it and the depth-0 root of a
+        page tree.
+        """
+        space = original.get("space")
+        if isinstance(space, dict) and is_personal_space_mapping(space):
+            if (
+                original.get("type") == "space"
+                or _is_fallback_space_name(space)
+                or title_names_space(original.get("title"), space.get("name"))
+            ) and "title" in result:
+                result["title"] = PERSONAL_SPACE_NAME_PLACEHOLDER
+            ancestors = result.get("ancestors")
+            if isinstance(ancestors, list) and ancestors:
+                first = ancestors[0]
+                if isinstance(first, dict) and "title" in first:
+                    ancestors[0] = {
+                        **first,
+                        "title": PERSONAL_SPACE_NAME_PLACEHOLDER,
+                    }
+        pages = result.get("pages")
+        if is_personal_space_key(original.get("space_key")) and isinstance(pages, list):
+            result["pages"] = [
+                (
+                    {**page, "title": PERSONAL_SPACE_NAME_PLACEHOLDER}
+                    if isinstance(page, dict)
+                    and page.get("depth") == 0
+                    and "title" in page
+                    else page
+                )
+                for page in pages
+            ]
+        return result
 
     @staticmethod
     def _is_user_search_wrapper(value: dict[str, Any]) -> bool:
