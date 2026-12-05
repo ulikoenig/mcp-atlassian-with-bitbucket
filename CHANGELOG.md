@@ -152,6 +152,13 @@ All notable changes to this project will be documented in this file.
   type is checked when its value is a key-shaped string. When the field
   metadata cannot be read, a custom field holding a number or an issue key is
   refused instead of the check being skipped.
+- With `JIRA_PROJECTS_FILTER` set, the JQL issue-reference check reads a query
+  as Jira does: backslash escapes (unicode escapes, `\-`) are decoded in unquoted words as well
+  as in quoted strings, a quoted function name (`"linkedIssues"(...)`) is a call,
+  and whitespace in `cf [N]` is accepted, so none of them hides a reference to
+  an out-of-allowlist issue. `issueLink` is an issue field, and a key-shaped or
+  numeric operand of any field that is not known to hold no issue (such as an
+  issue-link alias or a custom field of an unknown type) is refused.
 
 ### Changed
 

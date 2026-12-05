@@ -255,10 +255,13 @@ arguments follow `shlex` rules.
 With `JIRA_PROJECTS_FILTER` set, search results are limited to the listed projects,
 and a JQL query is refused when it names an issue of another project where JQL
 expects an issue: the value of `key`, `issuekey`, `issue`, `id`, `parent` or an
-Epic Link or Parent Link field (by name, ID or `cf[N]`), and the issue argument of
-`linkedIssues()` and similar functions. An issue ID in those places is refused as
-well; use issue keys. When the field list cannot be read, a key-shaped or numeric
-value of a custom field is refused too. Jira itself still evaluates saved filters
+Epic Link or Parent Link field (by name, ID or `cf[N]`), `issueLink`, and the issue
+argument of `linkedIssues()` and similar functions. The query is read as Jira reads
+it: escapes in unquoted words, quoted function names and whitespace in `cf [N]` do
+not hide a reference. An issue ID in those places is refused as well; use issue
+keys. A key-shaped or numeric value of a field that is not known to hold no issue
+(a custom field of an unknown type, or any custom field when the field list cannot
+be read) is refused too. Jira itself still evaluates saved filters
 (`filter = 123`), JQL functions added by apps, `CHANGED FROM/TO` values, functions
 nested inside function arguments, and project names in the query, so the filter
 does not stop those from selecting in-scope issues by their relation to other

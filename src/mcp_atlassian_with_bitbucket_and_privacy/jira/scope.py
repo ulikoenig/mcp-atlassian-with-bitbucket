@@ -206,7 +206,7 @@ def board_in_scope(jira: Any, board: dict[str, Any], allowed: frozenset[str]) ->
 # issue arguments of issue functions. Values of other fields (labels, versions,
 # sprints, users, text) are left alone however they look.
 
-_JQL_ISSUE_FIELDS = frozenset({"key", "issuekey", "issue", "id", "parent"})
+_JQL_ISSUE_FIELDS = frozenset({"key", "issuekey", "issue", "id", "parent", "issuelink"})
 # Without field metadata these names are still taken as issue references.
 _JQL_ISSUE_FIELD_NAMES = frozenset({"epic link", "parent link"})
 # Jira system fields whose values are not issues.
@@ -224,6 +224,10 @@ _JQL_STANDARD_FIELDS = frozenset(
         "votes", "watcher", "watchers", "worklogauthor", "worklogcomment",
         "worklogdate", "workratio", "development", "team", "request",
         "requesttype", "requestchannel", "epic name", "story points",
+        "story point estimate", "rank", "flagged", "start date", "progress",
+        "aggregateprogress", "aggregatetimespent", "aggregatetimeestimate",
+        "aggregatetimeoriginalestimate", "fixversions", "components",
+        "affectedversions", "time tracking",
     }
 )  # fmt: skip
 # Issue functions and the positions of their issue arguments.
@@ -241,15 +245,65 @@ _JQL_RESERVED = frozenset(
      "on"}
 )  # fmt: skip
 _JQL_OPERATOR_CHARS = "=!<>~"
-_ISSUE_KEY_FULL_RE = re.compile(r"([A-Za-z][A-Za-z0-9_]*)-(\d+)")
-_CF_RE = re.compile(r"cf\[(\d+)\]", re.IGNORECASE)
-_JQL_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", " ": " "}
+# Unicode-aware on purpose: a project part such as "ſECRET" upper-cases to an
+# ASCII key, so a lookalike must reach the allowlist test instead of passing as
+# "not an issue key".
+_ISSUE_KEY_FULL_RE = re.compile(r"([^\W\d]\w*)-(\d+)")
+# Entity properties (``issue.property[x].y``) hold no issue.
+_JQL_PROPERTY_PREFIXES = ("issue.property[", "project.property[")
+_CF_RE = re.compile(r"cf\s*\[\s*(\d+)\s*\]", re.IGNORECASE)
+# What ``cf[N]`` can look like while its pieces are still being joined, and
+# when it is complete. JQL lets whitespace stand between the pieces.
+_CF_PARTIAL_RE = re.compile(r"cf(\[(\d+\]?)?)?", re.IGNORECASE)
+_CF_FULL_RE = re.compile(r"cf\[\d+\]", re.IGNORECASE)
+_CF_MAX_PIECES = 4
+_JQL_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "b": "\b", "f": "\f", " ": " "}
+_HEX4_RE = re.compile(r"[0-9A-Fa-f]{4}")
+
+
+def _jql_escape(jql: str, j: int) -> tuple[str, int]:
+    """Decode the escape at ``jql[j]`` (a backslash that is not the last char).
+
+    Returns the character it stands for and the index after the escape.
+    """
+    nxt = jql[j + 1]
+    if nxt == "u" and _HEX4_RE.fullmatch(jql[j + 2 : j + 6]):
+        return chr(int(jql[j + 2 : j + 6], 16)), j + 6
+    return _JQL_ESCAPES.get(nxt, nxt), j + 2
+
+
+def _join_cf_references(tokens: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """Join the words of a spaced ``cf [N]`` or ``cf[ N ]`` into ``cf[N]``."""
+    joined: list[tuple[str, str]] = []
+    i, n = 0, len(tokens)
+    while i < n:
+        kind, text = tokens[i]
+        if kind == "word" and _CF_PARTIAL_RE.fullmatch(text):
+            piece, j = text, i
+            while (
+                not _CF_FULL_RE.fullmatch(piece)
+                and j + 1 < n
+                and j - i + 1 < _CF_MAX_PIECES
+                and tokens[j + 1][0] == "word"
+                and _CF_PARTIAL_RE.fullmatch(piece + tokens[j + 1][1])
+            ):
+                piece += tokens[j + 1][1]
+                j += 1
+            if _CF_FULL_RE.fullmatch(piece):
+                joined.append(("word", piece))
+                i = j + 1
+                continue
+        joined.append(tokens[i])
+        i += 1
+    return joined
 
 
 def _jql_tokens(jql: str) -> list[tuple[str, str]]:
     """Split JQL into ("str"|"word"|"op"|"punct", text) tokens, in one pass.
 
-    Quoted strings are unescaped as JQL does (``\\"``, ``\\uXXXX``, ...).
+    Quoted strings and unquoted words are unescaped as JQL does (``\\"``,
+    ``\\uXXXX``, ...), so a token holds the value Jira evaluates. A spaced
+    ``cf [N]`` becomes one ``cf[N]`` word.
     """
     tokens: list[tuple[str, str]] = []
     i, n = 0, len(jql)
@@ -262,15 +316,8 @@ def _jql_tokens(jql: str) -> list[tuple[str, str]]:
             buf: list[str] = []
             while j < n and jql[j] != c:
                 if jql[j] == "\\" and j + 1 < n:
-                    nxt = jql[j + 1]
-                    if nxt == "u" and re.fullmatch(
-                        r"[0-9A-Fa-f]{4}", jql[j + 2 : j + 6]
-                    ):
-                        buf.append(chr(int(jql[j + 2 : j + 6], 16)))
-                        j += 6
-                        continue
-                    buf.append(_JQL_ESCAPES.get(nxt, nxt))
-                    j += 2
+                    char, j = _jql_escape(jql, j)
+                    buf.append(char)
                     continue
                 buf.append(jql[j])
                 j += 1
@@ -287,16 +334,23 @@ def _jql_tokens(jql: str) -> list[tuple[str, str]]:
             i = j
         else:
             j = i
-            while (
-                j < n
-                and not jql[j].isspace()
-                and jql[j] not in "(),\"'"
-                and jql[j] not in _JQL_OPERATOR_CHARS
-            ):
+            word: list[str] = []
+            while j < n:
+                if jql[j] == "\\" and j + 1 < n:
+                    char, j = _jql_escape(jql, j)
+                    word.append(char)
+                    continue
+                if (
+                    jql[j].isspace()
+                    or jql[j] in "(),\"'"
+                    or jql[j] in _JQL_OPERATOR_CHARS
+                ):
+                    break
+                word.append(jql[j])
                 j += 1
-            tokens.append(("word", jql[i:j]))
+            tokens.append(("word", "".join(word)))
             i = j
-    return tokens
+    return _join_cf_references(tokens)
 
 
 def _normalize_field(name: str) -> str:
@@ -322,12 +376,16 @@ def refuse_out_of_scope_jql_references(
     """Refuse JQL whose issue positions name an issue outside the allowlist.
 
     Issue positions are operands of ``key``, ``issuekey``, ``issue``, ``id``,
-    ``parent`` and of custom fields that the field metadata types as issue
-    references (Epic Link, Parent Link), by name or ``cf[N]``; and the issue
-    arguments of issue functions such as ``linkedIssues``, also inside a list.
-    An issue ID there is refused, since its project is not known without a
-    lookup. Without field metadata, a key-shaped or numeric operand of a
-    custom or unknown field is refused. Saved filters, app functions,
+    ``parent``, ``issueLink`` and of custom fields that the field metadata types
+    as issue references (Epic Link, Parent Link), by name or ``cf[N]``; and the
+    issue arguments of issue functions such as ``linkedIssues``, also inside a
+    list. Escapes (``\\u0053``, ``\\-``) are decoded in unquoted words as in
+    quoted strings, a function name may be quoted, and ``cf [N]`` may contain
+    whitespace, as in Jira. An issue ID there is refused, since its project is
+    not known without a lookup. A key-shaped or numeric operand of a field that
+    is neither a known issue field nor known to hold no issue (a custom field
+    the metadata does not describe, or any field when the metadata cannot be
+    read) is refused. Saved filters, app functions,
     ``CHANGED FROM/TO`` operands and nested function arguments are not checked.
 
     Args:
@@ -349,16 +407,21 @@ def refuse_out_of_scope_jql_references(
         return kinds_cache[0]
 
     def field_role(name: str) -> str:
-        """Return "issue", "unverified" or "other" for a field name."""
+        """Return "issue", "unverified", "unknown" or "other" for a field name."""
         field = _normalize_field(name)
         if field in _JQL_ISSUE_FIELDS:
             return "issue"
-        if field in _JQL_STANDARD_FIELDS:
+        if field in _JQL_STANDARD_FIELDS or field.startswith(_JQL_PROPERTY_PREFIXES):
             return "other"
         known = kinds()
         if known is None:
             return "issue" if field in _JQL_ISSUE_FIELD_NAMES else "unverified"
-        return "issue" if known.get(field) == "issue" else "other"
+        kind = known.get(field)
+        if kind is None:
+            # Not a field known to hold no issue (for example ``issueLink`` or
+            # an app field type), so a key-shaped value is checked.
+            return "unknown"
+        return "issue" if kind == "issue" else "other"
 
     def check(value: str, role: str) -> None:
         if role == "other" or not _out_of_scope_issue_value(value, allowed):
@@ -367,6 +430,11 @@ def refuse_out_of_scope_jql_references(
             raise ScopeViolationError(
                 f"JQL value '{value}' could not be checked against the configured "
                 f"{_FILTER_NAME}: the field metadata is not available."
+            )
+        if role == "unknown":
+            raise ScopeViolationError(
+                f"JQL value '{value}' could not be checked against the configured "
+                f"{_FILTER_NAME}: the field is not known to hold no issue."
             )
         if value.strip().isdigit():
             raise ScopeViolationError(
@@ -381,7 +449,7 @@ def refuse_out_of_scope_jql_references(
     def is_call(i: int) -> bool:
         return (
             i + 1 < n
-            and tokens[i][0] == "word"
+            and tokens[i][0] in ("word", "str")
             and tokens[i][1].lower() not in _JQL_RESERVED
             and tokens[i + 1] == ("punct", "(")
         )

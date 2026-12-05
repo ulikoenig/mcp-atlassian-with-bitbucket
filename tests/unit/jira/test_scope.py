@@ -1094,6 +1094,149 @@ def test_search_keeps_in_scope_keys_and_non_issue_values(jql) -> None:
     )
 
 
+_DISGUISED_JQL = [
+    # Escapes in unquoted words: the key, a field name, a function name.
+    "key = SECRET\\-1",
+    "key = \\u0053ECRET-1",
+    "key in (ALLOWED-1, SECRET\\u002D2)",
+    "par\\u0065nt = SECRET-1",
+    "\\u0070arent = SECRET-1",
+    "issue in linkedIssues(SECRET\\u002D1)",
+    'issue in lin\\u006BedIssues("SECRET-1")',
+    "issue in (lin\\u006BedIssues(SECRET-1))",
+    # A quoted function name is still a call.
+    'issue in "linkedIssues"("SECRET-1")',
+    "issue in 'linkedIssues'(SECRET-1)",
+    'key in ("linkedIssues"(SECRET-1))',
+    # Whitespace inside cf[N], bare or quoted.
+    "cf [10014] = SECRET-3",
+    "cf[ 10014 ] = SECRET-3",
+    "CF [ 10014 ] = SECRET-3",
+    "cf[10014 ] in (SECRET-3)",
+    '"cf [10014]" = SECRET-3',
+    "cf [10600] in (SECRET-4)",
+    # issueLink and fields the metadata does not describe.
+    "issueLink = SECRET-1",
+    "issuelink in (SECRET-1)",
+    "issueLink = SECRET\\-1",
+    '"is blocked by" = SECRET-1',
+    '"blocks" in (SECRET-1)',
+    # A project part that upper-cases to the key of another project.
+    "key = \N{LATIN SMALL LETTER LONG S}ECRET-1",
+    "issueLink = \N{LATIN SMALL LETTER DOTLESS I}SSUE-1",
+    # Control-character escapes that Jira may decode.
+    "key = \\fSECRET-1",
+]
+
+
+@pytest.mark.security_regression
+@pytest.mark.parametrize("jql", _DISGUISED_JQL)
+def test_search_refuses_disguised_issue_references(jql) -> None:
+    fetcher = _jql_fetcher()
+
+    with pytest.raises(Exception, match="JIRA_PROJECTS_FILTER"):
+        fetcher.search_issues(jql)
+
+    fetcher.jira.post.assert_not_called()
+
+
+@pytest.mark.security_regression
+@pytest.mark.parametrize("jql", _DISGUISED_JQL)
+def test_jql_check_refuses_disguised_issue_references(jql) -> None:
+    from mcp_atlassian_with_bitbucket_and_privacy.jira.scope import (
+        output_scope_kwargs,
+        refuse_out_of_scope_jql_references,
+    )
+
+    fetcher = _jql_fetcher()
+
+    with pytest.raises(ScopeViolationError, match="JIRA_PROJECTS_FILTER"):
+        refuse_out_of_scope_jql_references(
+            jql,
+            frozenset({"ALLOWED"}),
+            output_scope_kwargs(fetcher)["changelog_field_kinds"],
+        )
+
+
+@pytest.mark.security_regression
+@pytest.mark.parametrize(
+    "jql",
+    [
+        "key = 10\\u0030\\u00301",
+        "issue in linkedIssues(1000\\u0031)",
+        "cf [10014] = 10001",
+        "issueLink = 10001",
+        'issue in "linkedIssues"(10001)',
+    ],
+)
+def test_search_refuses_disguised_issue_ids(jql) -> None:
+    fetcher = _jql_fetcher()
+
+    with pytest.raises(Exception, match="JIRA_PROJECTS_FILTER"):
+        fetcher.search_issues(jql)
+
+    fetcher.jira.post.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "jql",
+    [
+        "issueLink = ALLOWED-1",
+        '"is blocked by" in (ALLOWED-1, ALLOWED-2)',
+        "key = ALLOWED\\-1",
+        "par\\u0065nt = ALLOWED-1",
+        'issue in "linkedIssues"("ALLOWED-1")',
+        "issue in lin\\u006BedIssues(ALLOWED-1)",
+        "cf [ 10014 ] = ALLOWED-1",
+        "cf [10700] = SECRET-7",
+        "labels = release\\-2 AND fixVersion = v2\\u002D1",
+        'summary ~ "\\u0053ECRET-1" AND text ~ SECRET\\-1',
+        '"Release Notes" ~ SECRET\\-7',
+        "assignee = jsmith\\-2 AND status = \\u0044one",
+        '"Unknown Field" = "free text" AND "Other Field" = value',
+        "labels = x ORDER BY cf [10700] ASC",
+        "summary ~ foo\\",
+        "progress > 50 AND aggregatetimespent > 3600 AND votes = 3",
+        "fixVersions = 2024 AND components = 5 AND affectedVersions = 7",
+        "issue.property[x].y = 5 AND project.property[p] = 12",
+        '"Story Point Estimate" >= 3 AND "Time tracking" > 0',
+        'key in ("ALLOWED-1", ALLOWED\\u002D2)',
+    ],
+)
+def test_search_keeps_disguised_in_scope_and_non_issue_values(jql) -> None:
+    from mcp_atlassian_with_bitbucket_and_privacy.jira.scope import (
+        output_scope_kwargs,
+        refuse_out_of_scope_jql_references,
+    )
+
+    fetcher = _jql_fetcher()
+
+    refuse_out_of_scope_jql_references(
+        jql,
+        frozenset({"ALLOWED"}),
+        output_scope_kwargs(fetcher)["changelog_field_kinds"],
+    )
+
+
+def test_jql_tokens_decode_what_jira_decodes() -> None:
+    from mcp_atlassian_with_bitbucket_and_privacy.jira.scope import _jql_tokens
+
+    assert _jql_tokens("par\\u0065nt = SECRET\\-1") == [
+        ("word", "parent"),
+        ("op", "="),
+        ("word", "SECRET-1"),
+    ]
+    assert _jql_tokens("x\\") == [("word", "x\\")]
+    assert _jql_tokens("cf [ 10014 ]") == [("word", "cf[10014]")]
+    assert _jql_tokens("cf[1] cf [2 ] cf = x") == [
+        ("word", "cf[1]"),
+        ("word", "cf[2]"),
+        ("word", "cf"),
+        ("op", "="),
+        ("word", "x"),
+    ]
+
+
 def test_jql_check_without_metadata() -> None:
     """Standard fields are still checked; custom fields refuse key-shaped values."""
     from mcp_atlassian_with_bitbucket_and_privacy.jira.scope import (
@@ -1132,6 +1275,24 @@ def test_jql_check_is_linear() -> None:
 
     for shape in (lists, groups):
         assert _growth_ratio(check, shape(20000), shape(40000)) < 2.5
+
+
+def test_jql_check_is_linear_with_escapes_and_cf_pieces() -> None:
+    from mcp_atlassian_with_bitbucket_and_privacy.jira.scope import (
+        refuse_out_of_scope_jql_references,
+    )
+
+    def check(jql: str) -> None:
+        refuse_out_of_scope_jql_references(jql, frozenset({"ALLOWED"}))
+
+    def escapes(n: int) -> str:
+        return "labels in (" + ", ".join(f"v\\u0041\\-{i}" for i in range(n)) + ")"
+
+    def cf_pieces(n: int) -> str:
+        return "labels = x " + "cf [ 1 " * n
+
+    for shape in (escapes, cf_pieces):
+        assert _growth_ratio(check, shape(20000), shape(40000)) < 3.0
 
 
 _HTML_CASES = (
