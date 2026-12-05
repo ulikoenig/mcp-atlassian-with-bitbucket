@@ -12,6 +12,7 @@ from requests import Response
 from requests.exceptions import HTTPError
 
 from ..models.confluence import ConfluenceAttachment
+from ..privacy.runtime import privacy_safe_exception_detail
 from ..utils.io import (
     get_file_root,
     is_in_cwd_root,
@@ -297,7 +298,7 @@ class AttachmentsMixin(ConfluenceClient, AttachmentsOperationsProto):
                 }
 
         except Exception as e:
-            error_msg = str(e)
+            error_msg = privacy_safe_exception_detail(e)
             logger.error(f"Error uploading attachment: {error_msg}")
             return {"success": False, "error": error_msg}
 
@@ -439,7 +440,7 @@ class AttachmentsMixin(ConfluenceClient, AttachmentsOperationsProto):
             }
 
         except Exception as e:
-            error_msg = str(e)
+            error_msg = privacy_safe_exception_detail(e)
             logger.error(f"Error uploading attachment from content: {error_msg}")
             return {"success": False, "error": error_msg}
 
@@ -747,7 +748,7 @@ class AttachmentsMixin(ConfluenceClient, AttachmentsOperationsProto):
             }
 
         except Exception as e:
-            error_msg = str(e)
+            error_msg = privacy_safe_exception_detail(e)
             logger.error(f"Error getting attachments: {error_msg}")
             return {"success": False, "error": error_msg}
 
@@ -1016,11 +1017,12 @@ class AttachmentsMixin(ConfluenceClient, AttachmentsOperationsProto):
             )
             _raise_for_status_with_body(response)
         except Exception as e:
+            detail = privacy_safe_exception_detail(e)
             logger.warning(
                 f"Attachment {attachment_id} was uploaded to content {content_id} "
-                f"but its comment could not be set: {e}"
+                f"but its comment could not be set: {detail}"
             )
-            return f"The attachment was uploaded but its comment was not set: {e}"
+            return f"The attachment was uploaded but its comment was not set: {detail}"
         return None
 
     @single_segment_ids("attachment_id")
@@ -1068,6 +1070,6 @@ class AttachmentsMixin(ConfluenceClient, AttachmentsOperationsProto):
             }
 
         except Exception as e:
-            error_msg = str(e)
+            error_msg = privacy_safe_exception_detail(e)
             logger.error(f"Error deleting attachment: {error_msg}")
             return {"success": False, "error": error_msg}

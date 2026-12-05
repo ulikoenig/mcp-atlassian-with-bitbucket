@@ -115,6 +115,17 @@ All notable changes to this project will be documented in this file.
   are limited to 32 ASCII digits, template IDs to one plain path segment. Library
   code encodes every ID as one path segment as well, and a lone `.` or `..` is
   refused instead of kept literal.
+- Identity privacy: Confluence tools that answer a failed upstream call with a
+  normal result (`get_page`, `get_page_children`, `delete_page`, `add_comment`,
+  `reply_to_comment`, `get_inline_comments`, `add_inline_comment`,
+  `get_page_history`, `get_page_diff`, `get_page_views`, `download_attachment`,
+  and the failure and comment-warning texts of the attachment upload, list and
+  delete tools) now reduce the `error`/`details`/`warning` text to the
+  exception type, like raised tool errors, unless
+  `IDENTITY_PRIVACY_REDACT_ERRORS=false`; the log lines of these paths follow
+  the same setting. A non-JSON upstream answer to `get_page` or
+  `get_page_history` is no longer quoted (first 500 characters) in the error;
+  only its length is reported, with or without privacy.
 - `get_space_permissions` and `check_content_permissions` return only the
   documented fields (`hasPermission`; assignment `id`, `principal`, `operation`
   and the pagination link) and fail with an error on an unexpected answer.

@@ -26,7 +26,9 @@ from mcp_atlassian_with_bitbucket_and_privacy.models.confluence import (
     ConfluenceAttachment,
 )
 from mcp_atlassian_with_bitbucket_and_privacy.privacy.runtime import (
+    error_details_redacted,
     is_identity_privacy_runtime_active,
+    privacy_safe_exception_detail,
 )
 from mcp_atlassian_with_bitbucket_and_privacy.servers.async_utils import (
     run_fetcher_call,
@@ -453,9 +455,10 @@ async def get_page(
                 convert_to_markdown=convert_to_markdown,
             )
         except Exception as e:
-            logger.error(f"Error fetching page by ID '{page_id}': {e}")
+            detail = privacy_safe_exception_detail(e)
+            logger.error(f"Error fetching page by ID '{page_id}': {detail}")
             return json.dumps(
-                {"error": f"Failed to retrieve page by ID '{page_id}': {e}"},
+                {"error": f"Failed to retrieve page by ID '{page_id}': {detail}"},
                 indent=2,
                 ensure_ascii=False,
             )
@@ -590,11 +593,12 @@ async def get_page_children(
             "results": child_pages,
         }
     except Exception as e:
+        detail = privacy_safe_exception_detail(e)
         logger.error(
-            f"Error getting/processing children for page ID {parent_id}: {e}",
-            exc_info=True,
+            f"Error getting/processing children for page ID {parent_id}: {detail}",
+            exc_info=not error_details_redacted(),
         )
-        result = {"error": f"Failed to get child pages: {e}"}
+        result = {"error": f"Failed to get child pages: {detail}"}
 
     return json.dumps(result, indent=2, ensure_ascii=False)
 
@@ -1314,11 +1318,12 @@ async def delete_page(
                 "message": f"Unable to delete page {page_id}. API request completed but deletion unsuccessful.",
             }
     except Exception as e:
-        logger.error(f"Error deleting Confluence page {page_id}: {str(e)}")
+        detail = privacy_safe_exception_detail(e)
+        logger.error(f"Error deleting Confluence page {page_id}: {detail}")
         response = {
             "success": False,
             "message": f"Error deleting page {page_id}",
-            "error": str(e),
+            "error": detail,
         }
 
     return json.dumps(response, indent=2, ensure_ascii=False)
@@ -1465,11 +1470,12 @@ async def add_comment(
                 "message": f"Unable to add comment to page {page_id}. API request completed but comment creation unsuccessful.",
             }
     except Exception as e:
-        logger.error(f"Error adding comment to Confluence page {page_id}: {str(e)}")
+        detail = privacy_safe_exception_detail(e)
+        logger.error(f"Error adding comment to Confluence page {page_id}: {detail}")
         response = {
             "success": False,
             "message": f"Error adding comment to page {page_id}",
-            "error": str(e),
+            "error": detail,
         }
 
     return json.dumps(response, indent=2, ensure_ascii=False)
@@ -1543,11 +1549,12 @@ async def reply_to_comment(
                 "message": f"Unable to reply to comment {comment_id}. API request completed but reply creation unsuccessful.",
             }
     except Exception as e:
-        logger.error(f"Error replying to comment {comment_id}: {str(e)}")
+        detail = privacy_safe_exception_detail(e)
+        logger.error(f"Error replying to comment {comment_id}: {detail}")
         response = {
             "success": False,
             "message": f"Error replying to comment {comment_id}",
-            "error": str(e),
+            "error": detail,
         }
 
     return json.dumps(response, indent=2, ensure_ascii=False)
@@ -1597,13 +1604,14 @@ async def get_inline_comments(
             response["truncated"] = True
             response["hint"] = _comments_truncated_message(comments)
     except Exception as e:
+        detail = privacy_safe_exception_detail(e)
         logger.error(
-            f"Error getting inline comments for Confluence page {page_id}: {str(e)}"
+            f"Error getting inline comments for Confluence page {page_id}: {detail}"
         )
         response = {
             "success": False,
             "message": f"Error getting inline comments for page {page_id}",
-            "error": str(e),
+            "error": detail,
         }
 
     return json.dumps(response, indent=2, ensure_ascii=False)
@@ -1716,13 +1724,14 @@ async def add_inline_comment(
                 ),
             }
     except Exception as e:
+        detail = privacy_safe_exception_detail(e)
         logger.error(
-            f"Error adding inline comment to Confluence page {page_id}: {str(e)}"
+            f"Error adding inline comment to Confluence page {page_id}: {detail}"
         )
         response = {
             "success": False,
             "message": f"Error adding inline comment to page {page_id}",
-            "error": str(e),
+            "error": detail,
         }
 
     return json.dumps(response, indent=2, ensure_ascii=False)
@@ -1809,20 +1818,27 @@ async def search_user(
         search_results = [user.to_simplified_dict() for user in user_results]
         return json.dumps(search_results, indent=2, ensure_ascii=False)
     except MCPAtlassianAuthenticationError as e:
-        logger.error(f"Authentication error during user search: {e}", exc_info=False)
+        logger.error(
+            "Authentication error during user search: "
+            f"{privacy_safe_exception_detail(e)}",
+            exc_info=False,
+        )
         return json.dumps(
             {
                 "error": "Authentication failed. Please check your credentials.",
-                "details": str(e),
+                "details": privacy_safe_exception_detail(e),
             },
             indent=2,
             ensure_ascii=False,
         )
     except Exception as e:
-        logger.error(f"Error searching users: {str(e)}")
+        detail = privacy_safe_exception_detail(e)
+        logger.error(f"Error searching users: {detail}")
         return json.dumps(
             {
-                "error": f"An unexpected error occurred while searching for users: {str(e)}"
+                "error": (
+                    f"An unexpected error occurred while searching for users: {detail}"
+                )
             },
             indent=2,
             ensure_ascii=False,
@@ -1889,22 +1905,26 @@ async def get_page_history(
         result = page.to_simplified_dict()
         return json.dumps(result, indent=2, ensure_ascii=False)
     except MCPAtlassianAuthenticationError as e:
-        logger.error(f"Authentication error getting page history: {e}")
+        logger.error(
+            "Authentication error getting page history: "
+            f"{privacy_safe_exception_detail(e)}"
+        )
         return json.dumps(
             {
                 "error": "Authentication failed. Please check your credentials.",
-                "details": str(e),
+                "details": privacy_safe_exception_detail(e),
             },
             indent=2,
             ensure_ascii=False,
         )
     except Exception as e:
+        detail = privacy_safe_exception_detail(e)
         logger.error(
-            f"Error getting page history for page {page_id} version {version}: {e}"
+            f"Error getting page history for page {page_id} version {version}: {detail}"
         )
         return json.dumps(
             {
-                "error": f"Failed to get page history: {e}",
+                "error": f"Failed to get page history: {detail}",
                 "page_id": page_id,
                 "version": version,
             },
@@ -1966,23 +1986,27 @@ async def get_page_diff(
         )
         return json.dumps(result, indent=2, ensure_ascii=False)
     except MCPAtlassianAuthenticationError as e:
-        logger.error(f"Authentication error getting page diff: {e}")
+        logger.error(
+            "Authentication error getting page diff: "
+            f"{privacy_safe_exception_detail(e)}"
+        )
         return json.dumps(
             {
                 "error": "Authentication failed. Please check your credentials.",
-                "details": str(e),
+                "details": privacy_safe_exception_detail(e),
             },
             indent=2,
             ensure_ascii=False,
         )
     except Exception as e:
+        detail = privacy_safe_exception_detail(e)
         logger.error(
             f"Error getting diff for page {page_id} "
-            f"(v{from_version} -> v{to_version}): {e}"
+            f"(v{from_version} -> v{to_version}): {detail}"
         )
         return json.dumps(
             {
-                "error": f"Failed to get page diff: {e}",
+                "error": f"Failed to get page diff: {detail}",
                 "page_id": page_id,
                 "from_version": from_version,
                 "to_version": to_version,
@@ -2036,26 +2060,31 @@ async def get_page_views(
         )
         return json.dumps(result.to_simplified_dict(), indent=2, ensure_ascii=False)
     except MCPAtlassianAuthenticationError as e:
-        logger.error(f"Authentication error getting page views: {e}")
+        logger.error(
+            "Authentication error getting page views: "
+            f"{privacy_safe_exception_detail(e)}"
+        )
         return json.dumps(
             {
                 "error": "Authentication failed. Please check your credentials.",
-                "details": str(e),
+                "details": privacy_safe_exception_detail(e),
             },
             indent=2,
             ensure_ascii=False,
         )
     except ValueError as e:
-        logger.error(f"Error getting page views for {page_id}: {e}")
+        detail = privacy_safe_exception_detail(e)
+        logger.error(f"Error getting page views for {page_id}: {detail}")
         return json.dumps(
-            {"error": str(e), "page_id": page_id},
+            {"error": detail, "page_id": page_id},
             indent=2,
             ensure_ascii=False,
         )
     except Exception as e:
-        logger.error(f"Unexpected error getting page views for {page_id}: {e}")
+        detail = privacy_safe_exception_detail(e)
+        logger.error(f"Unexpected error getting page views for {page_id}: {detail}")
         return json.dumps(
-            {"error": f"Failed to get page views: {e}", "page_id": page_id},
+            {"error": f"Failed to get page views: {detail}", "page_id": page_id},
             indent=2,
             ensure_ascii=False,
         )
@@ -2583,7 +2612,10 @@ async def download_attachment(
             text=json.dumps(
                 {
                     "success": False,
-                    "error": f"Error downloading attachment: {str(e)}",
+                    "error": (
+                        "Error downloading attachment: "
+                        f"{privacy_safe_exception_detail(e)}"
+                    ),
                 },
                 indent=2,
                 ensure_ascii=False,

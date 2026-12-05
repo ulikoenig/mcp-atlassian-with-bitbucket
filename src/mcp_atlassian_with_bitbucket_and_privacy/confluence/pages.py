@@ -312,7 +312,12 @@ class PagesMixin(ConfluenceClient):
 
             # Check if API returned an error string
             if isinstance(page, str):
-                error_msg = f"API returned error response: {page[:500]}"
+                # Never echo the body: it is upstream text and would reach the
+                # tool result (and the log) verbatim.
+                error_msg = (
+                    "API returned a non-JSON response "
+                    f"({len(page)} characters, body withheld)"
+                )
                 raise Exception(error_msg)
 
             space_key = page.get("space", {}).get("key", "")
@@ -1639,7 +1644,12 @@ class PagesMixin(ConfluenceClient):
                 )
 
             if isinstance(page, str):
-                error_msg = f"API returned error response: {page[:500]}"
+                # Never echo the body: it is upstream text and would reach the
+                # tool result (and the log) verbatim.
+                error_msg = (
+                    "API returned a non-JSON response "
+                    f"({len(page)} characters, body withheld)"
+                )
                 raise Exception(error_msg)
 
             try:
