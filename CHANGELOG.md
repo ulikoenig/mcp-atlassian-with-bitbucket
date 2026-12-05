@@ -86,6 +86,14 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- `jira_update_issue` no longer transitions (including through a `status`
+  field), comments or logs work when the `jira_transitions`, `jira_comments` or
+  `jira_worklog` toolset is disabled or `jira_transition_issue`,
+  `jira_add_comment` or `jira_add_worklog` is missing from `ENABLED_TOOLS`; the
+  result lists the skipped operation under `operations_failed`. `jira_get_issue`
+  applies the same check to the `remote_links`, `transitions`, `watchers` and
+  `worklogs` include sections and drops the embedded `worklog` field without
+  `jira_worklog`; `jira_update_issue` drops it from the returned issue.
 - Synced Jira and Confluence fixes through upstream `29518e3`, including Cloud
   OAuth API compatibility, attachment size limits and project/space filtering.
 - Converting Markdown with many paragraphs to Confluence storage no longer

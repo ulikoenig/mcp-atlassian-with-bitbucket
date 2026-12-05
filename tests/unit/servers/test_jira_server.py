@@ -4511,6 +4511,211 @@ async def test_get_issue_include_worklogs_blocked_without_worklog_toolset(
     mock_jira_fetcher.get_worklogs.assert_not_called()
 
 
+_WORKLOG_FIELD = {"total": 1, "worklogs": [{"id": "1", "timeSpent": "1h"}]}
+
+
+def _issue_with_worklog() -> Any:
+    """Build a real issue model that carries an embedded worklog."""
+    from src.mcp_atlassian_with_bitbucket_and_privacy.models.jira.issue import (
+        JiraIssue,
+    )
+
+    return JiraIssue.from_api_response(
+        {
+            "id": "1",
+            "key": "TEST-123",
+            "fields": {"summary": "S", "worklog": _WORKLOG_FIELD},
+            "renderedFields": {"worklog": {"worklogs": [{"comment": "<p>x</p>"}]}},
+        }
+    )
+
+
+@pytest.mark.anyio
+async def test_get_issue_include_blocked_sections_without_their_toolsets(
+    jira_client, mock_jira_fetcher, monkeypatch
+):
+    """watchers, remote_links and transitions need their own toolsets."""
+    monkeypatch.setenv("TOOLSETS", "default")
+    monkeypatch.delenv("ENABLED_TOOLS", raising=False)
+    mock_jira_fetcher.get_issue_watchers.return_value = {"watchers": ["w"]}
+    mock_jira_fetcher.get_remote_issue_links.return_value = [{"id": "1"}]
+    mock_jira_fetcher.get_available_transitions.return_value = [{"id": "31"}]
+
+    response = await jira_client.call_tool(
+        "jira_get_issue",
+        {"issue_key": "TEST-123", "include": "watchers,remote_links,transitions"},
+    )
+    content = json.loads(response.content[0].text)
+
+    assert content["watchers"] == {}
+    assert content["remote_links"] == []
+    assert "jira_watchers" in content["watchers_unavailable"]
+    assert "jira_links" in content["remote_links_unavailable"]
+    # jira_transitions is a default toolset, so only the tool list can block it.
+    assert "transitions_unavailable" not in content
+    mock_jira_fetcher.get_issue_watchers.assert_not_called()
+    mock_jira_fetcher.get_remote_issue_links.assert_not_called()
+
+
+@pytest.mark.anyio
+async def test_get_issue_include_transitions_blocked_by_enabled_tools(
+    jira_client, mock_jira_fetcher, monkeypatch
+):
+    """include=transitions follows ENABLED_TOOLS for jira_get_transitions."""
+    monkeypatch.delenv("TOOLSETS", raising=False)
+    monkeypatch.setenv("ENABLED_TOOLS", "jira_get_issue")
+    mock_jira_fetcher.get_available_transitions.return_value = [{"id": "31"}]
+
+    response = await jira_client.call_tool(
+        "jira_get_issue",
+        {"issue_key": "TEST-123", "include": "transitions"},
+    )
+    content = json.loads(response.content[0].text)
+
+    assert content["transitions"] == []
+    assert "jira_get_transitions" in content["transitions_unavailable"]
+    mock_jira_fetcher.get_available_transitions.assert_not_called()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("fields", ["worklog", "*all"])
+async def test_get_issue_fields_worklog_blocked_without_worklog_toolset(
+    jira_client, mock_jira_fetcher, monkeypatch, fields
+):
+    """The embedded worklog field must not bypass a disabled jira_worklog."""
+    monkeypatch.setenv("TOOLSETS", "default")
+    issue = _issue_with_worklog()
+    mock_jira_fetcher.get_issue.side_effect = None
+    mock_jira_fetcher.get_issue.return_value = issue
+
+    response = await jira_client.call_tool(
+        "jira_get_issue",
+        {"issue_key": "TEST-123", "fields": fields, "expand": "renderedFields"},
+    )
+    content = json.loads(response.content[0].text)
+
+    assert "worklog" not in content
+    assert "worklog" not in content.get("rendered_fields", {})
+
+
+@pytest.mark.anyio
+async def test_get_issue_fields_worklog_kept_with_worklog_toolset(
+    jira_client, mock_jira_fetcher, monkeypatch
+):
+    monkeypatch.setenv("TOOLSETS", "all")
+    issue = _issue_with_worklog()
+    mock_jira_fetcher.get_issue.side_effect = None
+    mock_jira_fetcher.get_issue.return_value = issue
+
+    response = await jira_client.call_tool(
+        "jira_get_issue", {"issue_key": "TEST-123", "fields": "worklog"}
+    )
+    content = json.loads(response.content[0].text)
+
+    assert content["worklog"] == _WORKLOG_FIELD
+    assert content["rendered_fields"]["worklog"]
+
+
+@pytest.mark.anyio
+async def test_update_issue_skips_operations_of_disabled_toolsets(
+    jira_client, mock_jira_fetcher, monkeypatch
+):
+    """transition, comment, worklog and status need their own toolsets."""
+    monkeypatch.setenv("TOOLSETS", "jira_issues")
+    monkeypatch.delenv("ENABLED_TOOLS", raising=False)
+    mock_jira_fetcher.get_available_transitions.return_value = [
+        {"id": "31", "name": "Done"}
+    ]
+
+    response = await jira_client.call_tool(
+        "jira_update_issue",
+        {
+            "issue_key": "TEST-123",
+            "fields": json.dumps({"summary": "New", "status": "Done"}),
+            "transition": "Done",
+            "comment": "c",
+            "worklog": "1h",
+        },
+    )
+    result = json.loads(response.content[0].text)
+
+    mock_jira_fetcher.transition_issue.assert_not_called()
+    mock_jira_fetcher.get_available_transitions.assert_not_called()
+    mock_jira_fetcher.add_comment.assert_not_called()
+    mock_jira_fetcher.add_worklog.assert_not_called()
+    assert result["operations_performed"] == ["fields_updated"]
+    failed = " ".join(result["operations_failed"])
+    for toolset in ("jira_transitions", "jira_comments", "jira_worklog"):
+        assert toolset in failed
+    # The remaining field update is performed without the status field.
+    kwargs = mock_jira_fetcher.update_issue.call_args.kwargs
+    assert kwargs["summary"] == "New"
+    assert "status" not in kwargs
+
+
+@pytest.mark.anyio
+async def test_update_issue_status_field_blocked_without_transitions_toolset(
+    jira_client, mock_jira_fetcher, monkeypatch
+):
+    monkeypatch.setenv("TOOLSETS", "jira_issues")
+
+    response = await jira_client.call_tool(
+        "jira_update_issue",
+        {"issue_key": "TEST-123", "fields": json.dumps({"status": "Done"})},
+    )
+    result = json.loads(response.content[0].text)
+
+    mock_jira_fetcher.update_issue.assert_not_called()
+    mock_jira_fetcher.transition_issue.assert_not_called()
+    assert result["message"] == "Issue update failed"
+    assert "jira_transitions" in result["operations_failed"][0]
+
+
+@pytest.mark.anyio
+async def test_update_issue_operations_blocked_by_enabled_tools(
+    jira_client, mock_jira_fetcher, monkeypatch
+):
+    """The ENABLED_TOOLS allowlist applies to each sub-operation."""
+    monkeypatch.delenv("TOOLSETS", raising=False)
+    monkeypatch.setenv("ENABLED_TOOLS", "jira_update_issue,jira_get_issue")
+
+    response = await jira_client.call_tool(
+        "jira_update_issue",
+        {
+            "issue_key": "TEST-123",
+            "transition": "Done",
+            "comment": "c",
+            "worklog": "1h",
+        },
+    )
+    result = json.loads(response.content[0].text)
+
+    mock_jira_fetcher.transition_issue.assert_not_called()
+    mock_jira_fetcher.add_comment.assert_not_called()
+    mock_jira_fetcher.add_worklog.assert_not_called()
+    assert result["operations_performed"] == []
+    failed = " ".join(result["operations_failed"])
+    for name in ("jira_transition_issue", "jira_add_comment", "jira_add_worklog"):
+        assert name in failed
+
+
+@pytest.mark.anyio
+async def test_update_issue_return_fields_worklog_blocked_without_toolset(
+    jira_client, mock_jira_fetcher, monkeypatch
+):
+    monkeypatch.setenv("TOOLSETS", "default")
+    issue = _issue_with_worklog()
+    mock_jira_fetcher.get_issue.side_effect = None
+    mock_jira_fetcher.get_issue.return_value = issue
+
+    response = await jira_client.call_tool(
+        "jira_update_issue", {"issue_key": "TEST-123", "return_fields": "worklog"}
+    )
+    result = json.loads(response.content[0].text)
+
+    assert "worklog" not in result["issue"]
+
+
 @pytest.mark.anyio
 async def test_get_issue_include_epic_summary_on_epic(jira_client, mock_jira_fetcher):
     """include=epic_summary aggregates children when the issue is an Epic."""
@@ -5736,3 +5941,33 @@ async def test_search_assignable_users_refused_while_identity_privacy_is_active(
     assert result_data["success"] is False
     assert "users" not in result_data
     assert "query" not in result_data
+
+
+def test_operation_unavailable_reason_uses_lifespan_filters(monkeypatch):
+    """The server's lifespan filters decide, not the environment."""
+    from src.mcp_atlassian_with_bitbucket_and_privacy.servers.jira import (
+        _operation_unavailable_reason,
+    )
+
+    monkeypatch.setenv("TOOLSETS", "all")
+    monkeypatch.delenv("ENABLED_TOOLS", raising=False)
+    app_ctx = MainAppContext(
+        enabled_toolsets={"jira_issues", "jira_comments"},
+        enabled_tools=["jira_add_comment"],
+    )
+    ctx = MagicMock()
+    ctx.request_context.lifespan_context = {"app_lifespan_context": app_ctx}
+
+    assert (
+        _operation_unavailable_reason(ctx, "jira_comments", "jira_add_comment") is None
+    )
+    assert "jira_worklog" in _operation_unavailable_reason(
+        ctx, "jira_worklog", "jira_add_worklog"
+    )
+    app_ctx = MainAppContext(
+        enabled_toolsets={"jira_comments"}, enabled_tools=["jira_get_issue"]
+    )
+    ctx.request_context.lifespan_context = {"app_lifespan_context": app_ctx}
+    assert "jira_add_comment" in _operation_unavailable_reason(
+        ctx, "jira_comments", "jira_add_comment"
+    )

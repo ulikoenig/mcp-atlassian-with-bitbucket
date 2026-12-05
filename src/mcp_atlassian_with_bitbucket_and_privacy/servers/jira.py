@@ -53,6 +53,10 @@ from mcp_atlassian_with_bitbucket_and_privacy.utils.media import (
     fetch_and_encode_attachment,
     is_image_attachment,
 )
+from mcp_atlassian_with_bitbucket_and_privacy.utils.tools import (
+    get_enabled_tools,
+    should_include_tool,
+)
 from mcp_atlassian_with_bitbucket_and_privacy.utils.toolsets import (
     get_enabled_toolsets,
 )
@@ -176,10 +180,62 @@ _GET_ISSUE_INCLUDE_OUTPUT_KEYS: dict[str, str] = {
     "epic_summary": "epic_summary",
 }
 _WORKLOG_TOOLSET = "jira_worklog"
+# Sections of jira_get_issue that reproduce another toolset's read tool:
+# section -> (owning toolset, standalone tool name or None when it has none).
+_GET_ISSUE_SECTION_OWNERS: dict[str, tuple[str, str | None]] = {
+    "remote_links": ("jira_links", None),
+    "transitions": ("jira_transitions", "jira_get_transitions"),
+    "watchers": ("jira_watchers", "jira_get_issue_watchers"),
+    "worklogs": (_WORKLOG_TOOLSET, "jira_get_worklog"),
+}
 _GET_ISSUE_INCLUDE_ALIASES = {
     "comment": "comments",
     "worklog": "worklogs",
 }
+
+
+def _drop_worklog_data(issue: Any) -> None:
+    """Remove the embedded worklog (field and rendered HTML) from an issue."""
+    issue.worklog = None
+    rendered = getattr(issue, "rendered_fields", None)
+    if isinstance(rendered, dict):
+        rendered.pop("worklog", None)
+
+
+def _operation_unavailable_reason(
+    ctx: Context, toolset: str, tool_name: str | None = None
+) -> str | None:
+    """Explain why a composite tool may not perform another tool's operation.
+
+    The tag filter in the server only authorizes the outer tool. A composite
+    tool that performs the operation of another tool must apply the same
+    toolset and ``ENABLED_TOOLS`` decision as that tool. The filters come from
+    the server lifespan state and fall back to the environment when absent.
+
+    Args:
+        ctx: The FastMCP context.
+        toolset: Toolset owning the operation.
+        tool_name: Registered name of the standalone tool, when there is one.
+
+    Returns:
+        A message when the operation is not allowed, None when it is.
+    """
+    lifespan = ctx.request_context.lifespan_context  # type: ignore[union-attr]
+    app_ctx = (
+        lifespan.get("app_lifespan_context") if isinstance(lifespan, dict) else None
+    )
+    enabled_toolsets = getattr(app_ctx, "enabled_toolsets", None)
+    if enabled_toolsets is None:
+        enabled_toolsets = get_enabled_toolsets()
+    if toolset not in enabled_toolsets:
+        return f"Toolset '{toolset}' is disabled on this server."
+    if tool_name is not None:
+        enabled_tools = getattr(app_ctx, "enabled_tools", None)
+        if enabled_tools is None:
+            enabled_tools = get_enabled_tools()
+        if not should_include_tool(tool_name, enabled_tools):
+            return f"Tool '{tool_name}' is not enabled on this server."
+    return None
 
 
 def _parse_get_issue_include(include: str | None) -> set[str]:
@@ -1065,6 +1121,15 @@ async def get_issue(
         properties=properties.split(",") if properties else None,
         update_history=update_history,
     )
+    # Sections and fields that reproduce another toolset's read tool are only
+    # returned when that tool is enabled; otherwise they would bypass it.
+    unavailable = {
+        section: reason
+        for section, (toolset, tool_name) in _GET_ISSUE_SECTION_OWNERS.items()
+        if (reason := _operation_unavailable_reason(ctx, toolset, tool_name))
+    }
+    if "worklogs" in unavailable:
+        _drop_worklog_data(issue)
     if use_display_names:
         include_output_keys = {
             _GET_ISSUE_INCLUDE_OUTPUT_KEYS[s]
@@ -1081,7 +1146,17 @@ async def get_issue(
         result.setdefault("changelogs", [])
 
     # Enrichments that require separate API calls
-    if "remote_links" in include_sections:
+    empty_sections: dict[str, Any] = {
+        "remote_links": [],
+        "transitions": [],
+        "watchers": {},
+        "worklogs": [],
+    }
+    for section in include_sections & unavailable.keys():
+        result[section] = empty_sections[section]
+        result[f"{section}_unavailable"] = unavailable[section]
+
+    if "remote_links" in include_sections and "remote_links" not in unavailable:
         try:
             result["remote_links"] = await run_fetcher_call(
                 jira.get_remote_issue_links, issue_key
@@ -1089,7 +1164,7 @@ async def get_issue(
         except Exception:  # noqa: BLE001
             result["remote_links"] = []
 
-    if "transitions" in include_sections:
+    if "transitions" in include_sections and "transitions" not in unavailable:
         try:
             result["transitions"] = await run_fetcher_call(
                 jira.get_available_transitions, issue_key
@@ -1097,7 +1172,7 @@ async def get_issue(
         except Exception:  # noqa: BLE001
             result["transitions"] = []
 
-    if "watchers" in include_sections:
+    if "watchers" in include_sections and "watchers" not in unavailable:
         try:
             result["watchers"] = await run_fetcher_call(
                 jira.get_issue_watchers, issue_key
@@ -1105,24 +1180,14 @@ async def get_issue(
         except Exception:  # noqa: BLE001
             result["watchers"] = {}
 
-    if "worklogs" in include_sections:
-        # Worklogs are only reachable when the jira_worklog toolset is enabled;
-        # otherwise include=worklogs would bypass a disabled toolset.
-        if _WORKLOG_TOOLSET not in get_enabled_toolsets():
+    if "worklogs" in include_sections and "worklogs" not in unavailable:
+        try:
+            result["worklogs"] = await run_fetcher_call(jira.get_worklogs, issue_key)
+        except Exception:  # noqa: BLE001
             result["worklogs"] = []
-            result["worklogs_unavailable"] = (
-                f"Toolset '{_WORKLOG_TOOLSET}' is disabled on this server."
-            )
-        else:
-            try:
-                result["worklogs"] = await run_fetcher_call(
-                    jira.get_worklogs, issue_key
-                )
-            except Exception:  # noqa: BLE001
-                result["worklogs"] = []
-            if is_truncated(result["worklogs"]):
-                result["truncated"] = True
-                result["hint"] = WORKLOGS_TRUNCATED_MESSAGE
+        if is_truncated(result["worklogs"]):
+            result["truncated"] = True
+            result["hint"] = WORKLOGS_TRUNCATED_MESSAGE
 
     if "epic_summary" in include_sections:
         # Gate on the already-fetched issue type: a non-Epic makes ZERO
@@ -2728,9 +2793,35 @@ async def update_issue(
     if transition:
         all_updates.pop("status", None)
 
-    visibility = _parse_visibility(comment_visibility) if comment else None
+    # Transition, comment and worklog are operations of other tools. They run
+    # here only when the same toolset and ENABLED_TOOLS decision allows them.
+    # A status field is a workflow transition as well.
     operations_performed: list[str] = []
     operations_failed: list[str] = []
+    transition_denied = _operation_unavailable_reason(
+        ctx, "jira_transitions", "jira_transition_issue"
+    )
+    comment_denied = _operation_unavailable_reason(
+        ctx, "jira_comments", "jira_add_comment"
+    )
+    worklog_denied = _operation_unavailable_reason(
+        ctx, "jira_worklog", "jira_add_worklog"
+    )
+    if transition_denied:
+        if transition:
+            operations_failed.append(f"transition: {transition_denied}")
+            transition = None
+        if "status" in all_updates:
+            all_updates.pop("status")
+            operations_failed.append(f"status: {transition_denied}")
+    if comment and comment_denied:
+        operations_failed.append(f"comment: {comment_denied}")
+        comment = None
+    if worklog and worklog_denied:
+        operations_failed.append(f"worklog: {worklog_denied}")
+        worklog = None
+
+    visibility = _parse_visibility(comment_visibility) if comment else None
     issue = None
     attachment_results = None
 
@@ -2839,6 +2930,10 @@ async def update_issue(
         )
         operations_failed.append(f"refetch: {detail}")
 
+    if issue is not None and _operation_unavailable_reason(
+        ctx, _WORKLOG_TOOLSET, "jira_get_worklog"
+    ):
+        _drop_worklog_data(issue)
     result = issue.to_simplified_dict() if issue is not None else {"key": issue_key}
     if attachment_results is not None:
         result["attachment_results"] = attachment_results
