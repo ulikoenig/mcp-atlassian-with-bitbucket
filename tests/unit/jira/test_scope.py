@@ -1548,3 +1548,119 @@ def test_create_epic_rejects_mixed_case_epic_link_aliases() -> None:
         )
 
     fetcher.jira.create_issue.assert_not_called()
+
+
+# --- reference objects with several identifiers ---------------------------------
+
+_BY_ID = {"10001": "SECRET", "10002": "ALLOWED"}
+
+
+def _id_fetcher() -> JiraFetcher:
+    """A fetcher whose issue ids 10001 (SECRET) and 10002 (ALLOWED) resolve."""
+    fetcher = _epic_fetcher()
+    fetcher.jira.issue.side_effect = lambda key, fields=None: _issue(
+        _BY_ID.get(key) or key.rsplit("-", 1)[0], key=key
+    )
+    fetcher.jira.get_issue.return_value = _issue("ALLOWED")
+    fetcher.get_transitions_models = MagicMock(return_value=[])  # type: ignore[method-assign]
+    return fetcher
+
+
+_MIXED_REFS = [
+    {"key": "ALLOWED-1", "id": "10001"},
+    {"key": "SECRET-1", "id": "10002"},
+    {"key": "ALLOWED-1", "id": 10001},
+    {"key": "ALLOWED-1", "id": "10002", "self": "https://x/rest/api/2/issue/1"},
+    {"id": "10001"},
+    {"key": "ALLOWED-1", "id": {"key": "SECRET-1"}},
+    {},
+]
+
+
+@pytest.mark.parametrize("ref", _MIXED_REFS)
+def test_transition_refuses_reference_with_unchecked_identifier(
+    ref: dict[str, Any],
+) -> None:
+    for fields, update_data in (
+        ({"parent": ref}, None),
+        ({"customfield_10014": ref}, None),
+        (None, {"parent": [{"set": ref}]}),
+        (None, {"issuelinks": [{"add": {"inwardIssue": ref}}]}),
+        (None, {"issuelinks": [{"add": {"outwardIssue": ref}}]}),
+    ):
+        fetcher = _id_fetcher()
+        with pytest.raises(ScopeViolationError):
+            fetcher.transition_issue(
+                "ALLOWED-1", "31", fields=fields, update_data=update_data
+            )
+        fetcher.jira.set_issue_status.assert_not_called()
+        fetcher.jira.post.assert_not_called()
+
+
+@pytest.mark.parametrize("ref", _MIXED_REFS[:6])
+def test_update_issue_refuses_reference_with_unchecked_identifier(
+    ref: dict[str, Any],
+) -> None:
+    fetcher = _id_fetcher()
+
+    with pytest.raises(ScopeViolationError):
+        fetcher.update_issue("ALLOWED-1", fields={"parent": ref})
+
+    fetcher.jira.update_issue.assert_not_called()
+    fetcher.jira.put.assert_not_called()
+
+
+def test_create_issue_refuses_unchecked_identifier_in_epic_link() -> None:
+    fetcher = _id_fetcher()
+    _created(fetcher)
+
+    with pytest.raises(ScopeViolationError):
+        fetcher.create_issue(
+            "ALLOWED",
+            "s",
+            "Task",
+            customfield_10014={"key": "ALLOWED-1", "id": "10001"},
+        )
+
+    fetcher.jira.create_issue.assert_not_called()
+
+
+@pytest.mark.parametrize("name", ["Parent", "PARENT", " parent "])
+def test_transition_refuses_any_spelling_of_parent(name: str) -> None:
+    fetcher = _id_fetcher()
+
+    with pytest.raises(ScopeViolationError):
+        fetcher.transition_issue("ALLOWED-1", "31", fields={name: {"key": "SECRET-1"}})
+    with pytest.raises(ScopeViolationError):
+        fetcher.transition_issue(
+            "ALLOWED-1", "31", update_data={name: [{"set": {"key": "SECRET-1"}}]}
+        )
+
+    fetcher.jira.set_issue_status.assert_not_called()
+    fetcher.jira.post.assert_not_called()
+
+
+def test_reference_with_only_allowed_identifiers_passes() -> None:
+    fetcher = _id_fetcher()
+
+    fetcher.ensure_issue_relations_allowed(
+        {"parent": {"key": "ALLOWED-1", "id": "10002"}},
+        {"issuelinks": [{"add": {"inwardIssue": {"id": 10002}}}]},
+    )
+
+
+@pytest.mark.parametrize("name", ["Parent", "PARENT"])
+def test_parent_spelled_differently_is_normalised(name: str) -> None:
+    fetcher = _id_fetcher()
+    fetcher._generate_field_map = MagicMock(  # type: ignore[method-assign]
+        return_value={"parent": "parent", "summary": "summary"}
+    )
+
+    with pytest.raises(ScopeViolationError):
+        fetcher.update_issue("ALLOWED-1", **{name: {"key": "SECRET-1"}})
+    fetcher.jira.update_issue.assert_not_called()
+
+    # Only the checked key is sent, never the unchecked id.
+    fetcher.update_issue("ALLOWED-1", **{name: {"key": "ALLOWED-1", "id": "10001"}})
+    sent = fetcher.jira.update_issue.call_args.kwargs["update"]["fields"]
+    assert sent["parent"] == {"key": "ALLOWED-1"}

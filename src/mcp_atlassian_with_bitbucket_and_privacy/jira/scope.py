@@ -54,21 +54,30 @@ def _denied_as(kind: str, value: object) -> Iterator[None]:
         raise _denied(kind, value) from None
 
 
-def _issue_reference(value: object) -> object:
-    """Return the issue key or ID a parent/epic value points at.
+def _issue_references(value: object) -> list[object]:
+    """Return every issue key or ID a parent/epic value points at.
 
-    ``None`` and ``""`` clear a reference and are returned as None. A dict
-    yields its ``key`` or ``id``; any other dict is returned unchanged so the
-    check denies it.
+    ``None`` and ``""`` clear a reference and yield nothing. A dict yields
+    both its ``key`` and its ``id``, because Jira may act on either, so each
+    must be checked. A dict with any other member, or without an identifier,
+    is returned unchanged so the check denies it.
     """
     if value is None or value == "":
-        return None
+        return []
     if isinstance(value, dict):
-        ref = value.get("key") or value.get("id")
-        return ref if ref is not None else value
+        if not value or set(value) - {"key", "id"}:
+            return [value]
+        refs: list[object] = []
+        for name in ("key", "id"):
+            member = value.get(name)
+            if member is None or member == "":
+                continue
+            is_int = isinstance(member, int) and not isinstance(member, bool)
+            refs.append(str(member) if is_int else member)
+        return refs or [value]
     if isinstance(value, int) and not isinstance(value, bool):
-        return str(value)
-    return value
+        return [str(value)]
+    return [value]
 
 
 _REFERENCE_VERBS = ("set", "add", "edit")
@@ -548,9 +557,10 @@ class ScopeMixin(JiraClient):
             epic_link = self._epic_link_field_id()
 
         refs: list[object] = []
-        for name in ("parent", epic_link):
-            if name and name in fields:
-                refs.append(_issue_reference(fields[name]))
+        for name, value in fields.items():
+            # Any spelling of "parent" is checked, not only the exact key.
+            if name == epic_link or str(name).strip().lower() == "parent":
+                refs.extend(_issue_references(value))
         for name, operations in update.items():
             ops = operations if isinstance(operations, list) else [operations]
             for op in ops:
@@ -560,14 +570,12 @@ class ScopeMixin(JiraClient):
                     if verb not in op:
                         continue
                     value = op[verb]
-                    if name in ("parent", epic_link):
-                        refs.append(_issue_reference(value))
+                    if name == epic_link or str(name).strip().lower() == "parent":
+                        refs.extend(_issue_references(value))
                     elif name == "issuelinks" and isinstance(value, dict):
-                        refs.extend(
-                            _issue_reference(value.get(side))
-                            for side in ("inwardIssue", "outwardIssue")
-                            if side in value
-                        )
+                        for side in ("inwardIssue", "outwardIssue"):
+                            if side in value:
+                                refs.extend(_issue_references(value[side]))
         for ref in refs:
             if ref is not None:
                 self.ensure_issue_allowed(ref)

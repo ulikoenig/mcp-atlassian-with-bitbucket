@@ -126,6 +126,13 @@ All notable changes to this project will be documented in this file.
   one path segment, and the keys in a list argument (`issue_keys`) are checked
   for being one plain segment before the scope guard or the development lookup
   puts them into a request path.
+- With `JIRA_PROJECTS_FILTER` set, an issue reference in `parent`, the Epic Link
+  field or `issuelinks` is checked for every identifier it carries (`key` and
+  `id`), and a reference with any other member is refused. `jira_update_issue`
+  refuses the field names `fields`, `issue_key`, `return_fields`, `attachments`
+  and `attachments_base64` inside `fields` or `additional_fields`, and other
+  spellings of `parent` are handled like `parent` (only the key is sent).
+  Spellings of `parent` such as `Parent` are checked in transitions too.
 
 ### Changed
 

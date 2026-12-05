@@ -2578,6 +2578,30 @@ async def test_update_issue_accepts_json_string_additional_fields(
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("where", ["fields", "additional_fields"])
+@pytest.mark.parametrize(
+    "name",
+    ["fields", "issue_key", "return_fields", "attachments", "attachments_base64"],
+)
+async def test_update_issue_rejects_field_names_that_bind_parameters(
+    jira_client, mock_jira_fetcher, where, name
+):
+    """A caller field name must never bind a parameter of the update call."""
+    mock_jira_fetcher.update_issue.reset_mock()
+
+    with pytest.raises(ToolError, match="is not a field name"):
+        await jira_client.call_tool(
+            "jira_update_issue",
+            {
+                "issue_key": "TEST-123",
+                where: json.dumps({name: {"parent": {"key": "X-1", "id": "1"}}}),
+            },
+        )
+
+    mock_jira_fetcher.update_issue.assert_not_called()
+
+
+@pytest.mark.anyio
 async def test_update_issue_attachments_base64_decoded(jira_client, mock_jira_fetcher):
     """Base64 attachments reach the fetcher as decoded bytes, no paths involved."""
     response = await jira_client.call_tool(

@@ -1214,6 +1214,20 @@ class IssuesMixin(
                 )
                 continue
 
+            if api_field_id == "parent":
+                # Another spelling of the parent (e.g. "Parent") is handled
+                # like the exact key: only the issue key is sent, never a raw
+                # reference object.
+                if value is None or value == "":
+                    fields["parent"] = None
+                elif isinstance(value, dict) and value.get("key"):
+                    fields["parent"] = {"key": str(value["key"])}
+                elif isinstance(value, str):
+                    fields["parent"] = {"key": value}
+                else:
+                    logger.warning(f"Ignoring invalid parent value from '{key}'.")
+                continue
+
             if api_field_id:
                 # Allow None values to pass through for clearing fields
                 if value is None:

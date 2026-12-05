@@ -264,6 +264,11 @@ def _parse_visibility(
         ) from e
 
 
+_UPDATE_RESERVED_FIELD_NAMES = frozenset(
+    {"fields", "issue_key", "return_fields", "attachments", "attachments_base64"}
+)
+
+
 def _merge_named_create_fields(
     params: dict[str, Any],
     components: list[str] | None,
@@ -2695,6 +2700,18 @@ async def update_issue(
             )
 
     inline_attachments = _parse_base64_attachments(attachments_base64)
+
+    # Caller field names become keyword arguments of the update call. A name
+    # equal to one of its parameters would bind that parameter instead of
+    # being a field, so it is refused. Attachments come only from the
+    # dedicated tool arguments.
+    for name in (*update_fields, *extra_fields):
+        if name in _UPDATE_RESERVED_FIELD_NAMES:
+            msg = (
+                f"'{name}' is not a field name. Use the dedicated tool "
+                "argument instead."
+            )
+            raise ValueError(msg)
 
     # Combine fields and additional_fields
     all_updates = {**update_fields, **extra_fields}
