@@ -11,7 +11,11 @@ from .alias_roundtrip import AliasRoundtripRegistry
 from .classifier import IdentityClassifier
 from .config import IdentityPrivacyConfig
 from .current_user import CurrentIdentity
-from .mentions import NEUTRAL_MENTION, protect_jira_mentions
+from .mentions import (
+    neutral_adf_node,
+    neutralise_adf_json,
+    protect_jira_mentions,
+)
 from .pseudonymizer import Pseudonymizer
 from .registry import ToolResponsePolicy, ToolService
 from .resolver import CanonicalIdentityResolver
@@ -240,11 +244,12 @@ class JiraIdentityAdapter:
         field_name: str | None = None,
     ) -> Any:
         if isinstance(value, dict):
-            if value.get("type") == "mention":
+            if (adf_person := neutral_adf_node(value)) is not None:
                 # A raw ADF mention node carries the user's account ID and
-                # display name. Whatever shape its attributes have, none of
-                # them is passed on.
-                return {"type": "mention", "attrs": {"text": NEUTRAL_MENTION}}
+                # display name, whatever shape its attributes have. A smart
+                # link or link text that points at a profile page names the
+                # person too. None of it is passed on.
+                return adf_person
             if self._is_assignee_summary(value):
                 return self._transform_assignee_summary(
                     value,
@@ -286,7 +291,9 @@ class JiraIdentityAdapter:
                 for item in value
             ]
         if isinstance(value, str):
-            return protect_jira_mentions(value, self.alias_for_login)
+            return protect_jira_mentions(
+                neutralise_adf_json(value), self.alias_for_login
+            )
         return value
 
     def alias_for_login(self, login: str) -> str | None:

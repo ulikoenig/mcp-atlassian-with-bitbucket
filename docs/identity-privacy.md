@@ -218,7 +218,9 @@ letter case are replaced as well. Rendered (view format) mention markup is
 replaced too: user-link anchors and profile cards (`confluence-userlink`,
 `user-mention`, user data attributes, profile links) in Confluence HTML become
 the alias or `@Nutzer` with their text, href and data attributes, and ADF
-mention nodes in Jira comments, worklogs and raw ADF values become `@Nutzer`.
+mention nodes in Jira comments, worklogs and raw ADF values become `@Nutzer`. So do
+smart links (`inlineCard`) and link texts that point at a profile page, and an ADF
+document that a string field carries as JSON text is inspected the same way.
 A Jira user object loses every link or picture of the person, whatever the key is
 called: a key whose name holds `avatar`, `link`, `href`, `url`, `profile`, `photo`, `icon`, `image`, `thumb`
 or `picture` (dev-status `avatar`, JSM `_links`) becomes `null`, and so does any

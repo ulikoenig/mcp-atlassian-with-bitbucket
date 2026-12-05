@@ -12,9 +12,8 @@ import re
 from collections.abc import Callable, Iterator
 from datetime import datetime, timezone
 from typing import Any
-from urllib.parse import unquote
 
-from ...privacy.mentions import NEUTRAL_MENTION, USER_PROFILE_URL
+from ...privacy.mentions import NEUTRAL_MENTION, neutral_adf_node
 from ...privacy.runtime import is_identity_privacy_runtime_active
 
 _MEDIA_NODE_TYPES = frozenset({"media", "mediaSingle", "mediaGroup"})
@@ -923,6 +922,9 @@ def _adf_leaf_text(node: Any) -> Any:
 
     # Check if this is a text node
     if node.get("type") == "text":
+        # Text that links to a profile page is the person's name.
+        if is_identity_privacy_runtime_active() and neutral_adf_node(node):
+            return NEUTRAL_MENTION
         return node.get("text", "")
 
     # Check if this is a hardBreak node
@@ -961,15 +963,11 @@ def _adf_leaf_text(node: Any) -> Any:
 
     # Check if this is an inlineCard node
     if node.get("type") == "inlineCard":
+        if is_identity_privacy_runtime_active() and neutral_adf_node(node):
+            return NEUTRAL_MENTION
         attrs = node.get("attrs", {})
         url = attrs.get("url")
         if url:
-            if (
-                is_identity_privacy_runtime_active()
-                and isinstance(url, str)
-                and USER_PROFILE_URL.search(unquote(url).casefold())
-            ):
-                return NEUTRAL_MENTION
             return url
         data = attrs.get("data", {})
         return data.get("url") or data.get("name", "")
