@@ -1475,7 +1475,55 @@ class TestUserTokenMiddlewareUrlHeaderDns:
         assert elapsed < budget(2)
         assert send.call_args_list[0].args[0]["status"] == 401
         body = json.loads(send.call_args_list[1].args[0]["body"])
-        assert body["error"].endswith("DNS resolution failed for jira.example.test")
+        assert body["error"] == "Forbidden: Invalid Jira URL - the URL is not allowed"
+        assert "jira.example.test" not in body["error"]
+
+    @pytest.mark.anyio
+    @pytest.mark.parametrize(
+        ("header", "service"),
+        [
+            (b"x-atlassian-jira-url", "Jira"),
+            (b"x-atlassian-confluence-url", "Confluence"),
+        ],
+    )
+    @pytest.mark.parametrize(
+        "resolver",
+        ["internal", "missing", "loopback_name"],
+    )
+    async def test_refused_url_reveals_no_dns_answer(
+        self, middleware, monkeypatch, header, service, resolver
+    ):
+        """Internal, non-existent and loopback names get one identical 401 body."""
+        import socket
+
+        from mcp_atlassian_with_bitbucket_and_privacy.utils import urls
+
+        monkeypatch.delenv("MCP_ALLOWED_URL_DOMAINS", raising=False)
+
+        def fake_getaddrinfo(host, *args, **kwargs):
+            if resolver == "missing":
+                raise socket.gaierror(-2, "Name or service not known")
+            return [(2, 1, 6, "", ("10.20.30.40", 0))]
+
+        monkeypatch.setattr(urls.socket, "getaddrinfo", fake_getaddrinfo)
+        host = "localhost" if resolver == "loopback_name" else "secret.corp.example"
+        send = AsyncMock()
+        scope = self._scope(
+            [
+                (b"authorization", b"Bearer dummy-token"),
+                (header, f"http://{host}/".encode()),
+            ]
+        )
+
+        await middleware(scope, AsyncMock(), send)
+
+        assert send.call_args_list[0].args[0]["status"] == 401
+        body = json.loads(send.call_args_list[1].args[0]["body"])
+        assert (
+            body["error"]
+            == f"Forbidden: Invalid {service} URL - the URL is not allowed"
+        )
+        assert "10.20.30.40" not in body["error"]
 
     @staticmethod
     def _bearer_scope(url: bytes):

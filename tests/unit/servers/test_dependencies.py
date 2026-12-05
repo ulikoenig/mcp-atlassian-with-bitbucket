@@ -3369,6 +3369,66 @@ class TestUnauthenticatedGlobalFallbackRegression:
         fetcher_class.assert_not_called()
 
     @pytest.mark.security_regression
+    @pytest.mark.parametrize(
+        ("service", "getter"),
+        [("Jira", get_jira_fetcher), ("Confluence", get_confluence_fetcher)],
+    )
+    @pytest.mark.parametrize("resolver", ["internal", "missing"])
+    async def test_external_auth_refused_url_reveals_no_dns_answer(
+        self,
+        service,
+        getter,
+        resolver,
+        mock_context,
+        mock_request,
+        config_factory,
+        monkeypatch,
+    ) -> None:
+        """A refused external-auth URL gets one message, whatever DNS says."""
+        import socket
+
+        from mcp_atlassian_with_bitbucket_and_privacy.utils import urls
+
+        def fake_getaddrinfo(host, *args, **kwargs):
+            if resolver == "missing":
+                raise socket.gaierror(-2, "Name or service not known")
+            return [(2, 1, 6, "", ("127.0.0.1", 0))]
+
+        monkeypatch.setattr(urls.socket, "getaddrinfo", fake_getaddrinfo)
+        monkeypatch.setenv("MCP_ALLOWED_URL_DOMAINS", "corp.example.com")
+        _setup_mock_request_state(mock_request)
+        # "internal": allowlisted name that resolves to loopback (refused after
+        # the lookup). "missing": a name outside the allowlist (refused before).
+        host = "dc.corp.example.com" if resolver == "internal" else "gone.other.test"
+        mock_request.headers = Headers(
+            {f"x-atlassian-{service.lower()}-url": f"https://{host}"}
+        )
+        if service == "Jira":
+            config = config_factory.create_jira_config(auth_type="external", url="")
+            app_context = config_factory.create_app_context(jira_config=config)
+        else:
+            config = config_factory.create_confluence_config(
+                auth_type="external", url=""
+            )
+            app_context = config_factory.create_app_context(confluence_config=config)
+        _setup_mock_context(mock_context, app_context)
+
+        with (
+            patch(
+                "mcp_atlassian_with_bitbucket_and_privacy.servers.dependencies.get_http_request",
+                return_value=mock_request,
+            ),
+            pytest.raises(ValueError) as excinfo,
+        ):
+            await getter(mock_context)
+
+        assert str(excinfo.value) == (
+            f"Forbidden: Invalid {service} URL - the URL is not allowed"
+        )
+        assert "127.0.0.1" not in str(excinfo.value)
+        assert host not in str(excinfo.value)
+
+    @pytest.mark.security_regression
     @patch(
         "mcp_atlassian_with_bitbucket_and_privacy.servers.dependencies.get_http_request"
     )

@@ -1,12 +1,38 @@
 """URL-related utility functions for MCP Atlassian with Bitbucket and Privacy."""
 
 import ipaddress
+import logging
 import os
 import re
 import socket
 from collections.abc import Callable
 from typing import Any
 from urllib.parse import quote, urljoin, urlparse
+
+logger = logging.getLogger(__name__)
+
+#: What a remote caller is told when a URL it supplied is refused. The
+#: validator's reason (resolved addresses, whether the name exists) would
+#: let the caller probe the server's network, so it goes to the log only.
+URL_REFUSED_MESSAGE = "the URL is not allowed"
+
+_USERINFO = re.compile(r"//[^/@\s]*@")
+_MAX_LOGGED_REFUSAL = 300
+
+
+def loggable_refusal(reason: str) -> str:
+    """Return a validator ``reason`` that is safe to write to a log line.
+
+    The reason can embed a caller-supplied URL, so user info (credentials) is
+    removed, control characters are escaped (``repr``) and the length is capped.
+
+    Args:
+        reason: The refusal text returned by ``validate_url_for_ssrf``.
+
+    Returns:
+        A quoted, shortened, credential-free rendering of ``reason``.
+    """
+    return repr(_USERINFO.sub("//", reason))[:_MAX_LOGGED_REFUSAL]
 
 
 def path_segment(value: object) -> str:
@@ -38,7 +64,8 @@ def make_ssrf_redirect_hook() -> Callable[..., Any]:
             error = validate_url_for_ssrf(redirect_url)
             if error:
                 response.close()
-                raise ValueError(f"Redirect blocked (SSRF): {error}")
+                logger.warning("Redirect blocked (SSRF): %s", loggable_refusal(error))
+                raise ValueError(f"Redirect blocked (SSRF): {URL_REFUSED_MESSAGE}")
         return response
 
     return hook

@@ -75,7 +75,11 @@ from mcp_atlassian_with_bitbucket_and_privacy.utils.toolsets import (
     get_enabled_toolsets,
     should_include_tool_by_toolset,
 )
-from mcp_atlassian_with_bitbucket_and_privacy.utils.urls import is_atlassian_cloud_url
+from mcp_atlassian_with_bitbucket_and_privacy.utils.urls import (
+    URL_REFUSED_MESSAGE,
+    is_atlassian_cloud_url,
+    loggable_refusal,
+)
 
 from .bitbucket import bitbucket_mcp
 from .client_storage import build_oauth_client_storage_from_env
@@ -995,16 +999,23 @@ class UserTokenMiddleware:
             if jira_url_str:
                 ssrf_error = await run_url_check(jira_url_str)
                 if ssrf_error:
+                    logger.warning(
+                        "Refused Jira URL header: %s", loggable_refusal(ssrf_error)
+                    )
                     scope["state"]["auth_validation_error"] = (
-                        f"Forbidden: Invalid Jira URL - {ssrf_error}"
+                        "Forbidden: Invalid Jira URL - " + URL_REFUSED_MESSAGE
                     )
                     return
 
             if confluence_url_str:
                 ssrf_error = await run_url_check(confluence_url_str)
                 if ssrf_error:
+                    logger.warning(
+                        "Refused Confluence URL header: %s",
+                        loggable_refusal(ssrf_error),
+                    )
                     scope["state"]["auth_validation_error"] = (
-                        f"Forbidden: Invalid Confluence URL - {ssrf_error}"
+                        "Forbidden: Invalid Confluence URL - " + URL_REFUSED_MESSAGE
                     )
                     return
 
@@ -1013,8 +1024,11 @@ class UserTokenMiddleware:
                     bitbucket_url_str, connect_time_pinning=False
                 )
                 if ssrf_error:
+                    logger.warning(
+                        "Refused Bitbucket URL header: %s", loggable_refusal(ssrf_error)
+                    )
                     scope["state"]["auth_validation_error"] = (
-                        f"Forbidden: Invalid Bitbucket URL - {ssrf_error}"
+                        "Forbidden: Invalid Bitbucket URL - " + URL_REFUSED_MESSAGE
                     )
                     return
 

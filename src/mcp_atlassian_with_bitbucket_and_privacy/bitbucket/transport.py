@@ -23,6 +23,8 @@ the redirect bodies that httpx reads.
 
 from __future__ import annotations
 
+import logging
+import socket
 import ssl
 import zlib
 from collections.abc import Iterable, Iterator
@@ -43,6 +45,8 @@ from mcp_atlassian_with_bitbucket_and_privacy.utils.urls import (
     _get_domain_allowlist,
     _hostname_matches_allowlist,
 )
+
+logger = logging.getLogger(__name__)
 
 # Bytes of decoded output produced per decoder call.
 _DECODE_STEP = 16 * 1024
@@ -313,13 +317,24 @@ class _PinnedBackend(httpcore.NetworkBackend):
         bounded = budget is not None and budget.deadline is not None
         try:
             infos = resolve_address(host, port, timeout, bounded=bounded)
+        except (socket.gaierror, UnicodeError) as exc:
+            # "Name unknown" must not be told apart from "resolves to a blocked
+            # address" by whoever supplied the host.
+            logger.warning("Lookup of %r failed: %s", host, exc)
+            message = f"SSRF blocked: connection to {host} refused"
+            raise httpcore.ConnectError(message) from None
         except OSError as exc:
             raise httpcore.ConnectError(str(exc)) from exc
         addresses = list(dict.fromkeys(info[4][0] for info in infos))
         for address in addresses:
             # A scope id ("fe80::1%eth0") would make the literal unparseable.
             if _check_ip_address(address.split("%", 1)[0], allow_private=allow_private):
-                message = f"SSRF blocked: {host} resolves to non-global address"
+                logger.warning(
+                    "SSRF blocked: %r resolves to non-global address %s",
+                    host,
+                    address,
+                )
+                message = f"SSRF blocked: connection to {host} refused"
                 raise httpcore.ConnectError(message)
         error: Exception | None = None
         for address in addresses:
@@ -331,7 +346,9 @@ class _PinnedBackend(httpcore.NetworkBackend):
                 error = exc
                 if budget is not None:
                     budget.check()
-        raise error or httpcore.ConnectError(f"No address found for {host}")
+        raise error or httpcore.ConnectError(
+            f"SSRF blocked: connection to {host} refused"
+        )
 
     def connect_unix_socket(
         self,

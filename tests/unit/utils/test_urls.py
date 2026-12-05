@@ -1,5 +1,6 @@
 """Tests for the URL utilities module."""
 
+import io
 import os
 import socket
 from unittest.mock import patch
@@ -39,6 +40,39 @@ def test_redirect_hook_resolves_location_before_validation(
         assert make_ssrf_redirect_hook()(response) is response
 
     validate.assert_called_once_with(expected)
+
+
+@pytest.mark.security_regression
+@pytest.mark.parametrize("resolver", ["internal", "missing"])
+def test_redirect_hook_error_reveals_no_dns_answer(
+    resolver: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A refused redirect tells the caller nothing about the name's DNS answer."""
+
+    def fake_getaddrinfo(host, *args, **kwargs):
+        if resolver == "missing":
+            raise socket.gaierror(-2, "Name or service not known")
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.20.30.40", 0))]
+
+    response = requests.Response()
+    response.status_code = 302
+    response.url = "https://jira.example.com/start"
+    response.headers["Location"] = "http://secret.corp.example/"
+    response.raw = io.BytesIO()
+
+    with (
+        patch(
+            "mcp_atlassian_with_bitbucket_and_privacy.utils.urls.socket.getaddrinfo",
+            side_effect=fake_getaddrinfo,
+        ),
+        caplog.at_level("WARNING"),
+        pytest.raises(ValueError) as excinfo,
+    ):
+        make_ssrf_redirect_hook()(response)
+
+    assert str(excinfo.value) == "Redirect blocked (SSRF): the URL is not allowed"
+    # The detailed reason stays available to the operator.
+    assert "secret.corp.example" in caplog.text
 
 
 class TestResolveRelativeUrl:
@@ -511,3 +545,37 @@ class TestSsrfBackslashBypassRegression:
             "URL with backslash authority confusion must be blocked — the parsed "
             "host disagrees with the real connection target"
         )
+
+
+@pytest.mark.security_regression
+def test_loggable_refusal_drops_credentials_and_escapes_controls() -> None:
+    """A refusal reason is quoted, credential-free and length-capped for logs."""
+    from mcp_atlassian_with_bitbucket_and_privacy.utils.urls import loggable_refusal
+
+    shown = loggable_refusal(
+        "Invalid URL: http://user:" + "secret@host/\x1b[31m" + "a" * 999
+    )
+
+    assert "secret" not in shown
+    assert "\x1b" not in shown
+    assert len(shown) <= 300
+
+
+@pytest.mark.security_regression
+def test_dependencies_redirect_hook_error_is_constant() -> None:
+    """The dependency-layer redirect hook hides the validator's reason too."""
+    from mcp_atlassian_with_bitbucket_and_privacy.servers.dependencies import (
+        _make_ssrf_safe_hook,
+    )
+
+    response = requests.Response()
+    response.status_code = 302
+    response.headers["Location"] = "http://10.1.2.3/"
+    response.raw = io.BytesIO()
+
+    with pytest.raises(ValueError) as excinfo:
+        _make_ssrf_safe_hook(
+            lambda url: "DNS for x resolves to non-global IP: 10.1.2.3"
+        )(response)
+
+    assert str(excinfo.value) == "Redirect blocked (SSRF): the URL is not allowed"

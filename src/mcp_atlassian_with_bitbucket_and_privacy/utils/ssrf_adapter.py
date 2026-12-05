@@ -21,6 +21,7 @@ or cloud-metadata addresses. The single-resolution pin still applies to every
 host.
 """
 
+import logging
 import os
 import socket
 from collections.abc import Iterable
@@ -36,6 +37,8 @@ from urllib3.poolmanager import PoolManager
 
 from .http import current_call_budget, resolve_address
 from .urls import _check_ip_address, _get_domain_allowlist, _hostname_matches_allowlist
+
+logger = logging.getLogger(__name__)
 
 _DEFAULT_PORTS = {"http": 80, "https": 443}
 
@@ -184,14 +187,26 @@ def _pinned_create_connection(
     # and Cloud hosts) resolve in their own thread, so they never wait behind
     # header hosts.
     use_bounded = budget is not None and budget.deadline is not None
-    addresses = resolve_address(host, port, timeout, bounded=use_bounded)
+    try:
+        addresses = resolve_address(host, port, timeout, bounded=use_bounded)
+    except (socket.gaierror, UnicodeError) as exc:
+        if host_trusted:
+            raise
+        # "Name unknown" must not be told apart from "resolves to a blocked
+        # address" by whoever supplied the host.
+        logger.warning("Lookup of %r failed: %s", host, exc)
+        msg = f"SSRF blocked: connection to {host} refused"
+        raise OSError(msg) from None
     for af, socktype, proto, _canonname, sa in addresses:
         ip = sa[0]
         if (
             not host_trusted
             and _check_ip_address(ip, allow_private=host_allowlisted) is not None
         ):
-            msg = f"SSRF blocked: {host} resolves to non-global address {ip}"
+            logger.warning(
+                "SSRF blocked: %r resolves to non-global address %s", host, ip
+            )
+            msg = f"SSRF blocked: connection to {host} refused"
             raise OSError(msg)
         attempt_timeout = timeout
         if budget is not None:
@@ -220,7 +235,10 @@ def _pinned_create_connection(
                 budget.check()
     if err is not None:
         raise err
-    msg = f"getaddrinfo returned no addresses for {host}"
+    if host_trusted:
+        msg = f"getaddrinfo returned no addresses for {host}"
+    else:
+        msg = f"SSRF blocked: connection to {host} refused"
     raise OSError(msg)
 
 

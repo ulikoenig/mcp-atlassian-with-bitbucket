@@ -59,7 +59,11 @@ from mcp_atlassian_with_bitbucket_and_privacy.utils.ssrf_adapter import (
     is_trusted_for_origins,
     url_origin,
 )
-from mcp_atlassian_with_bitbucket_and_privacy.utils.urls import validate_url_for_ssrf
+from mcp_atlassian_with_bitbucket_and_privacy.utils.urls import (
+    URL_REFUSED_MESSAGE,
+    loggable_refusal,
+    validate_url_for_ssrf,
+)
 
 if TYPE_CHECKING:
     from mcp_atlassian_with_bitbucket_and_privacy.confluence.config import (
@@ -855,7 +859,8 @@ def _make_ssrf_safe_hook(
             error = validate_fn(redirect_url)
             if error:
                 response.close()
-                raise ValueError(f"Redirect blocked (SSRF): {error}")
+                logger.warning("Redirect blocked (SSRF): %s", loggable_refusal(error))
+                raise ValueError(f"Redirect blocked (SSRF): {URL_REFUSED_MESSAGE}")
         return response
 
     return hook
@@ -1311,7 +1316,16 @@ async def _get_fetcher(ctx: Context, spec: _ServiceSpec) -> Any:
                         # 503; the tool error carries the same retry text.
                         raise ValueError(URL_CHECK_BUSY_MESSAGE) from exc
                     if ssrf_error:
-                        error_msg = f"Forbidden: Invalid {spec.name} URL - {ssrf_error}"
+                        logger.warning(
+                            "Refused %s URL from %s header: %s",
+                            spec.name,
+                            spec.url_header,
+                            loggable_refusal(ssrf_error),
+                        )
+                        error_msg = (
+                            f"Forbidden: Invalid {spec.name} URL - "
+                            f"{URL_REFUSED_MESSAGE}"
+                        )
                         raise ValueError(error_msg)
                     logger.debug(
                         f"{fn_name}: Using per-request {spec.name} URL "

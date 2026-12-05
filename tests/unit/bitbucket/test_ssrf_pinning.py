@@ -312,3 +312,30 @@ class TestCaLocations:
 
         monkeypatch.setenv("SSL_CERT_DIR", str(tmp_path))
         assert _environment_ca_context() is not True
+
+
+@pytest.mark.security_regression
+@pytest.mark.parametrize("missing", [True, False])
+def test_connect_error_does_not_tell_missing_from_blocked(
+    monkeypatch: pytest.MonkeyPatch, missing: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A name that does not resolve and one that resolves to a private address
+    give the same error text, with no address in it; the log has the detail."""
+
+    def resolve(host: str, port: int, *args: Any, **kwargs: Any) -> list[Any]:
+        if missing:
+            raise socket.gaierror(-2, "Name or service not known")
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.20.30.40", port))]
+
+    monkeypatch.setattr(transport_module, "resolve_address", resolve)
+    backend = transport_module._PinnedBackend(_FakeBackend({"*": OK}))
+
+    with caplog.at_level("WARNING"), pytest.raises(httpcore.ConnectError) as excinfo:
+        backend.connect_tcp("secret.corp.example", 443)
+
+    assert (
+        str(excinfo.value) == "SSRF blocked: connection to secret.corp.example refused"
+    )
+    assert "Name or service" not in str(excinfo.value)
+    assert ("Name or service" in caplog.text) is missing
+    assert ("10.20.30.40" in caplog.text) is not missing
