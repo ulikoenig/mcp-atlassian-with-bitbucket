@@ -211,7 +211,12 @@ replaced too: user-link anchors and profile cards (`confluence-userlink`,
 `user-mention`, user data attributes, profile links) in Confluence HTML become
 the alias or `@Nutzer` with their text, href and data attributes, and ADF
 mention nodes in Jira comments, worklogs and raw ADF values become `@Nutzer`.
-No REST name lookup runs in privacy
+The `epic_summary` section of `jira_get_issue` groups child issues by
+assignee: its `by_assignee` and `assignee_names` maps are keyed by the protected
+identifier (or `You` for the caller) instead of the account ID or display name,
+and `assignee_names` carries the protected display label; the `unassigned` bucket
+is unchanged. In anonymize mode buckets that share one placeholder are merged by
+adding their counts. No REST name lookup runs in privacy
 mode. The raw Confluence storage format (`convert_to_markdown=false`) is unchanged. Code, diff,
 log, snippet, page body, Storage-format, comment body, and other general free
 text are not scanned in this release. Confluence search excerpts are rendered text in which a mention is a plain

@@ -127,6 +127,10 @@ _USER_OBJECT_KEYS = (
 )
 _UNASSIGNED_LABELS = frozenset({"unassigned", "none"})
 _CUSTOM_FIELD_SCHEMA_KEY = "_identity_schema"
+#: Epic summary maps that use an assignee identity as dictionary key.
+_ASSIGNEE_SUMMARY_COUNTS = "by_assignee"
+_ASSIGNEE_SUMMARY_NAMES = "assignee_names"
+_UNASSIGNED_BUCKET = "unassigned"
 
 
 class JiraIdentityAdapter:
@@ -176,6 +180,11 @@ class JiraIdentityAdapter:
                 # A raw ADF mention node carries the user's account ID and
                 # display name.
                 return {"type": "mention", "attrs": {"text": NEUTRAL_MENTION}}
+            if self._is_assignee_summary(value):
+                return self._transform_assignee_summary(
+                    value,
+                    current_identity=current_identity,
+                )
             if self._is_custom_field_envelope(value, field_name):
                 return self._transform_custom_field(
                     value,
@@ -231,6 +240,9 @@ class JiraIdentityAdapter:
         current_identity: CurrentIdentity | None,
     ) -> Any:
         if key in _STANDARD_USER_FIELDS and isinstance(value, str):
+            if value.strip().casefold() in _UNASSIGNED_LABELS:
+                # The placeholder for "no assignee" names nobody.
+                return value
             return self._transform_scalar_identity(
                 value,
                 current_identity=current_identity,
@@ -269,6 +281,82 @@ class JiraIdentityAdapter:
             value,
             current_identity=current_identity,
             field_name=key,
+        )
+
+    @staticmethod
+    def _is_assignee_summary(value: dict[str, Any]) -> bool:
+        """Return True for an aggregate that groups by assignee identity."""
+        return isinstance(value.get(_ASSIGNEE_SUMMARY_COUNTS), dict) or isinstance(
+            value.get(_ASSIGNEE_SUMMARY_NAMES), dict
+        )
+
+    def _transform_assignee_summary(
+        self,
+        value: dict[str, Any],
+        *,
+        current_identity: CurrentIdentity | None,
+    ) -> dict[str, Any]:
+        """Protect identities used as keys and names in an assignee aggregate.
+
+        The epic summary buckets children by account ID (Cloud) or display
+        name (Server/DC) and maps that key to the display name. The identity
+        sits in dictionary keys and plain values that no user-object detection
+        sees, so each key becomes the protected identifier and each name the
+        protected display label. Buckets that share a protected identifier
+        (anonymize mode) are merged by adding their counts.
+        """
+        result: dict[str, Any] = {}
+        for key, item in value.items():
+            if key == _ASSIGNEE_SUMMARY_COUNTS and isinstance(item, dict):
+                counts: dict[str, Any] = {}
+                for bucket, count in item.items():
+                    alias = self._summary_bucket(
+                        bucket, current_identity=current_identity
+                    )
+                    previous = counts.get(alias)
+                    if isinstance(previous, int) and isinstance(count, int):
+                        counts[alias] = previous + count
+                    else:
+                        counts[alias] = count
+                result[key] = counts
+            elif key == _ASSIGNEE_SUMMARY_NAMES and isinstance(item, dict):
+                result[key] = {
+                    alias: (
+                        "You"
+                        if alias == "You"
+                        else self._protected_display_label(IdentityClass(), alias)
+                    )
+                    for alias in (
+                        self._summary_bucket(
+                            bucket,
+                            current_identity=current_identity,
+                        )
+                        for bucket in item
+                    )
+                }
+            else:
+                result[key] = self._walk_field(
+                    key,
+                    item,
+                    current_identity=current_identity,
+                )
+        return result
+
+    def _summary_bucket(
+        self,
+        bucket: str,
+        *,
+        current_identity: CurrentIdentity | None,
+    ) -> str:
+        """Return the protected key for an assignee bucket of an aggregate."""
+        if not isinstance(bucket, str) or bucket == _UNASSIGNED_BUCKET:
+            return str(bucket)
+        if current_identity is not None and current_identity.matches(bucket):
+            return "You"
+        return self._protected_identifier(
+            login=None,
+            local_id=bucket,
+            identity_class=IdentityClass(),
         )
 
     @staticmethod
