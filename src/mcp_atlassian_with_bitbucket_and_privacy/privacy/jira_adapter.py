@@ -194,9 +194,10 @@ class JiraIdentityAdapter:
         field_name: str | None = None,
     ) -> Any:
         if isinstance(value, dict):
-            if value.get("type") == "mention" and isinstance(value.get("attrs"), dict):
+            if value.get("type") == "mention":
                 # A raw ADF mention node carries the user's account ID and
-                # display name.
+                # display name. Whatever shape its attributes have, none of
+                # them is passed on.
                 return {"type": "mention", "attrs": {"text": NEUTRAL_MENTION}}
             if self._is_assignee_summary(value):
                 return self._transform_assignee_summary(
@@ -433,6 +434,8 @@ class JiraIdentityAdapter:
         current_identity: CurrentIdentity | None,
     ) -> Any:
         if isinstance(value, dict):
+            if value.get("type") == "mention":
+                return self._walk(value, current_identity=current_identity)
             return self._transform_user(
                 value,
                 current_identity=current_identity,

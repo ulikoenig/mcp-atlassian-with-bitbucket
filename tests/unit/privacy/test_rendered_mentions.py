@@ -389,3 +389,106 @@ async def test_raw_adf_mention_node_is_neutralised_by_the_jira_adapter() -> None
     output = json.dumps(result.structured_content) + result.content[0].text
     _assert_clean(output)
     assert "@Nutzer" in output
+
+
+_MALFORMED_MENTIONS = [
+    {"type": "mention", "attrs": f"{_ACCOUNT} {_NAME}"},
+    {"type": "mention", "attrs": [_ACCOUNT, _NAME]},
+    {"type": "mention", "id": _ACCOUNT, "text": _NAME},
+]
+
+_WORKLOG_RESULT = {
+    "issues": [
+        {
+            "key": "T-1",
+            "fields": {
+                "worklog": {
+                    "worklogs": [
+                        {"id": "10", "timeSpent": "1h", "comment": _ADF_COMMENT}
+                    ]
+                }
+            },
+        }
+    ]
+}
+
+_PROFORMA_DETAILS = {
+    "id": "f-1",
+    "design": {
+        "conditions": {},
+        "layout": [{"version": 1, "type": "doc", "content": _ADF_COMMENT["content"]}],
+    },
+}
+
+_PROFORMA_UPDATE = {
+    "success": True,
+    "form_id": "f-1",
+    "result": {
+        "answers": {"3": {"adf": _ADF_COMMENT, "text": "see answer"}},
+        "design": _PROFORMA_DETAILS["design"],
+    },
+}
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("tool_name", "payload"),
+    [
+        ("jira_search", _WORKLOG_RESULT),
+        ("jira_get_proforma_form_details", _PROFORMA_DETAILS),
+        ("jira_update_proforma_form_answers", _PROFORMA_UPDATE),
+        ("jira_search", {"issues": [{"key": "T-1", "customfield_7": [_ADF_COMMENT]}]}),
+        (
+            "jira_search",
+            {
+                "issues": [
+                    {
+                        "key": "T-1",
+                        "customfield_7": {"value": _ADF_COMMENT, "name": "Notes"},
+                    }
+                ]
+            },
+        ),
+        *[
+            (
+                "jira_search",
+                {
+                    "issues": [
+                        {
+                            "key": "T-1",
+                            "customfield_9": {
+                                "_identity_schema": schema,
+                                "value": value,
+                            },
+                        }
+                    ]
+                },
+            )
+            for schema, value in (
+                ("user", _MALFORMED_MENTIONS[2]),
+                ("user", _ADF_COMMENT["content"][0]["content"][1]),
+                ("array:user", [_ADF_COMMENT["content"][0]["content"][1]]),
+            )
+        ],
+        *[
+            ("jira_search", {"issues": [{"key": "T-1", "customfield_7": node}]})
+            for node in _MALFORMED_MENTIONS
+        ],
+    ],
+)
+async def test_adf_mentions_on_every_raw_adf_path_are_neutralised(
+    tool_name: str, payload: dict[str, Any]
+) -> None:
+    server = FastMCP("jira-adf-paths")
+    install_identity_privacy(server, config=_config())
+
+    @server.tool(name=tool_name)
+    async def tool() -> str:
+        return json.dumps(payload)
+
+    result = await server.call_tool(tool_name, {})
+
+    assert result.structured_content is not None
+    output = json.dumps(result.structured_content) + result.content[0].text
+    _assert_clean(output)
+    assert "@Nutzer" in output
