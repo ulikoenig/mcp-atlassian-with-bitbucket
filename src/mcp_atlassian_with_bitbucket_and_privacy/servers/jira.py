@@ -656,7 +656,24 @@ async def search_assignable_users(
     Returns:
         JSON string: {"success": true, "count": N, "users": [...]} on success,
         or an error object on failure.
+
+    While identity privacy is active the search is refused: matching a text
+    fragment against real names and returning stable aliases would reveal
+    which alias belongs to which person.
     """
+    if is_identity_privacy_runtime_active():
+        return json.dumps(
+            {
+                "success": False,
+                "error": (
+                    "User search by name, login or email is not available while "
+                    "identity privacy is active. Use the pseudonymous identifiers "
+                    "returned by other tools."
+                ),
+            },
+            indent=2,
+            ensure_ascii=False,
+        )
     jira = await get_jira_fetcher(ctx)
     if bool(project_key) == bool(issue_key):
         return json.dumps(

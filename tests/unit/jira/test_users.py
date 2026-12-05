@@ -590,6 +590,45 @@ class TestUsersMixin:
             "permissions": "BROWSE",
         }
 
+    @pytest.mark.parametrize("cloud", [True, False])
+    def test_lookup_by_permissions_needs_an_exact_match_under_privacy(
+        self, users_mixin, cloud
+    ):
+        """A fragment must not resolve to the first user while privacy is on."""
+        users_mixin.config = MagicMock(is_cloud=cloud, url="https://example.test")
+        response = MagicMock(status_code=200)
+        response.json.return_value = {
+            "users": [
+                {
+                    "accountId": "acc-1",
+                    "name": "jsmith",
+                    "key": "JIRAUSER1",
+                    "displayName": "John Smith",
+                    "emailAddress": "jsmith@example.com",
+                }
+            ]
+        }
+        users_mixin.jira._session.get.return_value = response
+        expected = "acc-1" if cloud else "jsmith"
+        with patch(
+            "mcp_atlassian_with_bitbucket_and_privacy.jira.users."
+            "is_identity_privacy_runtime_active",
+            return_value=True,
+        ):
+            for fragment in ("", "S", "Smi", "jsm", "example.com"):
+                assert users_mixin._lookup_user_by_permissions(fragment) is None
+            assert users_mixin._lookup_user_by_permissions("John Smith") == expected
+            assert (
+                users_mixin._lookup_user_by_permissions("JSMITH@example.com")
+                == expected
+            )
+        with patch(
+            "mcp_atlassian_with_bitbucket_and_privacy.jira.users."
+            "is_identity_privacy_runtime_active",
+            return_value=False,
+        ):
+            assert users_mixin._lookup_user_by_permissions("Smi") == expected
+
     def test_lookup_user_by_permissions_not_found(self, users_mixin):
         """Test _lookup_user_by_permissions when user is not found."""
         mock_response = MagicMock()

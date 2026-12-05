@@ -5685,3 +5685,30 @@ async def test_get_issue_images_stop_at_the_per_call_byte_limit(
     assert "for one call" in summary["failed"][0]["error"]
     assert len(response.content) == 3
     assert mock_jira_fetcher.fetch_attachment_content.call_count == 2
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"query": "Sm", "project_key": "TEST"},
+        {"query": "", "project_key": "TEST"},
+        {"query": "jsmith@example.com", "issue_key": "TEST-1"},
+    ],
+)
+async def test_search_assignable_users_refused_while_identity_privacy_is_active(
+    jira_client, mock_jira_fetcher, monkeypatch, arguments
+):
+    """No fragment query may reach Jira while aliases are in force."""
+    monkeypatch.setattr(
+        "src.mcp_atlassian_with_bitbucket_and_privacy.servers.jira."
+        "is_identity_privacy_runtime_active",
+        lambda: True,
+    )
+    response = await jira_client.call_tool("jira_search_assignable_users", arguments)
+
+    mock_jira_fetcher.search_assignable_users.assert_not_called()
+    result_data = json.loads(response.content[0].text)
+    assert result_data["success"] is False
+    assert "users" not in result_data
+    assert "query" not in result_data

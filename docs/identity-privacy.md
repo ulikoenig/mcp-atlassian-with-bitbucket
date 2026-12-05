@@ -83,6 +83,12 @@ normalized login can therefore receive the same alias across Jira, Confluence,
 and Bitbucket during one rotation period. If no login is available, the
 fallback identity is connector- and instance-local.
 
+The user search tools `jira_search_assignable_users` and
+`confluence_search_user` match free text against real names, logins and
+email addresses. Together with stable aliases they would reveal which alias
+belongs to which person, so both refuse every query while identity privacy is
+active. Use the aliases returned by other tools instead.
+
 Changing a single master key changes aliases immediately. A versioned keyring
 supports a controlled transition:
 

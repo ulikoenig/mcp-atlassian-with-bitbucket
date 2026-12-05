@@ -394,7 +394,16 @@ class UsersMixin(JiraClient):
 
             if response.status_code == 200:
                 data = response.json()
+                # The search matches fragments and the first hit used to win. With
+                # identity privacy active that would map a name fragment to an
+                # alias, so only a user matching the identifier exactly counts.
+                search_norm = normalize_text(username)
                 for user in data.get("users", []):
+                    if is_identity_privacy_runtime_active() and not any(
+                        normalize_text(user.get(field)) == search_norm
+                        for field in ("displayName", "name", "emailAddress", "key")
+                    ):
+                        continue
                     if self.config.is_cloud:
                         if "accountId" in user:
                             return user["accountId"]

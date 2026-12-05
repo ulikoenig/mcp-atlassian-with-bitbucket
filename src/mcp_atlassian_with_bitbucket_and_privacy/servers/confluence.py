@@ -25,6 +25,9 @@ from mcp_atlassian_with_bitbucket_and_privacy.exceptions import (
 from mcp_atlassian_with_bitbucket_and_privacy.models.confluence import (
     ConfluenceAttachment,
 )
+from mcp_atlassian_with_bitbucket_and_privacy.privacy.runtime import (
+    is_identity_privacy_runtime_active,
+)
 from mcp_atlassian_with_bitbucket_and_privacy.servers.async_utils import (
     run_fetcher_call,
 )
@@ -1722,7 +1725,21 @@ async def search_user(
 
     Returns:
         JSON string representing a list of simplified Confluence user search result objects.
+        While identity privacy is active the search is refused, because matching
+        a fragment against real names and returning stable aliases would reveal
+        which alias belongs to which person.
     """
+    if is_identity_privacy_runtime_active():
+        return json.dumps(
+            {
+                "error": (
+                    "User search by name, login or email is not available while "
+                    "identity privacy is active."
+                ),
+            },
+            indent=2,
+            ensure_ascii=False,
+        )
     confluence_fetcher = await get_confluence_fetcher(ctx)
 
     # If the query doesn't look like CQL, wrap it as a user fullname search
