@@ -219,6 +219,14 @@ replaced too: user-link anchors and profile cards (`confluence-userlink`,
 `user-mention`, user data attributes, profile links) in Confluence HTML become
 the alias or `@Nutzer` with their text, href and data attributes, and ADF
 mention nodes in Jira comments, worklogs and raw ADF values become `@Nutzer`.
+A Jira user object loses every link or picture of the person, whatever the key is
+called: a key whose name holds `avatar`, `link`, `href`, `url`, `profile`, `photo`, `icon`, `image`, `thumb`
+or `picture` (dev-status `avatar`, JSM `_links`) becomes `null`, and so does any
+other value that is nothing but an absolute URL. Those URLs embed the login, the
+account ID or an e-mail hash. `jira_get_issue_development_info` and
+`jira_get_issues_development_info` also omit the raw `detail` objects of the
+connected dev tool; the extracted `pullRequests`, `branches`, `commits` and
+`repositories` lists carry the same information.
 The `epic_summary` section of `jira_get_issue` groups child issues by
 assignee: its `by_assignee` and `assignee_names` maps are keyed by the protected
 identifier (or `You` for the caller) instead of the account ID or display name,

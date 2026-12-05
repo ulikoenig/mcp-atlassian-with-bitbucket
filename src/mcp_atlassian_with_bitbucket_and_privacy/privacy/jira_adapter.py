@@ -42,6 +42,30 @@ _URL_KEYS = frozenset(
         "self",
     }
 )
+#: Name fragments of keys that hold a link or picture of a person. Upstream
+#: user objects name them differently (``avatar`` in dev-status, ``_links`` in
+#: JSM), so a fixed list of exact names cannot cover them.
+_LINK_KEY_MARKERS = (
+    "avatar",
+    "gravatar",
+    "href",
+    "icon",
+    "image",
+    "link",
+    "photo",
+    "picture",
+    "profile",
+    "thumb",
+    "url",
+)
+#: Tools whose raw dev-status ``detail`` objects carry third-party shapes.
+_DEVELOPMENT_INFO_TOOLS = frozenset(
+    {
+        "jira_get_issue_development_info",
+        "jira_get_issues_development_info",
+    }
+)
+_RAW_DEVELOPMENT_DETAIL_KEY = "detail"
 _USER_OBJECT_HINTS = (
     _DISPLAY_KEYS
     | _EMAIL_KEYS
@@ -184,7 +208,29 @@ class JiraIdentityAdapter:
         """Return a protected copy of standard Jira identity fields."""
         if policy.service is not ToolService.JIRA:
             raise ValueError("Jira adapter received a non-Jira policy")
+        if tool_name in _DEVELOPMENT_INFO_TOOLS:
+            value = self._without_raw_development_detail(value)
         return self._walk(value, current_identity=current_identity)
+
+    @classmethod
+    def _without_raw_development_detail(cls, value: Any) -> Any:
+        """Drop the raw dev-status objects, keep the fixed-shape extraction.
+
+        The server forwards the upstream ``detail`` objects as they came from
+        the connected dev tool: the shape belongs to a third party and holds
+        authors and reviewers with avatar and profile links. Everything the
+        tool documents is also in the extracted ``pullRequests``, ``branches``,
+        ``commits`` and ``repositories`` lists, so the raw copy goes.
+        """
+        if isinstance(value, list):
+            return [cls._without_raw_development_detail(item) for item in value]
+        if isinstance(value, dict):
+            return {
+                key: item
+                for key, item in value.items()
+                if key != _RAW_DEVELOPMENT_DETAIL_KEY
+            }
+        return value
 
     def _walk(
         self,
@@ -734,16 +780,47 @@ class JiraIdentityAdapter:
 
         A dict with an avatar or display name is treated as a user object, but
         project-like dicts carry free text such as a description as well.
+
+        Links and pictures of a person sit under keys no fixed list names, and
+        their URLs embed the login, account ID or an e-mail hash. Keys that
+        name a link are nulled, and so is every value of another key that is
+        nothing but an absolute URL.
         """
         for key, item in result.items():
             if key in _USER_OBJECT_KEYS:
                 continue
-            result[key] = self._walk_field(
-                key,
-                item,
-                current_identity=current_identity,
+            if self._is_link_key(key):
+                result[key] = None
+                continue
+            result[key] = self._without_url_values(
+                self._walk_field(
+                    key,
+                    item,
+                    current_identity=current_identity,
+                )
             )
         return result
+
+    @staticmethod
+    def _is_link_key(key: str) -> bool:
+        lowered = key.casefold()
+        return any(marker in lowered for marker in _LINK_KEY_MARKERS)
+
+    @classmethod
+    def _without_url_values(cls, value: Any) -> Any:
+        """Replace values that are a bare absolute URL by None, recursively."""
+        if isinstance(value, str):
+            stripped = value.strip().casefold()
+            if stripped.startswith(("http://", "https://", "//")) and not any(
+                char.isspace() for char in stripped
+            ):
+                return None
+            return value
+        if isinstance(value, dict):
+            return {key: cls._without_url_values(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [cls._without_url_values(item) for item in value]
+        return value
 
     def _service_user(
         self,

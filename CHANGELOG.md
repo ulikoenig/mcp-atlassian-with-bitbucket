@@ -183,6 +183,13 @@ All notable changes to this project will be documented in this file.
   name or account ID is always protected whatever its length. A `name` that only
   repeats the display name (the user model's fallback) or that sits beside an
   account ID is not a login.
+- Identity privacy: a Jira user object no longer keeps links or pictures under
+  keys the adapter did not list. A key naming an avatar, link, href, URL,
+  profile, photo, picture, icon, image or thumbnail (dev-status `avatar`, JSM `_links`) and any other
+  value that is a bare absolute URL is nulled, for human and service accounts.
+  `jira_get_issue_development_info` and `jira_get_issues_development_info`
+  omit the raw dev-status `detail` objects when privacy is on; the extracted
+  `pullRequests`, `branches`, `commits` and `repositories` remain.
 
 ### Changed
 
