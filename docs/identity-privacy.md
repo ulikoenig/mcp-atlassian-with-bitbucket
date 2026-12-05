@@ -178,6 +178,14 @@ service names or logins. A length threshold is a deployment-specific heuristic:
 if it classifies a human as a service account while the clear-text exception is
 enabled, that human login and display name may be exposed.
 
+In Jira, the clear-text exception applies only to a structured user object that carries
+a real login key (`username`, `userName`, `login`, or a `name` that differs from
+the display name and has no account ID next to it). A bare string such as an
+assignee, reviewer or watcher value, a custom-field value or a text-rule match
+has an unknown type: it may be a login, a display name or an account ID, so it
+is always protected, whatever its length. A Cloud service account has an
+account ID but no login, so the exception does not reach it.
+
 Each Jira text rule must select exactly one `field_id` or
 `field_name_pattern`. Every replacement regex must contain a named
 `(?P<identity>...)` group. Exact field IDs take precedence over name patterns.

@@ -172,7 +172,7 @@ def test_adapter_protects_user_and_multi_user_custom_fields() -> None:
     assert reviewer["value"]["name"].startswith("pid:v1:")
     assert reviewer["value"]["emailAddress"] is None
     assert approvers["value"][0]["name"].startswith("pid:v1:")
-    assert approvers["value"][1] == "service-account"
+    assert approvers["value"][1].startswith("pid:v1:")
     assert "CANARY" not in str(result)
 
 
@@ -209,7 +209,8 @@ def test_id_rule_has_priority_and_replaces_only_identity_group() -> None:
     text = result["customfield_10003"]["value"]
 
     assert text.startswith("owner=human01 and sync=")
-    assert text.endswith("service-account")
+    assert "service-account" not in text
+    assert text.split("sync=")[1].startswith("pid:v1:")
 
 
 def test_all_matching_name_rules_are_applied_in_order() -> None:
@@ -234,7 +235,7 @@ def test_all_matching_name_rules_are_applied_in_order() -> None:
     )["customfield_10003"]["value"]
 
     assert "human01" not in text
-    assert "service-account" in text
+    assert "service-account" not in text
     assert text.startswith("owner=pid:v1:")
 
 

@@ -673,13 +673,20 @@ class JiraIdentityAdapter:
     ) -> dict[str, Any]:
         login = self._extract_login(value)
         local_id = self._extract_local_id(value)
-        identity_class = self._classifier.classify(login)
+        has_login_key = self._has_login_key(value)
+        # Without a real login the string is no basis for a human/service
+        # verdict by length: the class stays unknown.
+        identity_class = (
+            self._classifier.classify(login) if has_login_key else IdentityClass()
+        )
         is_current = current_identity is not None and current_identity.matches(
             login,
             local_id,
             *(value.get(key) for key in _EMAIL_KEYS),
         )
-        if self._classifier.may_expose_service_display_name_and_login(identity_class):
+        if has_login_key and self._classifier.may_expose_service_display_name_and_login(
+            identity_class
+        ):
             return self._walk_free_text(
                 self._service_user(
                     value,
@@ -764,15 +771,11 @@ class JiraIdentityAdapter:
         current_identity: CurrentIdentity | None,
         treat_as_login: bool,
     ) -> str:
+        # A bare string has no known type: it may be a login, a display name
+        # or an account ID. The clear-text service exception needs a login
+        # read from a structured user object, so it never applies here.
         login = value if treat_as_login else None
         identity_class = self._classifier.classify(login)
-        if (
-            treat_as_login
-            and self._classifier.may_expose_service_display_name_and_login(
-                identity_class
-            )
-        ):
-            return value
         if current_identity is not None and current_identity.matches(value):
             return "You"
         return self._protected_identifier(
@@ -834,6 +837,34 @@ class JiraIdentityAdapter:
             }[identity_class.actor_type]
             return f"{affiliation} {actor} {marker}-{protected_identifier[-6:].upper()}"
         return f"{affiliation} {actor}"
+
+    @staticmethod
+    def _has_login_key(value: dict[str, Any]) -> bool:
+        """Return True when the user object carries a real login.
+
+        An explicit login key counts. A ``name`` key counts only without an
+        account ID and when it differs from the display name: the Jira user
+        model fills ``name`` with the display name when the API sent no
+        username, and a display name must not pass for a login.
+        """
+        if any(
+            isinstance(value.get(key), str) and value[key].strip()
+            for key in _EXPLICIT_LOGIN_KEYS
+        ):
+            return True
+        name = value.get("name")
+        if not isinstance(name, str) or not name.strip():
+            return False
+        if any(
+            isinstance(value.get(key), str) and value[key].strip()
+            for key in ("account_id", "accountId")
+        ):
+            return False
+        return not any(
+            isinstance(value.get(key), str)
+            and value[key].strip().casefold() == name.strip().casefold()
+            for key in _DISPLAY_KEYS
+        )
 
     @staticmethod
     def _extract_login(value: dict[str, Any]) -> str | None:

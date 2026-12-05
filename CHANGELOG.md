@@ -159,6 +159,13 @@ All notable changes to this project will be documented in this file.
   an out-of-allowlist issue. `issueLink` is an issue field, and a key-shaped or
   numeric operand of any field that is not known to hold no issue (such as an
   issue-link alias or a custom field of an unknown type) is refused.
+- Identity privacy: the Jira clear-text service-account exception
+  (`expose_service_display_name_and_login`) applies only to a structured user
+  object with a real login key. A bare string (assignee, reviewers, watcher
+  `user`, custom-field or text-rule values) is of unknown type, so a display
+  name or account ID is always protected whatever its length. A `name` that only
+  repeats the display name (the user model's fallback) or that sits beside an
+  account ID is not a login.
 
 ### Changed
 

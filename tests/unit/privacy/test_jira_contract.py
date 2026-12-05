@@ -160,7 +160,8 @@ async def test_combined_read_contract_blocks_human_and_unknown_canaries() -> Non
     approvers = issue["customfield_10002"]["value"]
     assert reviewer["name"].startswith("pid:v1:")
     assert approvers[0]["accountId"].startswith("pid:v1:")
-    assert approvers[1] == "service-account"
+    # A bare string is never a structured login: no clear-text exception.
+    assert approvers[1].startswith("pid:v1:")
     assert issue["customfield_10003"]["value"].startswith("owner=pid:v1:")
     assert "_identity_schema" not in str(issue)
 
