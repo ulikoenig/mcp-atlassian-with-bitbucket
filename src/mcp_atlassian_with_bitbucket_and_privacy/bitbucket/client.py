@@ -8,6 +8,8 @@ import logging
 import math
 import tempfile
 import time
+from collections.abc import Callable
+from urllib.parse import urlsplit
 from pathlib import Path
 from typing import Any
 
@@ -40,6 +42,9 @@ from .transport import install_bounded_transport
 _MAX_RETRIES = 3
 _RETRY_STATUS_CODES = {429, 500, 502, 503, 504}
 _RETRY_BASE_DELAY = 1.0  # seconds
+
+# Cloud pagination follows at most this many pages per call
+_MAX_PAGES = 100
 
 # Server/DC search returns at most this many hits per request
 _SERVER_SEARCH_PAGE_SIZE = 25
@@ -75,6 +80,44 @@ def _pause(seconds: float) -> None:
         time.sleep(seconds)
     else:
         budget.sleep(seconds)
+
+
+def _origin(url: httpx.URL | str) -> tuple[str, str, int | None]:
+    """Return scheme, host and effective port of *url*, lower-cased."""
+    parsed = httpx.URL(str(url))
+    port = parsed.port
+    if port is None:
+        port = {"http": 80, "https": 443}.get(parsed.scheme)
+    return (parsed.scheme.lower(), parsed.host.lower(), port)
+
+
+def _origin_guard(config: BitbucketConfig) -> Callable[[httpx.Request], None]:
+    """Build a request hook that keeps credentials on the API origin.
+
+    The credential is set on the shared client, so httpx would attach it to a
+    request for any host, including a URL taken from a response body. The hook
+    removes the ``Authorization`` header and the configured custom headers
+    from every request, redirects included, whose origin is not the API's.
+
+    Args:
+        config: Client configuration naming the API origin.
+
+    Returns:
+        The hook to register for ``request`` events.
+    """
+    api_origin = _origin(config.api_base_url)
+    private = {"authorization", "proxy-authorization"} | {
+        name.lower() for name in (config.custom_headers or {})
+    }
+
+    def guard(request: httpx.Request) -> None:
+        if _origin(request.url) == api_origin:
+            return
+        for name in list(request.headers):
+            if name.lower() in private:
+                del request.headers[name]
+
+    return guard
 
 
 def _refuse_dot_segments(request: httpx.Request) -> None:
@@ -161,7 +204,7 @@ class BitbucketClient:
             proxy=proxy_url,
             follow_redirects=True,
             limits=pool_limits,
-            event_hooks={"request": [_refuse_dot_segments]},
+            event_hooks={"request": [_origin_guard(self.config), _refuse_dot_segments]},
         )
         install_bounded_transport(client)
         return client
@@ -310,21 +353,21 @@ class BitbucketClient:
         results: list[dict[str, Any]] = []
 
         if self.config.is_cloud:
+            page_params: dict[str, Any] | None = params
             params.setdefault("pagelen", min(max_results, 100))
             url = self._build_url(path, base_url=base_url)
 
-            while url and len(results) < max_results:
-                response = self._http.get(url, params=params)
+            pages = 0
+            while url and len(results) < max_results and pages < _MAX_PAGES:
+                pages += 1
+                response = self._http.get(url, params=page_params)
                 response.raise_for_status()
-                data = response.json()
-
-                values = data.get("values", [])
+                values, url = self._cloud_page(
+                    response, url, base_url or self.config.api_base_url
+                )
                 results.extend(values)
-
-                url = data.get("next")
-                if url:
-                    ensure_within_base(url, base_url or self.config.api_base_url)
-                params = {}  # Next URL already includes params
+                # The next URL carries its query; any params would replace it.
+                page_params = None
         else:
             # Server/DC uses start/limit pagination
             params.setdefault("limit", min(max_results, 25))
@@ -346,6 +389,46 @@ class BitbucketClient:
                 start = data.get("nextPageStart", start + len(values))
 
         return results[:max_results]
+
+    @staticmethod
+    def _cloud_page(
+        response: httpx.Response, request_url: str, base_url: str
+    ) -> tuple[list[dict[str, Any]], str | None]:
+        """Read one Cloud pagination page and check where it points.
+
+        Only a JSON API response of the expected shape is a page. Raw file
+        content that the ``src`` endpoint returns for a file path is not, and
+        none of its fields may drive a further request.
+
+        Args:
+            response: Response to a page request.
+            request_url: URL that was requested; the next page is the same
+                endpoint, so a body cannot point to another resource.
+            base_url: API base URL the next page must stay below.
+
+        Returns:
+            The page's values and the URL of the next page, if any.
+
+        Raises:
+            ValueError: If the response is not a Bitbucket JSON page, or its
+                ``next`` URL leaves the API origin or base path.
+        """
+        content_type = response.headers.get("content-type", "").lower()
+        if "json" not in content_type:
+            raise ValueError("Bitbucket response is not a JSON pagination page")
+        data = response.json()
+        values = data.get("values") if isinstance(data, dict) else None
+        if not isinstance(values, list):
+            raise ValueError("Bitbucket response is not a JSON pagination page")
+        next_url = data.get("next")
+        if next_url is None:
+            return values, None
+        if not isinstance(next_url, str):
+            raise ValueError("Bitbucket pagination link is not a URL")
+        ensure_within_base(next_url, base_url)
+        if urlsplit(next_url).path != urlsplit(request_url).path:
+            raise ValueError("Bitbucket pagination link points to another resource")
+        return values, next_url
 
     def close(self) -> None:
         """Close the underlying HTTP client."""
