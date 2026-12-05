@@ -70,6 +70,9 @@ class JiraSearchResult(ApiModel):
                             requested_fields=requested_fields,
                             allowed_projects=kwargs.get("allowed_projects"),
                             changelog_field_kinds=kwargs.get("changelog_field_kinds"),
+                            changelog_identity_kinds=kwargs.get(
+                                "changelog_identity_kinds"
+                            ),
                         )
                     )
 

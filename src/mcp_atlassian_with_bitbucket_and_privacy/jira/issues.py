@@ -12,6 +12,7 @@ from requests.exceptions import HTTPError
 from ..exceptions import MCPAtlassianAuthenticationError, ScopeViolationError
 from ..models.jira import JiraIssue
 from ..models.jira.adf import merge_adf_with_preserved_media
+from ..models.jira.changelog_identity import mark_identity_changelogs
 from ..models.jira.common import JiraChangelog
 from ..models.jira.issue import restrict_changelogs
 from ..privacy.runtime import is_identity_privacy_runtime_active
@@ -2301,6 +2302,10 @@ class IssuesMixin(
             kinds = output_scope_kwargs(self)["changelog_field_kinds"]()
             for changelogs in issue_changelog_results.values():
                 restrict_changelogs(changelogs, allowed, kinds)
+        if is_identity_privacy_runtime_active():
+            identity_kinds = output_scope_kwargs(self)["changelog_identity_kinds"]()
+            for changelogs in issue_changelog_results.values():
+                mark_identity_changelogs(changelogs, identity_kinds)
         issues = [
             JiraIssue(id=issue_id, changelogs=changelogs)
             for issue_id, changelogs in issue_changelog_results.items()

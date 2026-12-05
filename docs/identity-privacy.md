@@ -216,7 +216,13 @@ assignee: its `by_assignee` and `assignee_names` maps are keyed by the protected
 identifier (or `You` for the caller) instead of the account ID or display name,
 and `assignee_names` carries the protected display label; the `unassigned` bucket
 is unchanged. In anonymize mode buckets that share one placeholder are merged by
-adding their counts. No REST name lookup runs in privacy
+adding their counts. Changelog items (`jira_get_issue` with `changelog`, `jira_search` and
+board results with `expand=changelog`, `jira_batch_get_changelogs`) follow the field
+definition: the old and new values of every user-typed field (assignee, reporter,
+creator, custom user pickers, multi-user pickers, request participants, approvers)
+are replaced by the protected identifier. Items of a custom field whose type is
+unknown, or whose field metadata cannot be read, are returned as `[withheld]`
+instead of their values; text, select, date and group fields keep their values. No REST name lookup runs in privacy
 mode. The raw Confluence storage format (`convert_to_markdown=false`) is unchanged. Code, diff,
 log, snippet, page body, Storage-format, comment body, and other general free
 text are not scanned in this release. Confluence search excerpts are rendered text in which a mention is a plain

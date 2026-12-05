@@ -15,6 +15,7 @@ from contextlib import contextmanager
 from typing import Any
 
 from ..exceptions import ScopeViolationError
+from ..models.jira.changelog_identity import field_metadata_identity_kinds
 from ..models.jira.issue import field_metadata_kinds, normalize_field_name
 from ..utils.urls import path_segment
 from .client import JiraClient
@@ -405,6 +406,8 @@ def output_scope_kwargs(fetcher: Any) -> dict[str, Any]:
 
     ``changelog_field_kinds`` reads the field metadata only when a model has
     changelogs to filter, and returns None when the metadata cannot be read.
+    ``changelog_identity_kinds`` does the same for the identity privacy guard,
+    which needs to know which changed fields hold a person.
 
     Args:
         fetcher: A Jira fetcher (``config`` and, when available, ``get_fields``).
@@ -428,9 +431,27 @@ def output_scope_kwargs(fetcher: Any) -> dict[str, Any]:
         memo.append(result)
         return result
 
+    identity_memo: list[dict[str, str] | None] = []
+
+    def identity_kinds() -> dict[str, str] | None:
+        # None means the metadata could not be read; custom fields are then
+        # treated as holding a person.
+        if identity_memo:
+            return identity_memo[0]
+        get_fields = getattr(fetcher, "get_fields", None)
+        identity: dict[str, str] | None = None
+        if callable(get_fields):
+            try:
+                identity = field_metadata_identity_kinds(get_fields(raise_errors=True))
+            except Exception:  # noqa: BLE001 - any failure means "unknown"
+                identity = None
+        identity_memo.append(identity)
+        return identity
+
     return {
         "allowed_projects": allowed_project_keys(fetcher.config),
         "changelog_field_kinds": field_kinds,
+        "changelog_identity_kinds": identity_kinds,
     }
 
 

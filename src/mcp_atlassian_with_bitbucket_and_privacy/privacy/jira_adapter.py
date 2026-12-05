@@ -117,6 +117,24 @@ _CHANGELOG_IDENTITY_FIELDS = frozenset(
         "creator",
     }
 )
+_CHANGELOG_VALUE_KEYS = frozenset(
+    {
+        "from_id",
+        "from_string",
+        "to_id",
+        "to_string",
+        "from",
+        "fromString",
+        "to",
+        "toString",
+    }
+)
+#: Marker the Jira models put on a changelog item: "user", "other", "unknown".
+_CHANGELOG_KIND_KEY = "_identity_kind"
+_CHANGELOG_USER = "user"
+_CHANGELOG_WITHHOLD = "withhold"
+_CHANGELOG_PLAIN = "plain"
+_WITHHELD_CHANGELOG_VALUE = "[withheld]"
 _USER_OBJECT_KEYS = (
     _LOGIN_KEYS
     | frozenset(_LOCAL_ID_KEYS)
@@ -191,9 +209,11 @@ class JiraIdentityAdapter:
                     field_name=field_name,
                     current_identity=current_identity,
                 )
-            if self._is_identity_changelog(value):
+            changelog_treatment = self._changelog_treatment(value)
+            if changelog_treatment is not None:
                 return self._transform_changelog(
                     value,
+                    treatment=changelog_treatment,
                     current_identity=current_identity,
                 )
             if self._should_transform_user(value, field_name):
@@ -505,17 +525,45 @@ class JiraIdentityAdapter:
         return None
 
     @staticmethod
-    def _is_identity_changelog(value: dict[str, Any]) -> bool:
+    def _changelog_treatment(value: dict[str, Any]) -> str | None:
+        """Return how to protect a changelog item, or None for other dicts.
+
+        A change of a field that holds a person carries that person's login,
+        key or account ID and display name in its old and new values. System
+        person fields are recognised by name. For every other field the Jira
+        models add a marker derived from the field metadata. An item of a
+        custom field without a usable marker has an unknown type and its
+        values are withheld rather than passed through.
+        """
         field = value.get("field")
-        return (
-            isinstance(field, str)
-            and field.strip().casefold() in _CHANGELOG_IDENTITY_FIELDS
-        )
+        if not isinstance(field, str):
+            return None
+        marker = value.get(_CHANGELOG_KIND_KEY)
+        has_values = bool(_CHANGELOG_VALUE_KEYS.intersection(value))
+        if marker is None and not has_values:
+            return None
+        if field.strip().casefold() in _CHANGELOG_IDENTITY_FIELDS:
+            return _CHANGELOG_USER
+        if marker == _CHANGELOG_USER:
+            return _CHANGELOG_USER
+        if marker == "other":
+            return _CHANGELOG_PLAIN
+        if marker is not None:
+            return _CHANGELOG_WITHHOLD
+        field_id = value.get("fieldId", value.get("field_id"))
+        fieldtype = value.get("fieldtype")
+        if (
+            isinstance(field_id, str)
+            and field_id.strip().casefold().startswith("customfield_")
+        ) or (isinstance(fieldtype, str) and fieldtype.strip().casefold() == "custom"):
+            return _CHANGELOG_WITHHOLD
+        return None
 
     def _transform_changelog(
         self,
         value: dict[str, Any],
         *,
+        treatment: str,
         current_identity: CurrentIdentity | None,
     ) -> dict[str, Any]:
         result = {
@@ -525,7 +573,15 @@ class JiraIdentityAdapter:
                 field_name=key,
             )
             for key, item in value.items()
+            if key != _CHANGELOG_KIND_KEY
         }
+        if treatment == _CHANGELOG_PLAIN:
+            return result
+        if treatment == _CHANGELOG_WITHHOLD:
+            for key in _CHANGELOG_VALUE_KEYS:
+                if key in result and result[key] is not None:
+                    result[key] = _WITHHELD_CHANGELOG_VALUE
+            return result
         variants = (
             (
                 ("from_id", "from"),
@@ -555,6 +611,10 @@ class JiraIdentityAdapter:
             for key in (*id_keys, *display_keys):
                 if key in result and result[key] is not None:
                     result[key] = protected
+        for key in _CHANGELOG_VALUE_KEYS:
+            # Jira sends strings; withhold any other shape rather than pass it.
+            if key in result and not isinstance(result[key], str | None):
+                result[key] = _WITHHELD_CHANGELOG_VALUE
         return result
 
     @staticmethod

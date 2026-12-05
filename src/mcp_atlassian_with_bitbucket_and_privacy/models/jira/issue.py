@@ -26,6 +26,7 @@ from ..constants import (
     JIRA_DEFAULT_KEY,
 )
 from .adf import adf_to_text
+from .changelog_identity import mark_identity_changelogs
 from .comment import JiraComment
 from .common import (
     JiraAttachment,
@@ -1080,6 +1081,14 @@ class JiraIssue(ApiModel, TimestampMixin):
         if allowed_projects:
             issue.restrict_references(
                 allowed_projects, kwargs.get("changelog_field_kinds")
+            )
+        if changelogs and is_identity_privacy_runtime_active():
+            # The privacy guard needs to know which changed fields hold a
+            # person; the simplified item no longer carries the field id.
+            identity_kinds = kwargs.get("changelog_identity_kinds")
+            mark_identity_changelogs(
+                changelogs,
+                identity_kinds() if callable(identity_kinds) else None,
             )
         return issue
 
