@@ -11,7 +11,7 @@ from .alias_roundtrip import AliasRoundtripRegistry
 from .classifier import IdentityClassifier
 from .config import IdentityPrivacyConfig
 from .current_user import CurrentIdentity
-from .mentions import protect_jira_mentions
+from .mentions import NEUTRAL_MENTION, protect_jira_mentions
 from .pseudonymizer import Pseudonymizer
 from .registry import ToolResponsePolicy, ToolService
 from .resolver import CanonicalIdentityResolver
@@ -172,6 +172,10 @@ class JiraIdentityAdapter:
         field_name: str | None = None,
     ) -> Any:
         if isinstance(value, dict):
+            if value.get("type") == "mention" and isinstance(value.get("attrs"), dict):
+                # A raw ADF mention node carries the user's account ID and
+                # display name.
+                return {"type": "mention", "attrs": {"text": NEUTRAL_MENTION}}
             if self._is_custom_field_envelope(value, field_name):
                 return self._transform_custom_field(
                     value,

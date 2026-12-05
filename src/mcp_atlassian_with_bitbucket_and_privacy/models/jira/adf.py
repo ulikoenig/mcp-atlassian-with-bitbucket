@@ -12,6 +12,10 @@ import re
 from collections.abc import Callable, Iterator
 from datetime import datetime, timezone
 from typing import Any
+from urllib.parse import unquote
+
+from ...privacy.mentions import NEUTRAL_MENTION, USER_PROFILE_URL
+from ...privacy.runtime import is_identity_privacy_runtime_active
 
 _MEDIA_NODE_TYPES = frozenset({"media", "mediaSingle", "mediaGroup"})
 _JIRA_ISSUE_KEY_RE = re.compile(
@@ -927,6 +931,9 @@ def _adf_leaf_text(node: Any) -> Any:
 
     # Check if this is a mention node
     if node.get("type") == "mention":
+        # The node holds the mentioned user's display name and account ID.
+        if is_identity_privacy_runtime_active():
+            return NEUTRAL_MENTION
         attrs = node.get("attrs", {})
         return attrs.get("text") or f"@{attrs.get('id', 'unknown')}"
 
@@ -957,6 +964,12 @@ def _adf_leaf_text(node: Any) -> Any:
         attrs = node.get("attrs", {})
         url = attrs.get("url")
         if url:
+            if (
+                is_identity_privacy_runtime_active()
+                and isinstance(url, str)
+                and USER_PROFILE_URL.search(unquote(url).casefold())
+            ):
+                return NEUTRAL_MENTION
             return url
         data = attrs.get("data", {})
         return data.get("url") or data.get("name", "")

@@ -206,7 +206,12 @@ they become the neutral placeholder `@Nutzer`. Jira mentions are rewritten in ev
 string of every Jira tool response (search, board, sprint and queue results, created
 and moved issues, environment, worklog and custom text fields, changelog values), not
 only in the text of `jira_get_issue`; `[~...]` forms that carry a colon or a different
-letter case are replaced as well. No REST name lookup runs in privacy
+letter case are replaced as well. Rendered (view format) mention markup is
+replaced too: user-link anchors and profile cards (`confluence-userlink`,
+`user-mention`, user data attributes, profile links) in Confluence HTML become
+the alias or `@Nutzer` with their text, href and data attributes, and ADF
+mention nodes in Jira comments, worklogs and raw ADF values become `@Nutzer`.
+No REST name lookup runs in privacy
 mode. The raw Confluence storage format (`convert_to_markdown=false`) is unchanged. Code, diff,
 log, snippet, page body, Storage-format, comment body, and other general free
 text are not scanned in this release. Confluence search excerpts are rendered text in which a mention is a plain

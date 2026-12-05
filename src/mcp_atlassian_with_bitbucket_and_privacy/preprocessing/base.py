@@ -19,6 +19,7 @@ from markdownify import (  # type: ignore[attr-defined]
     should_remove_whitespace_outside,
 )
 
+from ..privacy.mentions import USER_PROFILE_URL
 from ..privacy.runtime import is_identity_privacy_runtime_active, resolve_mention_alias
 
 logger = logging.getLogger("mcp-atlassian-with-bitbucket-and-privacy")
@@ -31,6 +32,17 @@ _R = TypeVar("_R")
 _PLACEHOLDER_SHAPED = re.compile("(?=(\x00MCPCODEMACRO[0-9]+\x00))")
 
 _QUOTED_MACROS = frozenset({"panel", "info", "note", "warning", "tip"})
+
+# Rendered (view format) markup of a user mention or profile card. Confluence
+# renders a mention as an anchor with the display name as text and the login,
+# user key or account ID in data attributes and in the profile href.
+_RENDERED_USER_CLASSES = frozenset(
+    {"confluence-userlink", "user-mention", "user-hover", "userlogo"}
+)
+_RENDERED_USER_TAGS = frozenset({"a", "span", "img"})
+_RENDERED_USER_ATTR_WORDS = ("user", "account", "mention")
+_RENDERED_USER_IMAGE = re.compile(r"aa-avatar|profilepics|userlogo|user-avatar")
+_RENDERED_USER_LOGIN = re.compile(r"/(?:display|spaces)/~([^/?#]+)")
 _RESOURCE_ATTRS = (
     ("ri:page", "ri:content-title"),
     ("ri:attachment", "ri:filename"),
@@ -463,6 +475,44 @@ def _restore_blocks(text: str, storage: list[str], prefix: str) -> str:
             m.group(0) if (i := _index(m, len(expanded))) is None else expanded[i]
         ),
         text,
+    )
+
+
+def _rendered_user_href(tag: Tag) -> str:
+    """Return a tag's lower-cased, percent-decoded ``href``, or ``""``."""
+    href = tag.get("href")
+    if not isinstance(href, str):
+        return ""
+    return urllib.parse.unquote(href).casefold()
+
+
+def _is_rendered_user_node(tag: Tag) -> bool:
+    """Tell whether a tag is rendered user markup (mention, card or avatar)."""
+    if tag.name not in _RENDERED_USER_TAGS:
+        return False
+    classes: Any = tag.get("class")
+    names: list[str] = (
+        classes.split() if isinstance(classes, str) else list(classes or [])
+    )
+    if any(name.casefold() in _RENDERED_USER_CLASSES for name in names):
+        return True
+    if any(
+        tag.get(name)
+        for name in tag.attrs
+        if name.startswith("data-")
+        and any(word in name for word in _RENDERED_USER_ATTR_WORDS)
+    ):
+        return True
+    resource_type = tag.get("data-linked-resource-type")
+    if isinstance(resource_type, str) and resource_type.casefold() == "userinfo":
+        return True
+    if tag.name == "a":
+        return bool(USER_PROFILE_URL.search(_rendered_user_href(tag)))
+    src = tag.get("src")
+    return (
+        tag.name == "img"
+        and isinstance(src, str)
+        and bool(_RENDERED_USER_IMAGE.search(urllib.parse.unquote(src).casefold()))
     )
 
 
@@ -1002,6 +1052,7 @@ class BasePreprocessor:
             self._process_user_mentions_in_soup(soup, lookups)
             self._process_user_profile_macros_in_soup(soup, lookups)
             if private_mentions:
+                self._process_rendered_user_links_in_soup(soup)
                 # Flatten only after replacing identities, while ri:user tags
                 # are still available and mention labels can be removed.
                 _flatten_deep_elements(soup)
@@ -1190,6 +1241,44 @@ class BasePreprocessor:
             if alias:
                 return f"@{alias}"
         return "@Nutzer"
+
+    def _privacy_rendered_mention_text(self, element: Tag) -> str:
+        """Return the protected text for a rendered mention or profile card."""
+        if element.name == "img":
+            return ""
+        username = element.get("data-username")
+        if not (isinstance(username, str) and username.strip()):
+            match = _RENDERED_USER_LOGIN.search(_rendered_user_href(element))
+            username = urllib.parse.unquote(match.group(1)) if match else None
+        if username:
+            alias = resolve_mention_alias(username.strip().lstrip("~"))
+            if alias:
+                return f"@{alias}"
+        return "@Nutzer"
+
+    @_keeps_sibling_positions
+    def _process_rendered_user_links_in_soup(self, soup: BeautifulSoup) -> None:
+        """Replace rendered user links and profile cards while privacy is active.
+
+        Content read in view format carries a mention as an ordinary anchor
+        (class ``confluence-userlink``) with the real display name as text and
+        the login, user key or account ID in its attributes and href. The
+        whole element is replaced by an alias or a neutral placeholder, so no
+        text, href or data attribute of it survives. The storage-format
+        passes never see this markup.
+
+        Args:
+            soup: BeautifulSoup object containing HTML
+        """
+        elements = soup.find_all(_is_rendered_user_node)
+        if not elements:
+            return
+        index = _TreeIndex(soup, {})
+        for element in elements:
+            if index.inside(element):
+                continue
+            _replace_with(element, self._privacy_rendered_mention_text(element))
+            index.skip(element)
 
     @_keeps_sibling_positions
     def _process_user_mentions_in_soup(

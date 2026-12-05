@@ -14,6 +14,14 @@ import re
 from collections.abc import Callable
 
 NEUTRAL_MENTION = "@Nutzer"
+
+#: A user profile URL, lower-cased and percent-decoded: Server/DC personal
+#: spaces and profile actions, and Cloud ``/people/<account ID>`` pages.
+USER_PROFILE_URL = re.compile(
+    r"/(?:display/~|spaces/~|(?:users/)?(?:viewuserprofile|userinfo|viewuser)"
+    r"\.action|secure/viewprofile\.jspa"
+    r"|people/(?:\d+:[0-9a-f-]{20,}|[0-9a-f]{24})(?:[/?#]|$))"
+)
 _OPENER = "[~"
 _ACCOUNT_ID_PREFIX = "accountid:"
 _CLOSER = re.compile(r"\]")
