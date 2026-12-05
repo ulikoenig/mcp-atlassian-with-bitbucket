@@ -14,6 +14,7 @@ from pydantic import AnyHttpUrl
 from starlette.applications import Starlette
 
 from mcp_atlassian_with_bitbucket_and_privacy.servers.oauth_proxy import (
+    UPSTREAM_INSTANCE_CLAIM,
     HardenedOAuthProxy,
 )
 from mcp_atlassian_with_bitbucket_and_privacy.utils.token_verifier import (
@@ -41,6 +42,7 @@ def _build_proxy(
     upstream_base_url: str,
     proxy_base_url: AnyHttpUrl | str,
     redirect_path: str | None = "/callback",
+    upstream_instance_url: str | None = None,
 ) -> HardenedOAuthProxy:
     provider_kwargs: dict[str, object] = {
         "upstream_authorization_endpoint": f"{upstream_base_url}/authorize",
@@ -56,6 +58,8 @@ def _build_proxy(
     }
     if redirect_path is not None:
         provider_kwargs["redirect_path"] = redirect_path
+    if upstream_instance_url is not None:
+        provider_kwargs["upstream_instance_url"] = upstream_instance_url
 
     return HardenedOAuthProxy(
         base_url=proxy_base_url,
@@ -488,6 +492,35 @@ async def test_oauth_user_keeps_identity_across_refresh(tmp_path, monkeypatch) -
     assert same_session.status_code == 200
     assert other_upstream == first_upstream
     assert other_session.status_code == 404
+
+
+@pytest.mark.anyio
+async def test_access_token_names_the_upstream_instance(tmp_path, monkeypatch) -> None:
+    """The token a tool call sees records which instance issued it."""
+    issuer = FakeUpstreamIssuer()
+    upstream = LocalTLSOAuthIssuer(tmp_path / "upstream", issuer)
+    monkeypatch.setenv("SSL_CERT_FILE", str(upstream.ca_certificate_path))
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
+    await upstream.start()
+    provider = _build_proxy(
+        upstream.base_url,
+        "https://mcp.test",
+        upstream_instance_url="https://jira.example.com",
+    )
+    app = Starlette(routes=provider.get_routes("/mcp"))
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="https://mcp.test"
+        ) as client:
+            harness = OAuthDCRClientHarness(client, upstream.ca_certificate_path)
+            await harness.discover()
+            _, tokens = await _login(harness)
+            access = await provider.load_access_token(tokens["access_token"])
+    finally:
+        await upstream.stop()
+
+    assert access is not None
+    assert access.claims[UPSTREAM_INSTANCE_CLAIM] == "https://jira.example.com"
 
 
 class _MappingStoreError(Exception):

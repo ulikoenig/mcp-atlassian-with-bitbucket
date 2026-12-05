@@ -86,6 +86,15 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- With the OAuth proxy enabled (`ATLASSIAN_OAUTH_PROXY_ENABLE=true`), the
+  upstream access token is only sent to the Jira or Confluence service that
+  shares the proxy upstream's authorization domain (one Data Center application,
+  or Atlassian Cloud). A tool call for any other service is refused before a
+  network call, and the proxy's own session token is no longer forwarded as a
+  PAT to a service without OAuth configuration. The proxy's upstream URL and
+  client credentials must come from the same source (explicit
+  `ATLASSIAN_OAUTH_*` settings or one service); a mix is refused at start-up,
+  and configured services outside the upstream's domain are logged as errors.
 - `jira_update_issue` no longer transitions (including through a `status`
   field), comments or logs work when the `jira_transitions`, `jira_comments` or
   `jira_worklog` toolset is disabled or `jira_transition_issue`,

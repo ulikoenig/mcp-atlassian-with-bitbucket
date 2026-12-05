@@ -441,3 +441,118 @@ async def test_authorize_forwards_requested_scopes_without_forced_scopes(
     provider = _build_cloud_provider_without_consent(monkeypatch, scope=None)
 
     assert await _upstream_scope(provider, ["read:jira-work"]) == ["read:jira-work"]
+
+
+_SERVICE_ENV = (
+    "ATLASSIAN_OAUTH_INSTANCE_URL",
+    "ATLASSIAN_OAUTH_CLIENT_ID",
+    "ATLASSIAN_OAUTH_CLIENT_SECRET",
+    "JIRA_URL",
+    "CONFLUENCE_URL",
+    "BITBUCKET_URL",
+    "JIRA_OAUTH_CLIENT_ID",
+    "JIRA_OAUTH_CLIENT_SECRET",
+    "CONFLUENCE_OAUTH_CLIENT_ID",
+    "CONFLUENCE_OAUTH_CLIENT_SECRET",
+    "BITBUCKET_OAUTH_CLIENT_ID",
+    "BITBUCKET_OAUTH_CLIENT_SECRET",
+)
+
+
+def _clean_proxy_env(monkeypatch, **values: str) -> None:
+    for name in _SERVICE_ENV:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("ATLASSIAN_OAUTH_PROXY_ENABLE", "true")
+    monkeypatch.setenv("ATLASSIAN_OAUTH_REDIRECT_URI", "http://localhost:3000/callback")
+    for name, value in values.items():
+        monkeypatch.setenv(name, value)
+
+
+def test_build_auth_provider_records_the_upstream_instance(monkeypatch):
+    _clean_proxy_env(
+        monkeypatch,
+        JIRA_URL="https://jira.example.com",
+        ATLASSIAN_OAUTH_CLIENT_ID="id",
+        ATLASSIAN_OAUTH_CLIENT_SECRET="secret",
+    )
+
+    provider = _build_auth_provider()
+
+    assert provider is not None
+    assert provider._upstream_instance_url == "https://jira.example.com"
+
+
+def test_build_auth_provider_refuses_service_url_with_other_service_credentials(
+    monkeypatch,
+):
+    _clean_proxy_env(
+        monkeypatch,
+        JIRA_URL="https://jira.example.com",
+        CONFLUENCE_URL="https://confluence.example.com",
+        CONFLUENCE_OAUTH_CLIENT_ID="confluence-id",
+        CONFLUENCE_OAUTH_CLIENT_SECRET="confluence-secret",
+    )
+
+    with pytest.raises(ValueError, match="credentials of another service"):
+        _build_auth_provider()
+
+
+def test_build_auth_provider_never_pairs_id_and_secret_of_two_sources(monkeypatch):
+    _clean_proxy_env(
+        monkeypatch,
+        JIRA_URL="https://jira.example.com",
+        ATLASSIAN_OAUTH_CLIENT_ID="shared-id",
+        JIRA_OAUTH_CLIENT_SECRET="jira-secret",
+    )
+
+    assert _build_auth_provider() is None
+
+
+def test_build_auth_provider_uses_service_credentials_of_the_explicit_instance(
+    monkeypatch,
+):
+    _clean_proxy_env(
+        monkeypatch,
+        ATLASSIAN_OAUTH_INSTANCE_URL="https://confluence.example.com",
+        JIRA_URL="https://jira.example.com",
+        CONFLUENCE_URL="https://confluence.example.com",
+        JIRA_OAUTH_CLIENT_ID="jira-id",
+        JIRA_OAUTH_CLIENT_SECRET="jira-secret",
+        CONFLUENCE_OAUTH_CLIENT_ID="confluence-id",
+        CONFLUENCE_OAUTH_CLIENT_SECRET="confluence-secret",
+    )
+
+    provider = _build_auth_provider()
+
+    assert provider is not None
+    assert provider._upstream_client_id == "confluence-id"
+
+
+def test_build_auth_provider_refuses_explicit_instance_with_foreign_credentials(
+    monkeypatch,
+):
+    _clean_proxy_env(
+        monkeypatch,
+        ATLASSIAN_OAUTH_INSTANCE_URL="https://confluence.example.com",
+        JIRA_URL="https://jira.example.com",
+        JIRA_OAUTH_CLIENT_ID="jira-id",
+        JIRA_OAUTH_CLIENT_SECRET="jira-secret",
+    )
+
+    assert _build_auth_provider() is None
+
+
+def test_build_auth_provider_logs_services_outside_the_upstream(monkeypatch, caplog):
+    _clean_proxy_env(
+        monkeypatch,
+        JIRA_URL="https://jira.example.com",
+        CONFLUENCE_URL="https://confluence.example.com",
+        ATLASSIAN_OAUTH_CLIENT_ID="id",
+        ATLASSIAN_OAUTH_CLIENT_SECRET="secret",
+    )
+
+    with caplog.at_level("ERROR"):
+        assert _build_auth_provider() is not None
+
+    assert "CONFLUENCE_URL is outside" in caplog.text
+    assert "JIRA_URL is outside" not in caplog.text

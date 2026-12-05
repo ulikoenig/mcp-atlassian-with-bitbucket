@@ -41,6 +41,10 @@ from mcp_atlassian_with_bitbucket_and_privacy.servers.async_utils import (
     run_url_check,
 )
 from mcp_atlassian_with_bitbucket_and_privacy.servers.context import MainAppContext
+from mcp_atlassian_with_bitbucket_and_privacy.servers.oauth_proxy import (
+    UPSTREAM_INSTANCE_CLAIM,
+    shares_authorization_domain,
+)
 from mcp_atlassian_with_bitbucket_and_privacy.utils.credential_command import (
     get_resolver,
 )
@@ -837,6 +841,45 @@ def _resolve_oauth_access_token(fallback_token: str, service: str) -> str:
     return fallback_token
 
 
+_PROXY_TOKEN_REFUSED_MESSAGE = (  # noqa: S105 - message text, not a secret
+    "The OAuth proxy token for this session belongs to a different "
+    "authorization domain than the {service} service, so it is not sent there. "
+    "Use a credential issued by the {service} service."
+)
+
+
+def _oauth_proxy_upstream() -> tuple[bool, str | None]:
+    """Tell whether the request was authenticated by the OAuth proxy.
+
+    Returns:
+        ``(True, upstream_instance_url)`` when an OAuth provider authenticated
+        the request. The URL is None if the provider did not record which
+        instance issued the token. ``(False, None)`` when no provider is
+        attached or the request is not authenticated through one.
+    """
+    try:
+        access_token = get_access_token()
+    except (RuntimeError, LookupError):
+        return False, None
+    if not access_token or not getattr(access_token, "token", None):
+        return False, None
+    claims = getattr(access_token, "claims", None)
+    upstream = claims.get(UPSTREAM_INSTANCE_CLAIM) if isinstance(claims, dict) else None
+    return True, upstream if isinstance(upstream, str) and upstream else None
+
+
+def _oauth_destination_url(config: JiraConfig | ConfluenceConfig) -> str:
+    """Return the host that receives the OAuth bearer of ``config``.
+
+    Mirrors the clients: Data Center OAuth talks to the configured URL, Cloud
+    OAuth to the ``api.atlassian.com`` gateway whatever the configured URL.
+    """
+    oauth_cfg = getattr(config, "oauth_config", None)
+    if getattr(oauth_cfg, "is_data_center", False) is True:
+        return str(config.url)
+    return "https://api.atlassian.com"
+
+
 def _make_ssrf_safe_hook(
     validate_fn: Callable[[str], str | None],
 ) -> Callable[..., Any]:
@@ -1180,10 +1223,20 @@ async def _get_fetcher(ctx: Context, spec: _ServiceSpec) -> Any:
 
             global_config = _get_global_config(ctx, spec)
 
+            # With an OAuth provider attached, the bearer is the proxy's own
+            # token and the upstream token comes from the auth context. Neither
+            # may leave for a host outside the upstream's authorization domain.
+            proxied, proxy_upstream = (
+                _oauth_proxy_upstream() if user_auth_type == "oauth" else (False, None)
+            )
+
             # Disambiguate Bearer tokens: OAuth vs PAT (#892)
             resolved_auth_type = _resolve_bearer_auth_type(
                 global_config, user_auth_type, user_cloud_id
             )
+            if proxied and resolved_auth_type != "oauth":
+                # Reclassifying the proxy's JWT as a PAT would send it as-is.
+                raise ValueError(_PROXY_TOKEN_REFUSED_MESSAGE.format(service=spec.name))
 
             credentials = {
                 "user_email_context": user_email,
@@ -1207,6 +1260,15 @@ async def _get_fetcher(ctx: Context, spec: _ServiceSpec) -> Any:
                 credentials=credentials,
                 cloud_id=user_cloud_id,
             )
+            if proxied and not shares_authorization_domain(
+                proxy_upstream, _oauth_destination_url(user_config)
+            ):
+                logger.warning(
+                    "Refusing to send the OAuth proxy token to the %s service: "
+                    "it is outside the proxy upstream's authorization domain.",
+                    spec.name,
+                )
+                raise ValueError(_PROXY_TOKEN_REFUSED_MESSAGE.format(service=spec.name))
             return await _validate_for_request(
                 request,
                 spec,
