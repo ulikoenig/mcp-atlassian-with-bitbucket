@@ -4,7 +4,7 @@ import logging
 from collections import Counter
 from typing import Any
 
-from ..exceptions import MCPAtlassianAuthenticationError
+from ..exceptions import MCPAtlassianAuthenticationError, ScopeViolationError
 from ..models.jira import JiraIssue, JiraSearchResult
 from ..utils.pagination import clamp_limit
 from .client import JiraClient
@@ -21,6 +21,26 @@ logger = logging.getLogger("mcp-jira")
 # library (not just the MCP parameter) so a direct call cannot fan out
 # unbounded; clamp_limit() is a no-op unless separately configured.
 _MAX_EPIC_SUMMARY_CHILDREN = 500
+
+
+def epic_post_creation_fields(kwargs: dict[str, Any]) -> dict[str, Any]:
+    """Collect the field updates stored as ``__epic_<x>_field/_value`` pairs.
+
+    Does not modify ``kwargs``.
+
+    Args:
+        kwargs: Keyword arguments holding the stored marker keys.
+
+    Returns:
+        Mapping of field id to value for the post-creation Epic update.
+    """
+    fields: dict[str, Any] = {}
+    for key in kwargs:
+        if key.startswith("__epic_") and key.endswith("_field"):
+            value_key = key.replace("_field", "_value")
+            if value_key in kwargs:
+                fields[kwargs[key]] = kwargs[value_key]
+    return fields
 
 
 class EpicsMixin(
@@ -1319,20 +1339,15 @@ class EpicsMixin(
                 )
 
             # Process any other stored Epic fields
-            epic_field_keys = [
-                k for k in kwargs if k.startswith("__epic_") and k.endswith("_field")
-            ]
-            for field_key in epic_field_keys:
-                # Get corresponding value key
-                value_key = field_key.replace("_field", "_value")
-                if value_key in kwargs:
-                    field_id = kwargs.pop(field_key)
-                    field_value = kwargs.pop(value_key)
-                    update_fields[field_id] = field_value
-                    logger.info(f"Updating Epic field ({field_id}): {field_value}")
+            update_fields.update(epic_post_creation_fields(kwargs))
+            for k in [k for k in kwargs if k.startswith("__epic_")]:
+                kwargs.pop(k)
 
             # If we have fields to update, make the API call
             if update_fields:
+                # Same relation check as the creation payload; raised outside
+                # the broad handler below so a violation is never swallowed.
+                self._ensure_epic_update_allowed(update_fields)
                 logger.info(f"Updating Epic {issue_key} with fields: {update_fields}")
                 try:
                     # First try using the generic update_issue method
@@ -1372,7 +1387,13 @@ class EpicsMixin(
             # Return the updated Epic
             return self.get_issue(issue_key)
 
+        except ScopeViolationError:
+            raise
         except Exception as e:
             logger.error(f"Error in update_epic_fields: {str(e)}")
             # Return the Epic even if the update failed
             return self.get_issue(issue_key)
+
+    def _ensure_epic_update_allowed(self, update_fields: dict[str, Any]) -> None:
+        """Apply the project-allowlist relation check to a post-creation update."""
+        self.ensure_issue_relations_allowed(update_fields)  # type: ignore[attr-defined]

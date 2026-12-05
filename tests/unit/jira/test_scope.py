@@ -1438,3 +1438,113 @@ def test_integer_values_follow_the_field_type(field_id, kept) -> None:
 
     kinds = {"customfield_10600": "issue", "customfield_10900": "plain"}
     assert custom_value_allowed(field_id, "", 10001, kinds, {"ALLOWED"}) is kept
+
+
+def _epic_create_fetcher() -> JiraFetcher:
+    fetcher = _epic_fetcher()
+    _created(fetcher)
+    fetcher.jira.get_issue.return_value = _issue("ALLOWED", key="ALLOWED-2")
+    fetcher.get_issue = MagicMock(  # type: ignore[method-assign]
+        return_value=MagicMock()
+    )
+    return fetcher
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"__epic_link_field": "parent", "__epic_link_value": {"key": "SECRET-1"}},
+        {"__epic_x_field": "customfield_10014", "__epic_x_value": "SECRET-1"},
+        {"__EPIC_x_field": "parent", "__EPIC_x_value": "SECRET-1"},
+    ],
+)
+def test_create_epic_rejects_reserved_marker_keys(kwargs: dict[str, Any]) -> None:
+    fetcher = _epic_create_fetcher()
+
+    with pytest.raises(ValueError, match="reserved"):
+        fetcher.create_issue("ALLOWED", "s", "Epic", **kwargs)
+
+    fetcher.jira.create_issue.assert_not_called()
+    fetcher.jira.update_issue.assert_not_called()
+
+
+def test_create_epic_rejects_second_epic_link_alias() -> None:
+    fetcher = _epic_create_fetcher()
+
+    with pytest.raises(ValueError, match="only once"):
+        fetcher.create_issue(
+            "ALLOWED", "s", "Epic", epicKey="ALLOWED-1", epic_link="SECRET-1"
+        )
+
+    fetcher.jira.create_issue.assert_not_called()
+    fetcher.jira.update_issue.assert_not_called()
+
+
+def test_update_epic_fields_refuses_relation_outside_allowlist() -> None:
+    fetcher = _epic_create_fetcher()
+
+    with pytest.raises(ScopeViolationError, match="JIRA_PROJECTS_FILTER"):
+        fetcher.update_epic_fields(
+            "ALLOWED-2",
+            {"__epic_link_field": "parent", "__epic_link_value": {"key": "SECRET-1"}},
+        )
+
+    fetcher.jira.update_issue.assert_not_called()
+
+
+def test_create_epic_checks_post_creation_update_before_creating() -> None:
+    fetcher = _epic_create_fetcher()
+
+    def inject(
+        fields: dict[str, Any], summary: str, kwargs: dict[str, Any], *_: Any
+    ) -> None:
+        kwargs["__epic_link_field"] = "customfield_10014"
+        kwargs["__epic_link_value"] = "SECRET-1"
+
+    fetcher.prepare_epic_fields = inject  # type: ignore[method-assign]
+
+    with pytest.raises(ScopeViolationError):
+        fetcher.create_issue("ALLOWED", "s", "Epic")
+
+    fetcher.jira.create_issue.assert_not_called()
+    fetcher.jira.update_issue.assert_not_called()
+
+
+def test_create_epic_does_not_swallow_post_creation_scope_violation() -> None:
+    fetcher = _epic_create_fetcher()
+    fetcher.update_epic_fields = MagicMock(  # type: ignore[method-assign]
+        side_effect=ScopeViolationError("denied")
+    )
+
+    with pytest.raises(ScopeViolationError):
+        fetcher.create_issue("ALLOWED", "s", "Epic")
+
+
+def test_create_epic_still_applies_epic_name_after_creation() -> None:
+    fetcher = _epic_create_fetcher()
+
+    fetcher.create_issue("ALLOWED", "s", "Epic", epic_name="Roadmap")
+
+    fetcher.jira.update_issue.assert_called_once_with(
+        "ALLOWED-2", update={"fields": {"customfield_10011": "Roadmap"}}
+    )
+
+
+def test_create_task_rejects_reserved_marker_keys() -> None:
+    fetcher = _epic_create_fetcher()
+
+    with pytest.raises(ValueError, match="reserved"):
+        fetcher.create_issue("ALLOWED", "s", "Task", __epic_x_field="parent")
+
+    fetcher.jira.create_issue.assert_not_called()
+
+
+def test_create_epic_rejects_mixed_case_epic_link_aliases() -> None:
+    fetcher = _epic_create_fetcher()
+
+    with pytest.raises(ValueError, match="only once"):
+        fetcher.create_issue(
+            "ALLOWED", "s", "Epic", **{"Epic Link": "ALLOWED-1", "epicKey": "SECRET-1"}
+        )
+
+    fetcher.jira.create_issue.assert_not_called()

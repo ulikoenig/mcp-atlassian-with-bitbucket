@@ -20,6 +20,7 @@ from ..utils import parse_date
 from ..utils.truncation import merge_truncation
 from ..utils.urls import path_segment
 from .constants import DEFAULT_READ_JIRA_FIELDS
+from .epics import epic_post_creation_fields
 from .protocols import (
     AttachmentsOperationsProto,
     EpicOperationsProto,
@@ -691,6 +692,14 @@ class IssuesMixin(
                     "Provide issue_type like 'Task', 'Story', or 'Bug'."
                 )
 
+            # The __epic_ prefix is reserved for the post-creation Epic update
+            # the server builds itself; callers must not inject entries into it.
+            reserved = sorted(k for k in kwargs if k.lower().startswith("__epic_"))
+            if reserved:
+                raise ValueError(
+                    f"Field names starting with '__epic_' are reserved: {reserved}"
+                )
+
             actual_issue_id = self._resolve_create_issue_type_id(
                 project_key, issue_type
             )
@@ -768,6 +777,8 @@ class IssuesMixin(
 
             # The parent and epic link must not point outside the allowlist.
             self.ensure_issue_relations_allowed(fields)
+            # The post-creation Epic update is checked before anything is created.
+            self.ensure_issue_relations_allowed(epic_post_creation_fields(kwargs))
 
             # Create the issue (use v3 API on Cloud for any ADF field)
             has_adf = self._contains_adf_document(fields)
@@ -805,6 +816,8 @@ class IssuesMixin(
                     )
                     try:
                         return self.update_epic_fields(issue_key, kwargs)
+                    except ScopeViolationError:
+                        raise
                     except Exception as update_error:
                         logger.error(
                             f"Error during post-creation update of Epic {issue_key}: {str(update_error)}"
@@ -1059,13 +1072,18 @@ class IssuesMixin(
             fields: The issue fields dict (mutated in place).
             kwargs: Caller-provided keyword arguments (matched alias is popped).
         """
+        aliases = [k for k in kwargs if k.lower() in _EPIC_LINK_ALIASES]
+        if len(aliases) > 1:
+            # A second alias would bypass the relation check through the
+            # post-creation Epic update.
+            raise ValueError(
+                f"Provide the epic link only once; got several aliases: {aliases}"
+            )
         epic_key_value = None
         matched_alias = None
-        for key in list(kwargs.keys()):
-            if key.lower() in _EPIC_LINK_ALIASES:
-                epic_key_value = kwargs.pop(key)
-                matched_alias = key
-                break
+        for key in aliases:
+            epic_key_value = kwargs.pop(key)
+            matched_alias = key
 
         if not epic_key_value:
             return
