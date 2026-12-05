@@ -8,6 +8,7 @@ from typing import Any
 import requests
 
 from ..models.confluence import ConfluenceComment
+from ..privacy.runtime import is_identity_privacy_runtime_active
 from ..utils.truncation import mark_truncated, merge_truncation
 from .client import ConfluenceClient
 from .scope import allowed_space_keys
@@ -21,9 +22,17 @@ logger = logging.getLogger("mcp-atlassian-with-bitbucket-and-privacy")
 
 
 def _comment_body_html(comment: dict[str, Any]) -> str:
-    """Return a comment's view body, or its storage body when no view was read."""
+    """Return a comment's view body, or its storage body when no view was read.
+
+    While identity privacy is active only the storage body is used: in the
+    rendered view a mention is a plain display name that the mention
+    replacement cannot find.
+    """
     body = comment.get("body") or {}
-    for representation in ("view", "storage"):
+    representations = (
+        ("storage",) if is_identity_privacy_runtime_active() else ("view", "storage")
+    )
+    for representation in representations:
         value = (body.get(representation) or {}).get("value")
         if value:
             return str(value)
@@ -39,9 +48,10 @@ class CommentsMixin(ConfluenceClient):
         The view representation is rendered by Confluence, so include and
         listing macros in it carry content from other spaces. While a
         CONFLUENCE_SPACES_FILTER is set, the storage representation is read
-        instead, as page reads do.
+        instead, as page reads do. The same holds while identity privacy is
+        active, because a mention in the view is a plain display name.
         """
-        if allowed_space_keys(self.config):
+        if allowed_space_keys(self.config) or is_identity_privacy_runtime_active():
             return "body.storage.value"
         return "body.view.value"
 
@@ -622,10 +632,13 @@ class CommentsMixin(ConfluenceClient):
         if not isinstance(body, dict):
             body = {}
 
-        # Under a space allowlist only the storage body is used: the view is
-        # rendered by Confluence and can carry content from other spaces.
+        # Under a space allowlist or active identity privacy only the storage
+        # body is used: the view is rendered by Confluence and can carry content
+        # from other spaces or mentioned users' display names.
         representations = (
-            ("storage",) if allowed_space_keys(self.config) else ("view", "storage")
+            ("storage",)
+            if allowed_space_keys(self.config) or is_identity_privacy_runtime_active()
+            else ("view", "storage")
         )
         body_html = ""
         for representation in representations:
