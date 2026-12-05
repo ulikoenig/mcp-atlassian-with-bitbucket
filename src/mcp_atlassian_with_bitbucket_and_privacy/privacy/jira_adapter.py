@@ -11,6 +11,7 @@ from .alias_roundtrip import AliasRoundtripRegistry
 from .classifier import IdentityClassifier
 from .config import IdentityPrivacyConfig
 from .current_user import CurrentIdentity
+from .mentions import protect_jira_mentions
 from .pseudonymizer import Pseudonymizer
 from .registry import ToolResponsePolicy, ToolService
 from .resolver import CanonicalIdentityResolver
@@ -116,6 +117,14 @@ _CHANGELOG_IDENTITY_FIELDS = frozenset(
         "creator",
     }
 )
+_USER_OBJECT_KEYS = (
+    _LOGIN_KEYS
+    | frozenset(_LOCAL_ID_KEYS)
+    | _DISPLAY_KEYS
+    | _EMAIL_KEYS
+    | _URL_KEYS
+    | frozenset({"identity_class", "is_current_user"})
+)
 _UNASSIGNED_LABELS = frozenset({"unassigned", "none"})
 _CUSTOM_FIELD_SCHEMA_KEY = "_identity_schema"
 
@@ -196,7 +205,19 @@ class JiraIdentityAdapter:
                 )
                 for item in value
             ]
+        if isinstance(value, str):
+            return protect_jira_mentions(value, self.alias_for_login)
         return value
+
+    def alias_for_login(self, login: str) -> str | None:
+        """Return the Jira alias for a login, or None without a stable alias."""
+        identity_class = self._classifier.classify(login)
+        alias = self._protected_identifier(
+            login=login,
+            local_id=None,
+            identity_class=identity_class,
+        )
+        return None if alias.startswith("anon:") else alias
 
     def _walk_field(
         self,
@@ -504,10 +525,13 @@ class JiraIdentityAdapter:
             *(value.get(key) for key in _EMAIL_KEYS),
         )
         if self._classifier.may_expose_service_display_name_and_login(identity_class):
-            return self._service_user(
-                value,
-                identity_class=identity_class,
-                is_current=is_current,
+            return self._walk_free_text(
+                self._service_user(
+                    value,
+                    identity_class=identity_class,
+                    is_current=is_current,
+                ),
+                current_identity=current_identity,
             )
 
         protected_identifier = self._protected_identifier(
@@ -536,6 +560,27 @@ class JiraIdentityAdapter:
         result["identity_class"] = identity_class.to_dict()
         if is_current:
             result["is_current_user"] = True
+        return self._walk_free_text(result, current_identity=current_identity)
+
+    def _walk_free_text(
+        self,
+        result: dict[str, Any],
+        *,
+        current_identity: CurrentIdentity | None,
+    ) -> dict[str, Any]:
+        """Protect mentions in the keys of a user-hinted dict not handled above.
+
+        A dict with an avatar or display name is treated as a user object, but
+        project-like dicts carry free text such as a description as well.
+        """
+        for key, item in result.items():
+            if key in _USER_OBJECT_KEYS:
+                continue
+            result[key] = self._walk_field(
+                key,
+                item,
+                current_identity=current_identity,
+            )
         return result
 
     def _service_user(

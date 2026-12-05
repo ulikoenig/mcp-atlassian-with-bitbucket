@@ -7,6 +7,7 @@ from array import array
 from collections.abc import Callable
 from typing import Any
 
+from ..privacy.mentions import protect_jira_mentions
 from ..privacy.runtime import is_identity_privacy_runtime_active, resolve_mention_alias
 from .base import BasePreprocessor, _extract_blocks, _restore_blocks
 
@@ -770,18 +771,7 @@ class JiraPreprocessor(BasePreprocessor):
     @staticmethod
     def _protect_mentions(text: str) -> str:
         """Replace Jira mentions with pseudonymous aliases or a neutral placeholder."""
-        text = _sub_up_to_last(r"\[~accountid:[^\]]*\]", "@Nutzer", text, "]")
-        close = _NextIndex(text, r"[\]:]")
-
-        def convert(start: int, _: int) -> tuple[int, int, str] | None:
-            body = start + 2
-            end = close(body)
-            if end == body or end == len(text) or text[end] != "]":
-                return None
-            alias = resolve_mention_alias(text[body:end])
-            return start, end + 1, f"@{alias}" if alias else "@Nutzer"
-
-        return _scan_sub(text, "[~", convert)
+        return protect_jira_mentions(text, resolve_mention_alias)
 
     def _process_mentions(self, text: str, pattern: str | None = None) -> str:
         """

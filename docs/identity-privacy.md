@@ -202,7 +202,11 @@ compare responses are JSON: author, committer, and other identity fields are
 pseudonymized, while source lines and diff content stay unchanged. Confluence page
 mentions, profile macros, and Jira `[~login]` mentions are replaced by the alias for
 the login; without a stable alias, or for mentions that carry only an internal key,
-they become the neutral placeholder `@Nutzer`. No REST name lookup runs in privacy
+they become the neutral placeholder `@Nutzer`. Jira mentions are rewritten in every
+string of every Jira tool response (search, board, sprint and queue results, created
+and moved issues, environment, worklog and custom text fields, changelog values), not
+only in the text of `jira_get_issue`; `[~...]` forms that carry a colon or a different
+letter case are replaced as well. No REST name lookup runs in privacy
 mode. The raw Confluence storage format (`convert_to_markdown=false`) is unchanged. Code, diff,
 log, snippet, page body, Storage-format, comment body, and other general free
 text are not scanned in this release. Confluence search excerpts are rendered text in which a mention is a plain
