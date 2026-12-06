@@ -14,6 +14,7 @@ from .bitbucket_scrub import IdentityScrub
 from .classifier import IdentityClassifier
 from .config import IdentityPrivacyConfig
 from .current_user import CurrentIdentity
+from .depth import bound_depth
 from .mentions import (
     begin_known_emails,
     collect_known_emails,
@@ -211,10 +212,6 @@ _CUSTOM_FIELD_SCHEMA_KEY = "_identity_schema"
 _ASSIGNEE_SUMMARY_COUNTS = "by_assignee"
 _ASSIGNEE_SUMMARY_NAMES = "assignee_names"
 _UNASSIGNED_BUCKET = "unassigned"
-#: Deepest nesting of dicts and lists the walk handles; legitimate responses
-#: (ADF documents included) stay far below it, deeper subtrees are withheld.
-_MAX_DEPTH = 100
-_DEPTH_WITHHELD = "[withheld: nested too deeply]"
 #: Compact child rows of the epic summary and the bucket key they carry.
 _SUMMARY_CHILDREN = "children"
 _SUMMARY_CHILD_KEY = "assignee_key"
@@ -253,7 +250,7 @@ class JiraIdentityAdapter:
         """Return a protected copy of standard Jira identity fields."""
         if policy.service is not ToolService.JIRA:
             raise ValueError("Jira adapter received a non-Jira policy")
-        value = self._bound_depth(value)
+        value = bound_depth(value)
         if tool_name in _DEVELOPMENT_INFO_TOOLS:
             value = self._scrub_development_urls(
                 self._without_raw_development_detail(value)
@@ -267,56 +264,6 @@ class JiraIdentityAdapter:
             return self._walk(value, current_identity=current_identity)
         finally:
             reset_known_emails(token)
-
-    @staticmethod
-    def _bound_depth(value: Any) -> Any:
-        """Replace every container nested deeper than the limit.
-
-        The walk recurses once per level, so a hostile or broken response that
-        nests thousands of levels would raise ``RecursionError`` halfway
-        through. Both passes here are iterative: the first measures, and only
-        a too deep value is copied, with each subtree below ``_MAX_DEPTH``
-        replaced by a placeholder (fail closed: nothing inside it is passed on).
-        """
-        stack: list[tuple[Any, int]] = [(value, 0)]
-        too_deep = False
-        while stack and not too_deep:
-            item, depth = stack.pop()
-            if depth > _MAX_DEPTH:
-                too_deep = True
-                break
-            if isinstance(item, dict):
-                children: Any = item.values()
-            elif isinstance(item, list):
-                children = item
-            else:
-                continue
-            stack.extend(
-                (child, depth + 1)
-                for child in children
-                if isinstance(child, (dict, list))
-            )
-        if not too_deep:
-            return value
-        root: Any = {} if isinstance(value, dict) else []
-        pending: list[tuple[Any, Any, int]] = [(value, root, 0)]
-        while pending:
-            source, target, depth = pending.pop()
-            entries = source.items() if isinstance(source, dict) else enumerate(source)
-            for key, child in entries:
-                if isinstance(child, (dict, list)):
-                    if depth + 1 > _MAX_DEPTH:
-                        copy: Any = _DEPTH_WITHHELD
-                    else:
-                        copy = {} if isinstance(child, dict) else []
-                        pending.append((child, copy, depth + 1))
-                else:
-                    copy = child
-                if isinstance(target, dict):
-                    target[key] = copy
-                else:
-                    target.append(copy)
-        return root
 
     @classmethod
     def _without_raw_development_detail(cls, value: Any) -> Any:

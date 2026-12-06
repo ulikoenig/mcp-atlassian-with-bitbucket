@@ -18,6 +18,7 @@ from .bitbucket_scrub import (
 from .classifier import IdentityClassifier
 from .config import IdentityPrivacyConfig
 from .current_user import CurrentIdentity
+from .depth import bound_depth
 from .personal_space import (
     is_personal_space_key,
     is_personal_space_mapping,
@@ -148,6 +149,7 @@ class BitbucketIdentityAdapter:
         """Return a protected copy of structured Bitbucket identities."""
         if policy.service is not ToolService.BITBUCKET:
             raise ValueError("Bitbucket adapter received a non-Bitbucket policy")
+        value = bound_depth(value)
         result = self._walk(value, current_identity=current_identity)
         scrub = IdentityScrub()
         self._collect_personal(value, scrub, current_identity=current_identity)

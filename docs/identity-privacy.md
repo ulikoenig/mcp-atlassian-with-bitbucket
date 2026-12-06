@@ -302,7 +302,11 @@ Any object with a non-empty `name` and a key holding `avatar`, `gravatar`, `phot
 `contributor`, ...); this is a fail-closed guess, so other entities with such a shape
 become pseudonymized persons. Project, status-like and dev-info repository entries are
 excluded by field name. Responses nested deeper than 100 levels of objects and lists
-have the deeper subtrees replaced by `[withheld: nested too deeply]`.
+have the deeper subtrees replaced by `[withheld: nested too deeply]`; this guard
+(`privacy/depth.py`) runs for Jira, Confluence and Bitbucket results alike. JSON
+text that is too deep for the parser, and a structured channel nested too deeply,
+are withheld as a whole (the text and the structured channel both carry the same
+marker); the raw content is never returned.
 The `epic_summary` section of `jira_get_issue` groups child issues by
 assignee: its `by_assignee` and `assignee_names` maps are keyed by the protected
 identifier (or `You` for the caller) instead of the account ID or display name,

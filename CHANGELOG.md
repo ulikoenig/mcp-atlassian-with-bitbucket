@@ -86,6 +86,14 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Very deeply nested JSON in a tool result (thousands of levels) no longer
+  raises `RecursionError` inside the identity privacy guard for Confluence and
+  Bitbucket results or for JSON text that does not parse any more. The Jira
+  depth guard moved to a shared helper (`privacy/depth.py`) that all three
+  adapters and the response guard use: subtrees below 100 levels are replaced
+  by `[withheld: nested too deeply]`; JSON text too deep for the parser, and a
+  structured channel nested too deeply, are withheld as a whole in both the
+  text and the structured channel. The raw content is never returned.
 - A body with thousands of user mentions no longer takes minutes to convert
   while identity privacy is active with the alias roundtrip enabled. Every
   alias registration scanned all stored records for expiry, which made one

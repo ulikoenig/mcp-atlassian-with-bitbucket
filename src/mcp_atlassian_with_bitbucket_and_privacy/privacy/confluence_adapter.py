@@ -11,6 +11,7 @@ from .alias_roundtrip import AliasRoundtripRegistry
 from .classifier import IdentityClassifier
 from .config import IdentityPrivacyConfig
 from .current_user import CurrentIdentity
+from .depth import bound_depth
 from .mentions import (
     begin_known_emails,
     collect_known_emails,
@@ -165,6 +166,7 @@ class ConfluenceIdentityAdapter:
         """Return a protected copy of structured Confluence identities."""
         if policy.service is not ToolService.CONFLUENCE:
             raise ValueError("Confluence adapter received a non-Confluence policy")
+        value = bound_depth(value)
         token = begin_known_emails(
             collect_known_emails(
                 value, current_identity.identifiers if current_identity else ()
