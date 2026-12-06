@@ -36,9 +36,12 @@ _PROXY_URLS = (
     "http://proxyuser:" + "sEcReT#pw@proxy.example.com:3128",
     "http://proxyuser@proxy.example.com:3128",
 )
-_LEAKING_ERROR = (
-    "Failed to parse: http://proxyuser:" + "hunter2@[bad and "
-    "https://proxyuser:" + "hunter2@proxy.example.com:3128/x"
+_LEAKING_ERROR = "".join(
+    [
+        "Failed to parse: http://proxyuser:",
+        "hunter2@[bad and https://proxyuser:",
+        "hunter2@proxy.example.com:3128/x",
+    ]
 )
 
 
