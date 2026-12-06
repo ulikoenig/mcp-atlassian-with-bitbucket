@@ -135,10 +135,12 @@ def test_team_workspace_stub_stays_readable() -> None:
     assert repository["links"]["html"]["href"] == "https://bitbucket.org/acme/repo"
 
 
-def test_service_account_workspace_stub_stays_readable() -> None:
+def test_service_looking_stub_workspace_of_the_policy_is_hidden_too() -> None:
+    """A bare workspace name is no login read from an account object."""
     result = _transform({"source": {"repository": _stub(_SERVICE)}})
 
-    assert result["source"]["repository"]["full_name"] == f"{_SERVICE}/repo"
+    assert _SERVICE not in json.dumps(result)
+    assert result["source"]["repository"]["full_name"].endswith("/repo")
 
 
 def _owned_repository(owner: dict[str, Any], workspace: str) -> dict[str, Any]:

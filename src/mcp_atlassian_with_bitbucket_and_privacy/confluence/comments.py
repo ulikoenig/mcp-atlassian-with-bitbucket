@@ -80,7 +80,14 @@ class CommentsMixin(ConfluenceClient):
             return ""
         space = page.get("space") if isinstance(page, dict) else None
         key = space.get("key") if isinstance(space, dict) else None
-        return key if isinstance(key, str) else ""
+        if not isinstance(key, str) or not key.strip():
+            return ""
+        # The v2 adapter falls back to the numeric space ID when the space
+        # lookup fails; that is no key, and it must not read as a global one.
+        space_id = str(page.get("spaceId") or space.get("id") or "")
+        if key.isdigit() or key == space_id:
+            return ""
+        return key
 
     @single_segment_ids("page_id")
     def _get_all_v1_page_comments(

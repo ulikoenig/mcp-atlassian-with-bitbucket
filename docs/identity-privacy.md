@@ -230,7 +230,8 @@ without case, underscores and hyphens: the ID scalars `userId`, `assigneeId`,
 `reporterId`, `createdById`, `lastModifiedById` and their relatives; the name
 scalars `createdBy`, `lastModifiedBy`, `modifiedBy`, `updatedBy`, `resolvedBy`,
 `creator`, `owner`, `lastOwner`, `assignee` and `reporter` (a string there is an
-identity of unknown type); objects under these keys (read as user objects); and
+identity of unknown type); objects under these keys (read as user objects,
+unless their `type` is `space`, `page`, `group` or similar); and
 the lists `accountIds`, `userKeys`, `userIds`, `usernames`, `watchers`,
 `contributors`, `principals` (user principals only) and similar. A number or a
 nested object under an ID key is protected like a string. A bare string never

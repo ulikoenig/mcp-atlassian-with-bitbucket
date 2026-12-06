@@ -161,6 +161,11 @@ _PERSON_LIST_KEYS = frozenset(
 )
 # Principal types of a space permission that name no person.
 _NON_USER_PRINCIPAL_TYPES = frozenset({"group", "role"})
+# Content types an object under a person key can have when it is no person
+# (a space, page or group that a response calls ``owner`` or ``creator``).
+_NON_USER_OBJECT_TYPES = frozenset(
+    {"space", "page", "blogpost", "group", "role", "template", "folder"}
+)
 # Display-name-like keys of a raw Cloud user object that the model layer does
 # not rename.
 _PUBLIC_NAME_KEYS = frozenset({"publicName", "public_name", "nickname"})
@@ -485,6 +490,12 @@ class ConfluenceIdentityAdapter:
                 return False
             return isinstance(value.get("id"), str) and bool(value["id"].strip())
         if field_name not in _IDENTITY_FIELDS:
+            return False
+        object_type = value.get("type")
+        if (
+            isinstance(object_type, str)
+            and object_type.strip().casefold() in _NON_USER_OBJECT_TYPES
+        ):
             return False
         return any(
             isinstance(value.get(key), str) and value[key].strip()

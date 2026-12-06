@@ -20,7 +20,12 @@ from markdownify import (  # type: ignore[attr-defined]
 )
 
 from ..privacy.mentions import NEUTRAL_EMAIL, USER_PROFILE_URL, is_mailto_url
-from ..privacy.runtime import is_identity_privacy_runtime_active, resolve_mention_alias
+from ..privacy.runtime import (
+    is_identity_privacy_runtime_active,
+    privacy_safe_exception_detail,
+    privacy_safe_value,
+    resolve_mention_alias,
+)
 
 logger = logging.getLogger("mcp-atlassian-with-bitbucket-and-privacy")
 
@@ -953,7 +958,8 @@ class UserLookups:
         try:
             details = fetch(identifier)
         except Exception as e:  # noqa: BLE001 - a failed lookup falls back
-            logger.warning(f"Error fetching user details ({kind}): {e}")
+            detail = privacy_safe_exception_detail(e)
+            logger.warning(f"Error fetching user details ({kind}): {detail}")
             details = {}
         self._results[key] = details if isinstance(details, dict) else {}
         return self._results[key]
@@ -1098,7 +1104,8 @@ class BasePreprocessor:
             return processed_html, processed_markdown
 
         except Exception as e:
-            logger.error(f"Error in process_html_content: {str(e)}")
+            detail = privacy_safe_exception_detail(e)
+            logger.error(f"Error in process_html_content: {detail}")
             raise
 
     @staticmethod
@@ -1448,8 +1455,9 @@ class BasePreprocessor:
                         )
                         display_name = user_details.get("displayName")
                 except Exception as e:
+                    detail = privacy_safe_exception_detail(e)
                     logger.warning(
-                        f"Error fetching user details for profile macro (user: {user_identifier_for_log}): {e}"
+                        f"Error fetching user details for profile macro (user: {privacy_safe_value(user_identifier_for_log)}): {detail}"
                     )
             elif not confluence_client:
                 logger.warning(
@@ -1498,7 +1506,8 @@ class BasePreprocessor:
             # use fallback
             self._use_fallback_user_mention(user_element, account_id)
         except Exception as e:
-            logger.warning(f"Error processing user mention: {str(e)}")
+            detail = privacy_safe_exception_detail(e)
+            logger.warning(f"Error processing user mention: {detail}")
             self._use_fallback_user_mention(user_element, account_id)
 
     def _use_fallback_user_mention(self, user_element: Tag, account_id: str) -> None:
@@ -1538,7 +1547,8 @@ class BasePreprocessor:
                     return
             _replace_with(user_element, f"@user_{userkey}")
         except Exception as e:
-            logger.warning(f"Error processing user mention by userkey: {str(e)}")
+            detail = privacy_safe_exception_detail(e)
+            logger.warning(f"Error processing user mention by userkey: {detail}")
             _replace_with(user_element, f"@user_{userkey}")
 
     def _replace_user_mention_by_username(
@@ -1565,7 +1575,8 @@ class BasePreprocessor:
             # Fallback: use the username directly
             _replace_with(user_element, f"@{username}")
         except Exception as e:
-            logger.warning(f"Error processing user mention by username: {str(e)}")
+            detail = privacy_safe_exception_detail(e)
+            logger.warning(f"Error processing user mention by username: {detail}")
             _replace_with(user_element, f"@{username}")
 
     def _find_attachment_url(
@@ -1727,7 +1738,8 @@ class BasePreprocessor:
                     html = str(soup.div.decode_contents()) if soup.div else text
                     text = md(html)
             except Exception as e:
-                logger.warning(f"Error converting HTML to markdown: {str(e)}")
+                detail = privacy_safe_exception_detail(e)
+                logger.warning(f"Error converting HTML to markdown: {detail}")
 
         # Restore in reverse order: inline first, then blocks
         text = _restore_blocks(text, inline_codes, "HTMLCVTINLINE")

@@ -141,6 +141,23 @@ def test_title_is_masked_when_the_space_cannot_be_read(
     assert _TITLE not in _titles(result)
 
 
+@pytest.mark.parametrize("operation", sorted(_OPERATIONS))
+def test_title_is_masked_when_the_space_lookup_fell_back_to_the_space_id(
+    fetcher: CommentsMixin, adapter: MagicMock, operation: str
+) -> None:
+    """The v2 adapter answers with the numeric space ID when it cannot look up
+    the key; that is no key and must not read as a global space."""
+    adapter.get_page.return_value = {
+        "id": "42",
+        "spaceId": "9876543",
+        "space": {"key": "9876543"},
+    }
+
+    result = _private(lambda: _OPERATIONS[operation](fetcher))
+
+    assert _TITLE not in _titles(result)
+
+
 def test_reply_finds_the_page_through_the_parent_comment(
     fetcher: CommentsMixin, adapter: MagicMock
 ) -> None:

@@ -385,7 +385,8 @@ All notable changes to this project will be documented in this file.
   the next save. A symlinked, junctioned or (POSIX) foreign-owned
   `bitbucket-diffs` directory is refused.
 - Identity privacy: the remaining Confluence log lines of failure paths (the
-  mixins, the v2 adapter, the template tools and the siteSearch fallback) no
+  mixins, the v2 adapter, the template tools, the siteSearch fallback and the
+  content preprocessing) no
   longer write the raw exception, the upstream answer (`e.response.text`) or a
   full traceback into the log while error redaction is active; they follow
   `IDENTITY_PRIVACY_REDACT_ERRORS` like the tool wrappers. A test over the
@@ -422,7 +423,8 @@ All notable changes to this project will be documented in this file.
   `get_inline_comments`) show the comment title (`Re: <page title>`) again for
   pages in global spaces. They read the page's space (one extra read, only
   while privacy is active) instead of masking every title; a personal space or
-  an unreadable page still gives the placeholder. Under a space allowlist the
+  an unreadable page, or a space lookup that falls back to the numeric space
+  ID, still gives the placeholder. Under a space allowlist the
   comment ID is resolved to its space before the tool runs, so a title always
   belongs to an allowed space.
 

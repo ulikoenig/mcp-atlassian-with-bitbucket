@@ -139,6 +139,15 @@ def test_non_string_value_under_an_id_key_does_not_pass(value: Any) -> None:
     assert "98765432101234" not in serialized
 
 
+def test_space_or_group_object_under_a_person_key_is_no_user() -> None:
+    value = {
+        "owner": {"type": "space", "key": "DOCS"},
+        "creator": {"type": "group", "id": "group-id-stays-readable"},
+    }
+
+    assert _transform(value) == value
+
+
 def test_booleans_and_null_under_an_id_key_stay() -> None:
     result = _transform({"authorId": None, "ownerId": True})
 

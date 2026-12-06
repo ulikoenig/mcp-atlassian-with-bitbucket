@@ -423,18 +423,17 @@ class BitbucketIdentityAdapter:
         links, but has no ``owner`` to tell whether that workspace is a
         person's. It is hidden when another object of the response names the
         same person (a login, nickname or slug), or when the deployment policy
-        classifies it as a person's login. A team workspace stays readable.
+        classifies it as a person's login. A team workspace stays readable. The
+        service-account exception never applies: a bare workspace name is no
+        login read from an account object, and its length gives no verdict.
         """
         key = head.strip().casefold()
         protected = scrub.logins.get(key)
         if protected is None:
-            identity_class = self._classifier.classify(head)
-            if (
-                identity_class.affiliation is Affiliation.UNKNOWN
-                or self._classifier.may_expose_service_display_name_and_login(
-                    identity_class
-                )
-            ):
+            identity_class = IdentityClass(
+                affiliation=self._classifier.classify(head).affiliation
+            )
+            if identity_class.affiliation is Affiliation.UNKNOWN:
                 return
             protected = self._protected_identifier(
                 login=head,

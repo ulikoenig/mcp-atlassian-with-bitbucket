@@ -36,6 +36,10 @@ from md2conf.converter import (
 from md2conf.metadata import ConfluenceSiteMetadata
 from pymdownx import magiclink  # type: ignore[import-untyped]
 
+from ..privacy.runtime import (
+    error_details_redacted,
+    privacy_safe_exception_detail,
+)
 from .base import BasePreprocessor
 
 logger = logging.getLogger("mcp-atlassian-with-bitbucket-and-privacy")
@@ -1082,9 +1086,15 @@ class ConfluencePreprocessor(BasePreprocessor):
                     )
                 return storage_format
 
-        except Exception as e:
-            logger.error(f"Error converting markdown to Confluence storage format: {e}")
-            logger.exception(e)
+        except Exception as e:  # noqa: BLE001 - falls back below
+            detail = privacy_safe_exception_detail(e)
+            logger.error(
+                f"Error converting markdown to Confluence storage format: {detail}"
+            )
+            logger.debug(
+                "Markdown conversion failure details",
+                exc_info=not error_details_redacted(),
+            )
 
             # Fall back to a simpler method if the conversion fails. Markdown
             # nested deeper than Python-Markdown can recurse fails there too;

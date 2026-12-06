@@ -43,7 +43,9 @@ _LOGGER = "mcp-atlassian-with-bitbucket-and-privacy"
 _CANARY = "UPSTREAM-SECRET-3f9a-alice.example.corp"
 _ROOT = Path(package.__file__).parent
 _LOGGED_FILES = sorted((_ROOT / "confluence").glob("*.py")) + [
-    _ROOT / "servers" / "confluence.py"
+    _ROOT / "servers" / "confluence.py",
+    _ROOT / "preprocessing" / "base.py",
+    _ROOT / "preprocessing" / "confluence.py",
 ]
 _LOG_LEVELS = {"debug", "info", "warning", "error", "critical", "exception"}
 
