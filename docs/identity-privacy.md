@@ -277,6 +277,19 @@ display name, so `confluence_search` and user search return no excerpt while pri
 is active. `MCP_ATLASSIAN_UNSTRUCTURED_CONTENT_POLICY=deny`
 blocks registered raw outputs instead of returning them.
 
+Bitbucket personal projects and workspaces identify their owner as well. On
+Server/DC a personal project (`type` `PERSONAL`, key `~LOGIN`) is named after
+its owner: its key, its name and every login, slug or display name in the
+`links` of the project and of the repository or pull request around it (clone,
+browse and self URLs) are replaced, in any letter case and percent-encoded, by
+the owner's protected identifier (`Personal project` for the name). On Cloud,
+account UUIDs and account IDs of all users disappear from URL-shaped values
+such as workspace-membership `links`, and the workspace of a repository owned
+by a protected person (name, slug, uuid) and its `full_name` are protected. A
+Cloud workspace is recognised as personal only through a user or repository
+owner in the same response; a workspace returned alone is unchanged. Free text
+(titles, descriptions, comments) is not scanned.
+
 See [Free-text PII/NER Evaluation](free-text-pii-evaluation.md) for measured
 German/English precision, recall, false positives, resource cost, and the
 decision not to enable general scanning.

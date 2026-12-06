@@ -202,6 +202,20 @@ All notable changes to this project will be documented in this file.
   the user-editable Cloud `nickname` no longer count as logins, so a long
   personal name is pseudonymised and not labelled a service account. Bare
   strings (`author`, `reviewers`, ...) never use the exception.
+- Identity privacy: Bitbucket personal projects and workspaces no longer name
+  their owner. On Server/DC a personal project (`type` PERSONAL, key `~LOGIN`)
+  has its key (any letter case, also percent-encoded), its name (the owner's
+  display name) and the login, slug and display name in the `links` of the
+  project and of every enclosing repository or pull request (clone, browse and
+  self URLs) replaced by the owner's protected identifier or a neutral
+  `Personal project`; a personal project without an owner object is handled
+  by its key. On Cloud the account UUID and account ID of every user object
+  are removed from URL-shaped values too (workspace-membership `links`), the
+  `workspace` of a repository owned by a protected person (name, slug, uuid)
+  and `full_name` are protected, and a workspace whose slug equals the login of
+  a user in the same response becomes `Personal workspace`. A standalone Cloud
+  workspace that is not tied to a user in the response cannot be recognised as
+  personal and is returned unchanged.
 - Identity privacy: a Jira user object no longer keeps links or pictures under
   keys the adapter did not list. A key naming an avatar, link, href, URL,
   profile, photo, picture, icon, image or thumbnail (dev-status `avatar`, JSM `_links`) and any other
