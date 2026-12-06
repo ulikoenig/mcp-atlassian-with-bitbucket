@@ -1046,6 +1046,45 @@ class TestServerGetFileContent:
             client.get_file_content(repo_slug="repo", file_path="a", ref="nope")
 
 
+class TestPullRequestDiffComments:
+    """The Server/DC diff must not embed comment threads and their authors."""
+
+    @patch.object(BitbucketClient, "_validate_connection")
+    @patch.object(BitbucketClient, "_request")
+    def test_server_requests_diff_without_comments(
+        self, mock_request, mock_validate, server_config
+    ):
+        mock_request.return_value = {"diffs": []}
+        client = BitbucketClient(config=server_config)
+
+        result = client.get_pull_request_diff(repo_slug="repo", pr_id=7)
+
+        assert result == {"diffs": []}
+        mock_request.assert_called_once_with(
+            "GET",
+            "/projects/PROJ/repos/repo/pull-requests/7/diff",
+            params={"withComments": "false"},
+        )
+
+    @patch.object(BitbucketClient, "_validate_connection")
+    @patch.object(BitbucketClient, "_request")
+    def test_server_saved_diff_file_has_no_comments_requested(
+        self, mock_request, mock_validate, server_config
+    ):
+        mock_request.return_value = {"diffs": []}
+        client = BitbucketClient(config=server_config)
+
+        with patch.object(
+            BitbucketClient,
+            "_save_content_to_file",
+            return_value={"file_path": "x"},
+        ) as mock_save:
+            client.get_pull_request_diff(repo_slug="repo", pr_id=7, save_to_file=True)
+
+        assert mock_request.call_args.kwargs["params"] == {"withComments": "false"}
+        mock_save.assert_called_once()
+
+
 class TestResolveRef:
     """The 'at' alias must never fall back silently to the default branch."""
 

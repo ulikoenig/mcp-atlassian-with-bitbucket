@@ -1794,9 +1794,12 @@ class BitbucketClient:
             project = project_key or self.config.project_key
             if not project:
                 raise ValueError("Project key is required for Bitbucket Server/DC")
+            # Server/DC embeds comment threads (with author user objects) in
+            # the diff by default; a diff tool must not hand out people data.
             diff_text = self._request(
                 "GET",
                 f"/projects/{_seg(project)}/repos/{_seg(repo_slug)}/pull-requests/{_seg(pr_id)}/diff",
+                params={"withComments": "false"},
             )
 
         if save_to_file:

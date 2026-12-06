@@ -103,15 +103,14 @@ def test_unknown_tool_fails_closed() -> None:
         get_tool_response_policy("jira_no_such_tool")
 
 
-def test_only_bitbucket_text_tools_have_opaque_string_contract() -> None:
+def test_no_tool_has_opaque_string_contract() -> None:
+    # The diff and code-search tools return serialised Server/DC JSON with
+    # user objects, so their string results must be parsed and protected.
     opaque_tools = {
         name
         for name, policy in TOOL_RESPONSE_POLICIES.items()
         if policy.opaque_string_result
     }
 
-    assert opaque_tools == {
-        "bitbucket_get_pull_request_diff",
-        "bitbucket_search_code",
-    }
+    assert opaque_tools == set()
     assert get_tool_response_policy("jira_get_issue").opaque_string_result is False

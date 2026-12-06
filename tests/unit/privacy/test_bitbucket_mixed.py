@@ -51,7 +51,6 @@ def _transform(tool_name: str, value: Any) -> Any:
         policy=ToolResponsePolicy(
             service=ToolService.BITBUCKET,
             category=ResponseCategory.MIXED,
-            opaque_string_result=True,
         ),
         value=value,
         current_identity=None,

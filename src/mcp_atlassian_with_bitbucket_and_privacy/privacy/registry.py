@@ -52,10 +52,11 @@ _BITBUCKET_MIXED = (
 
 _BITBUCKET_METADATA = ("bitbucket_browse_directory",)
 
-_BITBUCKET_OPAQUE_TEXT = (
-    "bitbucket_get_pull_request_diff",
-    "bitbucket_search_code",
-)
+# Tools whose string result is never parsed as JSON. Keep this empty unless a
+# tool returns text that can never be upstream JSON: the diff and code-search
+# tools return serialised Server/DC JSON (comment authors, repository owners)
+# and must reach the Bitbucket adapter as parsed structures.
+_BITBUCKET_OPAQUE_TEXT: tuple[str, ...] = ()
 
 _BITBUCKET_STRUCTURED = (
     "bitbucket_add_commit_comment",

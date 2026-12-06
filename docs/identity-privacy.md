@@ -207,7 +207,11 @@ When active, the final response guard:
 
 Registered raw and mixed tools follow an explicit policy. Bitbucket blame and
 compare responses are JSON: author, committer, and other identity fields are
-pseudonymized, while source lines and diff content stay unchanged. Confluence page
+pseudonymized, while source lines and diff content stay unchanged. The same holds
+for `bitbucket_get_pull_request_diff` and `bitbucket_search_code` on Server/DC,
+whose JSON (search hits with repository owners, the `save_to_file` metadata with its
+server-local path) is parsed and protected; the Server/DC diff is requested without
+embedded comments, and a plain-text diff is returned unchanged. Confluence page
 mentions, profile macros, and Jira `[~login]` mentions are replaced by the alias for
 the login; without a stable alias, or for mentions that carry only an internal key,
 they become the neutral placeholder `@Nutzer`. Jira mentions are rewritten in every

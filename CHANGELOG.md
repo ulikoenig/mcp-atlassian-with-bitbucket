@@ -129,6 +129,11 @@ All notable changes to this project will be documented in this file.
   other caller of the shared issue search) now request the field schema, so
   user-picker and multi-user-picker custom fields are protected; a custom field
   that holds a user object but has no schema is no longer flattened to the login
+- Identity privacy: `bitbucket_get_pull_request_diff` and `bitbucket_search_code`
+  return serialised Server/DC JSON, which is now parsed and protected instead of
+  passing as opaque text (comment authors, repository owners, `save_to_file`
+  path); plain-text diffs stay unchanged. The Server/DC diff request no longer
+  asks for embedded comments (`withComments=false`)
 - Identity privacy: Jira component lead and real assignee logins are pseudonymized
 - Identity privacy: /healthz reports identity_privacy (off, anonymize or pseudonymize); the startup log shows mode, correlation scope and rotation without key material
 - Confluence tools only accept numeric content, comment and space IDs (an `att`
