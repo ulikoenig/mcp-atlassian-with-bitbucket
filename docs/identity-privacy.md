@@ -186,6 +186,16 @@ has an unknown type: it may be a login, a display name or an account ID, so it
 is always protected, whatever its length. A Cloud service account has an
 account ID but no login, so the exception does not reach it.
 
+In Bitbucket, the clear-text exception applies only to the login of a real
+account: a Cloud workspace or team `username`, or a Server/DC `name` that sits
+beside an account `slug` or `id` and without a Cloud `uuid` or account ID (a
+Cloud workspace has a free-text `name`). Only the selected login stays clear;
+other name keys of the object are nulled. An unmapped Server/DC git identity
+(`{name, emailAddress}` in a commit `author` or `committer`) carries a free-text
+name, and the Cloud `nickname` is user-editable; neither is a login, so both
+are pseudonymised whatever their length and never labelled `service`. Bare
+strings (`author`, `reviewers`) never use the exception.
+
 Each Jira text rule must select exactly one `field_id` or
 `field_name_pattern`. Every replacement regex must contain a named
 `(?P<identity>...)` group. Exact field IDs take precedence over name patterns.

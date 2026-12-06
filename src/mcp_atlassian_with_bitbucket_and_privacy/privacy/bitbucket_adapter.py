@@ -368,13 +368,20 @@ class BitbucketIdentityAdapter:
     ) -> dict[str, Any]:
         login = self._extract_login(value)
         local_id = self._extract_local_id(value)
+        has_login = self._has_account_login(value)
         identity_class = self._classifier.classify(login)
+        if not has_login and identity_class.actor_type is ActorType.SERVICE:
+            # A free-text name (unmapped git identity, Cloud nickname) is no
+            # basis for a service verdict by length: the type stays unknown.
+            identity_class = IdentityClass(affiliation=identity_class.affiliation)
         is_current = current_identity is not None and current_identity.matches(
             login,
             local_id,
             *(value.get(key) for key in _EMAIL_KEYS),
         )
-        if self._classifier.may_expose_service_display_name_and_login(identity_class):
+        if has_login and self._classifier.may_expose_service_display_name_and_login(
+            identity_class
+        ):
             return self._service_user(
                 value,
                 identity_class=identity_class,
@@ -423,6 +430,10 @@ class BitbucketIdentityAdapter:
                 key in _LOCAL_ID_KEYS or key in _EMAIL_KEYS or key in _URL_KEYS
             ) and key != login_key:
                 result[key] = None
+            elif key in _LOGIN_KEYS and key != login_key:
+                # Only the selected login stays clear: a further name key
+                # (nickname, free-text name) is not vetted as a login.
+                result[key] = None
         result["identity_class"] = identity_class.to_dict()
         if is_current:
             result["is_current_user"] = True
@@ -438,15 +449,11 @@ class BitbucketIdentityAdapter:
         current_identity: CurrentIdentity | None,
         treat_as_login: bool,
     ) -> str:
+        # A bare string may be a login, a display name or a git author name.
+        # The clear-text service exception needs a login read from a
+        # structured account object, so it never applies here.
         login = value if treat_as_login else None
         identity_class = self._classifier.classify(login)
-        if (
-            treat_as_login
-            and self._classifier.may_expose_service_display_name_and_login(
-                identity_class
-            )
-        ):
-            return value
         if current_identity is not None and current_identity.matches(value):
             return "You"
         return self._protected_identifier(
@@ -523,6 +530,36 @@ class BitbucketIdentityAdapter:
             if isinstance(candidate, str) and candidate:
                 return candidate
         return "protected-identity"
+
+    @staticmethod
+    def _has_account_login(value: dict[str, Any]) -> bool:
+        """Return True when the object carries the login of a real account.
+
+        An explicit ``username`` (Cloud workspace or team) counts. A ``name``
+        counts only beside an account ``slug`` or ``id`` (Server/DC user
+        object): an unmapped git identity is just ``{name, emailAddress}``
+        with a free-text name. The Cloud ``nickname`` is user-editable and
+        never counts.
+        """
+        if any(
+            isinstance(value.get(key), str) and value[key].strip()
+            for key in ("username", "userName")
+        ):
+            return True
+        name = value.get("name")
+        if not isinstance(name, str) or not name.strip():
+            return False
+        if any(value.get(key) for key in ("uuid", "account_id", "accountId")):
+            # Cloud objects (workspace, team) have a free-text name.
+            return False
+        slug = value.get("slug")
+        if isinstance(slug, str) and slug.strip():
+            return True
+        account_id = value.get("id")
+        return isinstance(account_id, int | str) and not (
+            isinstance(account_id, bool)
+            or (isinstance(account_id, str) and not account_id.strip())
+        )
 
     @staticmethod
     def _login_key(value: dict[str, Any]) -> str | None:

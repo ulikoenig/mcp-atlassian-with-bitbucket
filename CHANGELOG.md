@@ -195,6 +195,13 @@ All notable changes to this project will be documented in this file.
   name or account ID is always protected whatever its length. A `name` that only
   repeats the display name (the user model's fallback) or that sits beside an
   account ID is not a login.
+- Identity privacy: the Bitbucket clear-text service-account exception now
+  applies only to the login of a real account: a Cloud workspace `username`, or
+  a Server/DC `name` that sits beside an account `slug` or `id`. An unmapped DC
+  git identity (`{name, emailAddress}`, as in commit `author`/`committer`) and
+  the user-editable Cloud `nickname` no longer count as logins, so a long
+  personal name is pseudonymised and not labelled a service account. Bare
+  strings (`author`, `reviewers`, ...) never use the exception.
 - Identity privacy: a Jira user object no longer keeps links or pictures under
   keys the adapter did not list. A key naming an avatar, link, href, URL,
   profile, photo, picture, icon, image or thumbnail (dev-status `avatar`, JSM `_links`) and any other
