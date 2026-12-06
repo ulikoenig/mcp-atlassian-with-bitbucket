@@ -159,7 +159,7 @@ def field_metadata_kinds(fields: Iterable[Any]) -> dict[str, FieldKind]:
 
     Returns:
         Lower-cased field id and name to "issue", "drop" or "plain"; fields of
-        app types that are not known are left out.
+        app types that are not known (and not of the number type) are left out.
     """
     kinds: dict[str, FieldKind] = {}
     for field in fields:
@@ -171,6 +171,9 @@ def field_metadata_kinds(fields: Iterable[Any]) -> dict[str, FieldKind]:
         if kind is None and schema.get("type") == "issuelinks":
             kind = "issue"
         if kind is None and _custom_type_is_plain(custom):
+            kind = "plain"
+        if kind is None and schema.get("type") == "number":
+            # A number field, of an app too, holds a number and no issue.
             kind = "plain"
         if kind is None:
             continue

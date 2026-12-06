@@ -261,11 +261,15 @@ it: escapes in unquoted words, quoted function names and whitespace in `cf [N]` 
 not hide a reference. An issue ID in those places is refused as well; use issue
 keys. A key-shaped or numeric value of a field that is not known to hold no issue
 (a custom field of an unknown type, or any custom field when the field list cannot
-be read) is refused too. Jira itself still evaluates saved filters
-(`filter = 123`), JQL functions added by apps, `CHANGED FROM/TO` values, functions
-nested inside function arguments, and project names in the query, so the filter
-does not stop those from selecting in-scope issues by their relation to other
-projects. Use Jira permissions for that.
+be read) is refused too; number fields (`schema.type` `number`) are not. The
+`FROM` and `TO` values of `CHANGED` count as values of the changed field, and
+functions nested inside function arguments (`linkedIssues(parentEpic(...))`) are
+checked by their own issue arguments. A value that contains a control character
+(from an escape such as `\b` or `\f`, whose decoding by Jira is not confirmed) is
+refused where an issue is expected. Jira itself still evaluates saved filters
+(`filter = 123`), JQL functions added by apps and project names in the query, so
+the filter does not stop those from selecting in-scope issues by their relation to
+other projects. Use Jira permissions for that.
 
 Writes (create, update, transition) are checked the same way: `parent`, issue
 links, the Epic Link and Parent Link fields and every other custom field that the

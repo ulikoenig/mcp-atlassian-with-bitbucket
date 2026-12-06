@@ -364,6 +364,10 @@ def _out_of_scope_issue_value(value: str, allowed: frozenset[str]) -> bool:
     value = value.strip()
     if value.isdigit():
         return True
+    # A control character inside a value comes from an escape (``\b``, ``\f``)
+    # that Jira may read differently from this reader; no key contains one.
+    if any(ord(char) < 32 for char in value):
+        return True
     match = _ISSUE_KEY_FULL_RE.fullmatch(value)
     return bool(match) and match.group(1).upper() not in allowed
 
@@ -385,8 +389,12 @@ def refuse_out_of_scope_jql_references(
     not known without a lookup. A key-shaped or numeric operand of a field that
     is neither a known issue field nor known to hold no issue (a custom field
     the metadata does not describe, or any field when the metadata cannot be
-    read) is refused. Saved filters, app functions,
-    ``CHANGED FROM/TO`` operands and nested function arguments are not checked.
+    read) is refused. The ``FROM`` and ``TO`` operands of ``CHANGED`` are
+    operands of that field, and the arguments of functions nested in function
+    arguments are checked by their own positions. A value that holds a control
+    character (an escape such as ``\\b`` or ``\\f``, which this reader cannot
+    confirm Jira decodes alike) is refused where an issue is expected. Saved
+    filters and app functions are not checked.
 
     Args:
         jql: Caller JQL.
@@ -455,20 +463,33 @@ def refuse_out_of_scope_jql_references(
         )
 
     def skip_call(i: int) -> int:
-        """Check the issue arguments of the call at ``i``; return its end."""
-        positions = _JQL_ISSUE_FUNCTIONS.get(tokens[i][1].lower(), ())
-        depth, arg, j = 0, 0, i + 1
-        while j < n:
+        """Check the issue arguments of the call at ``i``; return its end.
+
+        Calls nested in the arguments are checked by their own positions. A
+        parenthesised group inside an argument counts as that argument. The
+        nesting is tracked on a stack, so a deeply nested query cannot exhaust
+        the interpreter's recursion limit.
+        """
+        # Each level: (issue argument positions or None for a group, whether a
+        # group's enclosing argument is an issue argument, current argument).
+        stack: list[list[Any]] = [
+            [_JQL_ISSUE_FUNCTIONS.get(tokens[i][1].lower(), ()), False, 0]
+        ]
+        j = i + 2
+        while j < n and stack:
             kind, text = tokens[j]
+            top = stack[-1]
+            checked = top[1] if top[0] is None else top[2] in top[0]
             if (kind, text) == ("punct", "("):
-                depth += 1
+                stack.append([None, checked, 0])
             elif (kind, text) == ("punct", ")"):
-                depth -= 1
-                if depth == 0:
-                    return j + 1
-            elif (kind, text) == ("punct", ",") and depth == 1:
-                arg += 1
-            elif depth == 1 and arg in positions and kind in ("str", "word"):
+                stack.pop()
+            elif (kind, text) == ("punct", ",") and top[0] is not None:
+                top[2] += 1
+            elif is_call(j):
+                stack.append([_JQL_ISSUE_FUNCTIONS.get(text.lower(), ()), False, 0])
+                j += 1
+            elif checked and kind in ("str", "word"):
                 check(text, "issue")
             j += 1
         return j
@@ -490,6 +511,42 @@ def refuse_out_of_scope_jql_references(
             return j
         return None
 
+    def changed_clause(i: int, role: str) -> int:
+        """Check the operands of ``CHANGED [FROM x] [TO y] [BY ...]`` at ``i``.
+
+        ``FROM`` and ``TO`` take values of the changed field; ``BY``, ``AFTER``,
+        ``BEFORE``, ``ON`` and ``DURING`` take users and dates. Returns where
+        the clause ends.
+        """
+        while i < n:
+            word = tokens[i][1].lower() if tokens[i][0] == "word" else ""
+            if word not in ("from", "to", "by", "after", "before", "on", "during"):
+                return i
+            operand_role = role if word in ("from", "to") else "other"
+            i += 1
+            if i >= n:
+                return i
+            if is_call(i):
+                i = skip_call(i)
+            elif tokens[i] == ("punct", "("):
+                i += 1
+                while i < n and tokens[i] != ("punct", ")"):
+                    if is_call(i):
+                        i = skip_call(i)
+                        continue
+                    if tokens[i][0] in ("str", "word"):
+                        check(tokens[i][1], operand_role)
+                    i += 1
+                i += 1
+            else:
+                if tokens[i][0] == "str" or (
+                    tokens[i][0] == "word"
+                    and tokens[i][1].lower() not in _JQL_RESERVED
+                ):
+                    check(tokens[i][1], operand_role)
+                i += 1
+        return i
+
     i = 0
     field: tuple[str, str] | None = None
     while i < n:
@@ -500,6 +557,15 @@ def refuse_out_of_scope_jql_references(
         start = operator_end(i)
         if start is None:
             kind, text = tokens[i]
+            if kind == "word" and text.lower() == "changed":
+                role = (
+                    field_role(field[1])
+                    if field is not None and field[1].lower() not in _JQL_RESERVED
+                    else "other"
+                )
+                field = None
+                i = changed_clause(i + 1, role)
+                continue
             field = (kind, text) if kind in ("str", "word") else None
             i += 1
             continue
@@ -796,13 +862,9 @@ class ScopeMixin(JiraClient):
                 return None
             kinds: dict[str, str] = dict(field_metadata_kinds(fields))
             for field in fields:
-                schema = field.get("schema") or {}
-                custom = str(schema.get("custom") or "")
+                custom = str((field.get("schema") or {}).get("custom") or "")
                 key = normalize_field_name(str(field.get("id") or ""))
-                if not key or key in kinds:
-                    continue
-                # A number field (of an app too) holds a number, not an issue.
-                if custom.startswith(_PLAIN_VENDOR) or schema.get("type") == "number":
+                if key and key not in kinds and custom.startswith(_PLAIN_VENDOR):
                     kinds[key] = "plain"
             return kinds
         except Exception as e:  # noqa: BLE001 - any failure means "unknown"

@@ -86,6 +86,17 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- The JQL scope check under `JIRA_PROJECTS_FILTER` now reads the `FROM` and `TO`
+  operands of `CHANGED` (`parent CHANGED FROM SECRET-1`) as values of the changed
+  field and checks the arguments of functions nested in function arguments
+  (`linkedIssues(parentEpic("SECRET-1"))`, also inside a parenthesised group) by
+  their own issue positions; both were passed to Jira unchecked, so a query could
+  select in-scope issues by their relation to an out-of-scope one. The nesting is
+  tracked iteratively, so a very deep query cannot exhaust the recursion limit.
+  A value in an issue position that holds a control character (from the escapes
+  `\b` or `\f`, whose decoding by Jira is not confirmed) is refused. A numeric
+  operand of a number field of an app (`schema.type` `number`) is no longer
+  refused as a possible issue ID.
 - Jira write guard under `JIRA_PROJECTS_FILTER`: a bare number (an issue or
   sprint ID) in a custom field of an app type that the field list does not
   describe is now refused even when the field list is readable, not only when it
