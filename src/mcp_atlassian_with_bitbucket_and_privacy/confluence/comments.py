@@ -60,6 +60,28 @@ class CommentsMixin(ConfluenceClient):
             return "body.storage.value"
         return "body.view.value"
 
+    @staticmethod
+    def _title_space_key_v2(adapter: ConfluenceV2Adapter, page_ref: object) -> str:
+        """Return the space key of a page for the comment title check.
+
+        A Cloud v2 comment carries no space, so under identity privacy its
+        title is masked unless the space of its page is known and not
+        personal. One extra page read names that space. Outside identity
+        privacy the key is not needed. An unreadable page gives ``""``, which
+        keeps the title masked.
+        """
+        if not is_identity_privacy_runtime_active() or not page_ref:
+            return ""
+        try:
+            page = adapter.get_page(str(page_ref))
+        except (requests.RequestException, ValueError, TypeError) as e:
+            detail = privacy_safe_exception_detail(e)
+            logger.debug(f"Could not read the space of a comment's page: {detail}")
+            return ""
+        space = page.get("space") if isinstance(page, dict) else None
+        key = space.get("key") if isinstance(space, dict) else None
+        return key if isinstance(key, str) else ""
+
     @single_segment_ids("page_id")
     def _get_all_v1_page_comments(
         self,
@@ -303,6 +325,7 @@ class CommentsMixin(ConfluenceClient):
                 ``'storage'``.
         """
         content = self._comment_body_to_storage(content, content_format)
+        title_space_key = ""
         try:
             # Route through v2 API for OAuth Cloud
             v2_adapter = self._v2_adapter
@@ -311,6 +334,7 @@ class CommentsMixin(ConfluenceClient):
                     page_id=page_id, body=content
                 )
                 space_key = ""
+                title_space_key = self._title_space_key_v2(v2_adapter, page_id)
             else:
                 # Get page info to extract space details (v1 path)
                 page = self.confluence.get_page_by_id(page_id=page_id, expand="space")
@@ -321,7 +345,9 @@ class CommentsMixin(ConfluenceClient):
                 logger.error("Failed to add comment: empty response")
                 return None
 
-            return self._process_comment_response(response, space_key)
+            return self._process_comment_response(
+                response, space_key, title_space_key or None
+            )
 
         except requests.RequestException as e:
             detail = privacy_safe_exception_detail(e)
@@ -369,6 +395,12 @@ class CommentsMixin(ConfluenceClient):
                     parent_comment_id=comment_id, body=content
                 )
                 space_key = ""
+                if is_identity_privacy_runtime_active():
+                    page_ref = response.get("pageId") if response else None
+                    if not page_ref:
+                        parent = v2_adapter.get_footer_comment(comment_id) or {}
+                        page_ref = parent.get("pageId")
+                    title_space_key = self._title_space_key_v2(v2_adapter, page_ref)
             else:
                 # v1 API: thread replies under the parent page with ancestors,
                 # not as a direct child of the parent comment.
@@ -470,11 +502,13 @@ class CommentsMixin(ConfluenceClient):
             List of ConfluenceComment models with location="inline"
         """
         try:
+            title_space_key = ""
             v2_adapter = self._inline_v2_adapter
             if v2_adapter:
                 raw_comments = v2_adapter.get_inline_comments(page_id)
                 read_parts: tuple[Any, ...] = (raw_comments,)
                 space_key = ""
+                title_space_key = self._title_space_key_v2(v2_adapter, page_id)
             else:
                 # v1: fetch all child comments then filter by location=inline
                 page = self.confluence.get_page_by_id(page_id=page_id, expand="space")
@@ -523,7 +557,7 @@ class CommentsMixin(ConfluenceClient):
                     ConfluenceComment.from_api_response(
                         modified_comment_data,
                         base_url=self.config.url,
-                        space_key=space_key,
+                        space_key=title_space_key or space_key,
                     )
                 )
 
@@ -584,6 +618,7 @@ class CommentsMixin(ConfluenceClient):
                 ``'storage'``.
         """
         content = self._comment_body_to_storage(content, content_format)
+        title_space_key = ""
         try:
             v2_adapter = self._inline_v2_adapter
             if v2_adapter:
@@ -595,6 +630,7 @@ class CommentsMixin(ConfluenceClient):
                     text_selection_match_index=text_selection_match_index,
                 )
                 space_key = ""
+                title_space_key = self._title_space_key_v2(v2_adapter, page_id)
             else:
                 # v1 API: POST /rest/api/content/ with inline location
                 #
@@ -643,7 +679,9 @@ class CommentsMixin(ConfluenceClient):
                 logger.error("Failed to add inline comment: empty response")
                 return None
 
-            return self._process_comment_response(response, space_key)
+            return self._process_comment_response(
+                response, space_key, title_space_key or None
+            )
 
         except requests.RequestException as e:
             detail = privacy_safe_exception_detail(e)

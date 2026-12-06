@@ -417,6 +417,14 @@ All notable changes to this project will be documented in this file.
   `check_content_permissions` reduction to `hasPermission` is kept on purpose:
   Atlassian documents `errors` (`translation`, `args`) and `_links` as well, and
   the error reasons can quote user, group and space names.
+- Identity privacy: the comment tools on Confluence Cloud v2 paths
+  (`add_comment`, `reply_to_comment`, `add_inline_comment`,
+  `get_inline_comments`) show the comment title (`Re: <page title>`) again for
+  pages in global spaces. They read the page's space (one extra read, only
+  while privacy is active) instead of masking every title; a personal space or
+  an unreadable page still gives the placeholder. Under a space allowlist the
+  comment ID is resolved to its space before the tool runs, so a title always
+  belongs to an allowed space.
 
 ### Changed
 

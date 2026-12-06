@@ -1479,6 +1479,10 @@ class ConfluenceV2Adapter:
         if parent_id := v2_response.get("parentCommentId"):
             v1_compatible["parentCommentId"] = parent_id
 
+        # Keep the page the comment belongs to: the title check needs its space
+        if page_ref := v2_response.get("pageId"):
+            v1_compatible["pageId"] = page_ref
+
         # v2 footer-comments endpoint always returns footer comments
         v1_compatible["extensions"] = {"location": "footer"}
 

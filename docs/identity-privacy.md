@@ -363,9 +363,10 @@ and comment body text, including links inside it, are not scanned for names (mai
 links excepted, see below). The title of a comment (`Re: <page title>`, or the
 title of its container) is shown only when the space is known and global: a
 comment in a personal space, and a comment whose response carries no space
-information (Cloud v2 add, reply and inline responses, an unexpanded container),
-get `Personal space` instead (fail closed). The fetcher passes the key of the page's
-space where it has read the page. The `title` of a user search hit is never
+information (an unexpanded container), get `Personal space` instead (fail
+closed). The fetcher passes the key of the page's space where it has read the
+page; the Cloud v2 add, reply and inline comment paths read the page once for
+this while privacy is active, and keep the placeholder when that read fails. The `title` of a user search hit is never
 copied from the display name; the privacy adapter derives it from the protected
 user object (user search itself is refused while privacy is active). No REST name lookup runs in privacy
 mode. The raw Confluence storage format (`convert_to_markdown=false`) is unchanged. Code, diff,
