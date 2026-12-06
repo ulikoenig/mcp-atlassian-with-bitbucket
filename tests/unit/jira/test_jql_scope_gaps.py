@@ -183,3 +183,8 @@ def test_numeric_operand_of_a_number_field_is_not_refused(jql: str) -> None:
 def test_numeric_operand_of_an_unknown_app_field_is_still_refused(jql: str) -> None:
     with pytest.raises(ScopeViolationError):
         _check(jql)
+
+
+def test_control_characters_in_text_of_unknown_fields_are_left_alone() -> None:
+    _check('"App Picker" ~ "a\nb"')
+    _check('"Unlisted Field" ~ "a\nb"')

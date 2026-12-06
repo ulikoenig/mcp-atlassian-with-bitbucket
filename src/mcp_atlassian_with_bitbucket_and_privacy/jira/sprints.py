@@ -153,7 +153,6 @@ class SprintsMixin(JiraClient):
         )
         return True
 
-    @single_segment_ids("issue_keys")
     def move_issues_to_backlog(self, issue_keys: list[str]) -> bool:
         """Move issues to the backlog (removes them from any sprint).
 

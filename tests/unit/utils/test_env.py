@@ -278,6 +278,15 @@ class TestGetRegexEnvMustReject:
             r"^[A-Z0-9_%.]+-\d+$",
             r"^[A-Z][^\s]*$",
             r"^\.\.$|^[A-Z]+$",
+            r"^[A-Z][A-Z0-9_?]*-\d+$",
+            r"^[A-Z][A-Z0-9_#]*-\d+$",
+            r"^[A-Z][A-Z0-9_,]*-\d+$",
+            r"^[A-Z][A-Z0-9_\s]*-\d+$",
+            r"^[A-Z][A-Z0-9_;]*-\d+$",
+            r"^[A-Z]+-\d+$|^[A-Z]+/\d+$",
+            r"^[A-Z0-9_]+-[0-9/]+$",
+            r"^[A-Z][A-Z0-9_]*-\d+[?#]?$",
+            r"^[A-Z][A-Z0-9_:@&=+$]*-\d+$",
         ],
     )
     def test_loose_override_falls_back_to_default(self, monkeypatch, caplog, loose):
@@ -324,7 +333,7 @@ class TestGetRegexEnvMustReject:
 
     def test_server_module_keeps_default_for_loose_override(self):
         """The server wires the check into both key patterns at import time."""
-        env = dict(os.environ)
+        env = {k: v for k, v in os.environ.items() if not k.startswith("JIRA_")}
         env["JIRA_ISSUE_KEY_PATTERN"] = ".+"
         env["JIRA_PROJECT_KEY_PATTERN"] = r"[A-Z]+"
         code = (

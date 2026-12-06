@@ -93,30 +93,36 @@ All notable changes to this project will be documented in this file.
   their own issue positions; both were passed to Jira unchecked, so a query could
   select in-scope issues by their relation to an out-of-scope one. The nesting is
   tracked iteratively, so a very deep query cannot exhaust the recursion limit.
-  A value in an issue position that holds a control character (from the escapes
-  `\b` or `\f`, whose decoding by Jira is not confirmed) is refused. A numeric
+  A value in a known issue position that holds a control character (from the
+  escapes `\b` or `\f`, whose decoding by Jira is not confirmed) is refused. A numeric
   operand of a number field of an app (`schema.type` `number`) is no longer
   refused as a possible issue ID.
 - Jira write guard under `JIRA_PROJECTS_FILTER`: a bare number (an issue or
   sprint ID) in a custom field of an app type that the field list does not
   describe is now refused even when the field list is readable, not only when it
-  is not (number fields, `schema.type` `number`, are plain and unaffected). The
+  is not; this includes a `{"id": ...}` option object in such a field (number
+  fields, `schema.type` `number`, are plain and unaffected, which trusts the
+  app's declared field type). The
   Epic Link lookup no longer turns a failure into "no Epic Link field": the
   scope check raises internally and falls back to the field list and the shape
   of the value, and a returned issue drops custom field values that name an
   issue of another project when the field cannot be determined, instead of
-  returning them unfiltered. `get_field_ids_to_epic` picks the Epic Link by its
-  field type (`gh-epic-link`) before any name, no longer by the substring
-  "epic link" in a field name, so an app field called "My Epic Link Notes"
-  cannot take its place, and the well-known `customfield_10014` counts only
-  while it has no other type. `create_issue` no longer wraps a `{"key": ...}`
+  returning them unfiltered (a number in an issue reference field counts as
+  such a value). `get_field_ids_to_epic` picks the Epic Link by its field type
+  (`gh-epic-link`) before any name, no longer by the substring "epic link" in a
+  field name, so an app field called "My Epic Link Notes" cannot take its
+  place; a field named exactly "Epic Link" or "Epic" is taken only when no field
+  has that type, and the well-known `customfield_10014` counts only while it
+  has no other type. `create_issue` no longer wraps a `{"key": ...}`
   parent object a second time and refuses a parent of another shape.
 - A `JIRA_ISSUE_KEY_PATTERN` or `JIRA_PROJECT_KEY_PATTERN` override is no longer
   accepted just because it compiles. It is run, by the engine that enforces it
   on the tool arguments, against values that could change a REST path (`..`,
-  `A-1/x`, `A-1?x`, `A-1%2Fx`, whitespace, a comma, ...); a pattern such as
-  `.+`, an unanchored pattern, or one that allows `/` or `%` is refused with an
-  error log and the default is kept. Overrides that only widen the key format,
+  `A-1/x`, `A-1?x`, `A-1%2Fx`, whitespace, a comma, ...) and against each
+  unsafe character in each position of a key; a pattern such as `.+`, an
+  unanchored pattern, or one that allows any such character is refused with an
+  error log and the default is kept. A pattern is tested against those samples
+  only, the library methods check every ID again. Overrides that only widen the key format,
   such as `^[A-Z0-9][A-Z0-9_]*-\d+(?:-\d+)*$`, are unaffected.
 - The Jira library methods that hand an issue key, board ID, sprint ID or
   project key to `atlassian-python-api` (which places it in the URL path
@@ -125,8 +131,10 @@ All notable changes to this project will be documented in this file.
   the tool schemas limited those values, so a loosened
   `JIRA_ISSUE_KEY_PATTERN` or a direct library call could reach another
   endpoint through `get_issue`, the watcher, attachment, sprint and board
-  calls. The comment path checks the key after the internal-only guard, which
-  keeps reporting odd spellings itself.
+  calls. A key with surrounding whitespace is refused by these methods too. The
+  comment path checks the key after the internal-only guard, which keeps
+  reporting odd spellings itself, and only on the ordinary comment path (the
+  Service Desk calls encode the key).
 - A failed connection to a request-supplied or allowlisted host (refused,
   reset, timed out) no longer shows the socket error (`[Errno 111] ...`), which
   allowed probing ports of the server's network. The pinned connection of the

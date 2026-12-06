@@ -276,7 +276,8 @@ links, the Epic Link and Parent Link fields and every other custom field that th
 field list classifies as an issue reference must name an allowed issue, and a
 Sprint field must name a sprint of an allowed board. A custom field of an app type
 the field list does not describe is checked by the shape of its value: a key must
-be allowed, and a bare number (it could be an issue or sprint ID) is refused;
+be allowed, and a bare number or an object with an `id` (it could be an issue or
+sprint ID) is refused;
 number fields (`schema.type` `number`) hold no reference and are not affected.
 When the Epic Link field cannot be determined because the field list could not be
 read, returned issues drop custom field values that name an issue of another
@@ -292,8 +293,10 @@ patterns if your instance allows keys the defaults reject — a leading digit, a
 character, or lowercase. An invalid regex is ignored (a warning is logged) and the
 default is kept. A pattern that accepts a value able to change the REST path the key
 is placed in is refused the same way (an error is logged): `.+`, an unanchored
-pattern, or one that allows `/`, `.`, `%`, `?`, `#`, `,` or whitespace in a key.
-The tool arguments must keep that protection, so the default is kept instead.
+pattern, or one that accepts `..` or a key with any of `/ \ ? # % , ; : @ & = + $`,
+quotes, brackets, `*`, `!`, whitespace or a control character in it. The pattern
+is tested against such samples, not proven; the tool arguments must keep that
+protection, so the default is kept instead.
 Both are read once at startup.
 
 | Variable | Description |

@@ -220,3 +220,15 @@ def test_well_known_id_of_another_type_is_not_an_epic_link() -> None:
     fetcher = _fetcher([other])
 
     assert "epic_link" not in fetcher.get_field_ids_to_epic()
+
+
+def test_returned_numeric_epic_link_is_dropped_when_lookup_fails() -> None:
+    fetcher = _fetcher()
+    fetcher.get_field_ids_to_epic = MagicMock(  # type: ignore[method-assign]
+        side_effect=RuntimeError("boom")
+    )
+    fields = {"customfield_10014": 10001, "customfield_10060": 12}
+
+    fetcher._drop_out_of_scope_epic_link(fields)
+
+    assert fields == {"customfield_10060": 12}

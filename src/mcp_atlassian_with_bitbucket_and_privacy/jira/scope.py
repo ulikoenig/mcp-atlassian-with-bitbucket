@@ -364,10 +364,6 @@ def _out_of_scope_issue_value(value: str, allowed: frozenset[str]) -> bool:
     value = value.strip()
     if value.isdigit():
         return True
-    # A control character inside a value comes from an escape (``\b``, ``\f``)
-    # that Jira may read differently from this reader; no key contains one.
-    if any(ord(char) < 32 for char in value):
-        return True
     match = _ISSUE_KEY_FULL_RE.fullmatch(value)
     return bool(match) and match.group(1).upper() not in allowed
 
@@ -432,6 +428,13 @@ def refuse_out_of_scope_jql_references(
         return "issue" if kind == "issue" else "other"
 
     def check(value: str, role: str) -> None:
+        if role == "issue" and any(ord(char) < 32 for char in value.strip()):
+            # A control character comes from an escape (backspace, form feed)
+            # that Jira may read differently from this reader; no key has one.
+            raise ScopeViolationError(
+                "JQL issue value holds a control character and cannot be checked "
+                f"against the configured {_FILTER_NAME}."
+            )
         if role == "other" or not _out_of_scope_issue_value(value, allowed):
             return
         if role == "unverified":
@@ -749,13 +752,16 @@ class ScopeMixin(JiraClient):
             kind = (kinds or {}).get(normalize_field_name(str(name)))
             if kind is not None and kind != "issue":
                 continue
-            keys, _ = _shape_references(value)
+            keys, numeric = _shape_references(value)
+            # A number in an issue reference field is an issue ID, whose
+            # project is not known here.
+            out = numeric and kind == "issue"
             for key in keys:
                 match = _ISSUE_KEY_FULL_RE.fullmatch(key)
-                if match is None or match.group(1).upper() not in allowed:
-                    logger.info("Dropping a custom field value outside the filter")
-                    fields.pop(name, None)
-                    break
+                out = out or match is None or match.group(1).upper() not in allowed
+            if out:
+                logger.info("Dropping a custom field value outside the filter")
+                fields.pop(name, None)
 
     def ensure_issue_relations_allowed(
         self,

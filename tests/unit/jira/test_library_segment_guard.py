@@ -73,7 +73,6 @@ _LISTS = {
     "batch_get_issue_dates": ("issue_keys",),
     "batch_get_issue_sla": ("issue_keys",),
     "get_issues_development_info": ("issue_keys",),
-    "move_issues_to_backlog": ("issue_keys",),
 }
 
 

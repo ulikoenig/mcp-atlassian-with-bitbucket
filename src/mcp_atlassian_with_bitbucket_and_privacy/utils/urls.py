@@ -41,11 +41,17 @@ def loggable_refusal(reason: str) -> str:
     return repr(_USERINFO.sub("//", reason))[:_MAX_LOGGED_REFUSAL]
 
 
-#: Values a Jira issue or project key pattern must never accept: each one
-#: could add a segment, a query, a fragment or a dot segment to the REST path
-#: the key is placed in (raw or percent-encoded), or carries whitespace or a
-#: separator. Used to refuse a ``JIRA_*_KEY_PATTERN`` override such as ``.+``.
-PATH_UNSAFE_KEY_SAMPLES: tuple[str, ...] = (
+#: Characters no Jira key contains and that could add a segment, a query or a
+#: fragment to the REST path the key is placed in, or that separate or hide
+#: values. ``.`` and ``~`` are left out: they are plain path characters, and
+#: only a key that is exactly ``.`` or ``..`` is dangerous.
+_UNSAFE_KEY_CHARS: tuple[str, ...] = (
+    "/", chr(92), "?", "#", "%", " ", ",", ";", ":", "@", "&", "=", "+", "$",
+    "'", '"', "<", ">", "|", "^", "`", "[", "]", "{", "}", "(", ")", "*", "!",
+    "\t", "\n", "\r", "\x00",
+)  # fmt: skip
+
+_STATIC_UNSAFE_KEY_SAMPLES: tuple[str, ...] = (
     "..",
     ".",
     "/",
@@ -74,6 +80,27 @@ PATH_UNSAFE_KEY_SAMPLES: tuple[str, ...] = (
     "A-1,B-2",
     "A-1\x00",
     "A-1\t",
+)
+
+#: Values a Jira issue or project key pattern must never accept: the fixed
+#: samples above and every unsafe character placed in each position of a key
+#: (after the project part, inside it, after the number, between the parts).
+#: Used to refuse a ``JIRA_*_KEY_PATTERN`` override such as ``.+``. A pattern is
+#: tested only against these values; the library methods check every ID again.
+PATH_UNSAFE_KEY_SAMPLES: tuple[str, ...] = (
+    *_STATIC_UNSAFE_KEY_SAMPLES,
+    *(
+        sample
+        for char in _UNSAFE_KEY_CHARS
+        for sample in (
+            f"A{char}",
+            f"A{char}B",
+            f"A{char}-1",
+            f"A{char}1",
+            f"A-1{char}",
+            f"A-1{char}2",
+        )
+    ),
 )
 
 
