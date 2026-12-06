@@ -147,6 +147,12 @@ All notable changes to this project will be documented in this file.
 - Identity privacy: ADF smart links and link texts that point at a profile page,
   and ADF documents carried as JSON text in a string field, no longer pass a
   person's name, account ID or profile URL; ADF mention nodes were already neutral
+- Identity privacy: Jira text cleaning (descriptions, comments, worklogs, rendered
+  fields) replaced only `[~...]` mentions; rendered user anchors and links to
+  profile pages (`ViewProfile.jspa` with `name`, `key` or `userkey`, Cloud
+  `/people/<account ID>`, `/jira/people/...`), as HTML, Markdown or wiki link or as
+  bare URL, kept the display name and identifier. They now become the alias or
+  `@Nutzer`; output without privacy is unchanged
 - Identity privacy: `jira_get_board_issues` and `jira_get_sprint_issues` (and every
   other caller of the shared issue search) now request the field schema, so
   user-picker and multi-user-picker custom fields are protected; a custom field

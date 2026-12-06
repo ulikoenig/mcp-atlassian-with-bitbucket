@@ -41,8 +41,11 @@ _RENDERED_USER_CLASSES = frozenset(
 )
 _RENDERED_USER_TAGS = frozenset({"a", "span", "img"})
 _RENDERED_USER_ATTR_WORDS = ("user", "account", "mention")
-_RENDERED_USER_IMAGE = re.compile(r"aa-avatar|profilepics|userlogo|user-avatar")
+_RENDERED_USER_IMAGE = re.compile(r"aa-avatar|profilepics|userlogo|user-avatar|secure/useravatar")
 _RENDERED_USER_LOGIN = re.compile(r"/(?:display|spaces)/~([^/?#]+)")
+_RENDERED_JIRA_PROFILE_LOGIN = re.compile(
+    r"secure/viewprofile\.jspa\?(?:[^#]*&)?name=([^&#]+)"
+)
 _RESOURCE_ATTRS = (
     ("ri:page", "ri:content-title"),
     ("ri:attachment", "ri:filename"),
@@ -1269,7 +1272,10 @@ class BasePreprocessor:
             return ""
         username = element.get("data-username")
         if not (isinstance(username, str) and username.strip()):
-            match = _RENDERED_USER_LOGIN.search(_rendered_user_href(element))
+            href = _rendered_user_href(element)
+            match = _RENDERED_USER_LOGIN.search(
+                href
+            ) or _RENDERED_JIRA_PROFILE_LOGIN.search(href)
             username = urllib.parse.unquote(match.group(1)) if match else None
         if username:
             alias = self._alias_once(username.strip().lstrip("~"), aliases)
@@ -1652,6 +1658,35 @@ class BasePreprocessor:
                 img_tag["height"] = height
 
             _replace_with(ac_image, img_tag)
+
+    def _neutralise_rendered_user_html(self, text: str) -> str:
+        """Replace rendered user anchors in text that may hold HTML.
+
+        Used while identity privacy is active by callers that convert text
+        without the Confluence page pipeline. Fenced and inline code stay
+        untouched. The text is returned unchanged when it holds no rendered
+        user markup, so other HTML is not reserialised.
+        """
+        if not _contains_html_tag(text):
+            return text
+        code_blocks: list[str] = []
+        inline_codes: list[str] = []
+        protected = _extract_fenced_blocks(text, code_blocks, "HTMLCVTBLOCK")
+        protected = _extract_blocks(
+            protected,
+            r"`[^`]+`",
+            lambda m: m.group(0),
+            inline_codes,
+            "HTMLCVTINLINE",
+        )
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", category=UserWarning)
+            soup = BeautifulSoup(protected, "html.parser")
+        if not soup.find(_is_rendered_user_node):
+            return text
+        self._process_rendered_user_links_in_soup(soup)
+        protected = _restore_blocks(str(soup), inline_codes, "HTMLCVTINLINE")
+        return _restore_blocks(protected, code_blocks, "HTMLCVTBLOCK")
 
     def _convert_html_to_markdown(self, text: str) -> str:
         """Convert HTML content to markdown if needed.

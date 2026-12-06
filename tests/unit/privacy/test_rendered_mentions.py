@@ -271,7 +271,11 @@ def _convert_jira_profile_anchors(*, private: bool) -> None:
         if token is not None:
             reset_identity_privacy_runtime(token)
 
-    assert "@u3999" in text
+    if private:
+        assert "u3999" not in text
+        assert "@Nutzer" in text
+    else:
+        assert "@u3999" in text
     assert elapsed < budget(15, 4)
 
 
