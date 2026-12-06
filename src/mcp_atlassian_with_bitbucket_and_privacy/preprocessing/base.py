@@ -19,7 +19,7 @@ from markdownify import (  # type: ignore[attr-defined]
     should_remove_whitespace_outside,
 )
 
-from ..privacy.mentions import USER_PROFILE_URL
+from ..privacy.mentions import NEUTRAL_EMAIL, USER_PROFILE_URL, is_mailto_url
 from ..privacy.runtime import is_identity_privacy_runtime_active, resolve_mention_alias
 
 logger = logging.getLogger("mcp-atlassian-with-bitbucket-and-privacy")
@@ -41,7 +41,9 @@ _RENDERED_USER_CLASSES = frozenset(
 )
 _RENDERED_USER_TAGS = frozenset({"a", "span", "img"})
 _RENDERED_USER_ATTR_WORDS = ("user", "account", "mention")
-_RENDERED_USER_IMAGE = re.compile(r"aa-avatar|profilepics|userlogo|user-avatar|secure/useravatar")
+_RENDERED_USER_IMAGE = re.compile(
+    r"aa-avatar|profilepics|userlogo|user-avatar|secure/useravatar"
+)
 _RENDERED_USER_LOGIN = re.compile(r"/(?:display|spaces)/~([^/?#]+)")
 _RENDERED_JIRA_PROFILE_LOGIN = re.compile(
     r"secure/viewprofile\.jspa\?(?:[^#]*&)?name=([^&#]+)"
@@ -489,6 +491,11 @@ def _rendered_user_href(tag: Tag) -> str:
     return urllib.parse.unquote(href).casefold()
 
 
+def _is_mailto_anchor(tag: Tag) -> bool:
+    """Tell whether an anchor targets a ``mailto:`` URL (an address)."""
+    return tag.name == "a" and is_mailto_url(tag.get("href"))
+
+
 def _is_rendered_user_node(tag: Tag) -> bool:
     """Tell whether a tag is rendered user markup (mention, card or avatar)."""
     if tag.name not in _RENDERED_USER_TAGS:
@@ -510,7 +517,9 @@ def _is_rendered_user_node(tag: Tag) -> bool:
     if isinstance(resource_type, str) and resource_type.casefold() == "userinfo":
         return True
     if tag.name == "a":
-        return bool(USER_PROFILE_URL.search(_rendered_user_href(tag)))
+        return bool(
+            USER_PROFILE_URL.search(_rendered_user_href(tag)) or _is_mailto_anchor(tag)
+        )
     src = tag.get("src")
     return (
         tag.name == "img"
@@ -1281,6 +1290,9 @@ class BasePreprocessor:
             alias = self._alias_once(username.strip().lstrip("~"), aliases)
             if alias:
                 return f"@{alias}"
+        elif _is_mailto_anchor(element):
+            # A link to an address, not to a person's profile.
+            return NEUTRAL_EMAIL
         return "@Nutzer"
 
     @_keeps_sibling_positions

@@ -153,6 +153,14 @@ All notable changes to this project will be documented in this file.
   `/people/<account ID>`, `/jira/people/...`), as HTML, Markdown or wiki link or as
   bare URL, kept the display name and identifier. They now become the alias or
   `@Nutzer`; output without privacy is unchanged
+- Identity privacy: `mailto:` links and addresses of known identities stayed in
+  comment and description text. Under privacy the target of a `mailto:` link
+  (rendered HTML anchor in Jira and Confluence text, Markdown or wiki link,
+  autolink, bare URL, ADF link mark or smart link) becomes `[E-Mail-Adresse]`,
+  and so does an address that the same Jira or Confluence response gives as the
+  `email`/`emailAddress` of a user, wherever it occurs in a string. A bare
+  address in prose that no identity of the response owns stays (free text, see
+  docs/identity-privacy.md); output without privacy is unchanged
 - Identity privacy: `jira_get_board_issues` and `jira_get_sprint_issues` (and every
   other caller of the shared issue search) now request the field schema, so
   user-picker and multi-user-picker custom fields are protected; a custom field

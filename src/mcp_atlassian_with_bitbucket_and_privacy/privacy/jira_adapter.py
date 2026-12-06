@@ -12,9 +12,14 @@ from .classifier import IdentityClassifier
 from .config import IdentityPrivacyConfig
 from .current_user import CurrentIdentity
 from .mentions import (
+    begin_known_emails,
+    collect_known_emails,
+    mask_response_emails,
     neutral_adf_node,
     neutralise_adf_json,
     protect_jira_mentions,
+    protect_mailto_links,
+    reset_known_emails,
 )
 from .pseudonymizer import Pseudonymizer
 from .registry import ToolResponsePolicy, ToolService
@@ -214,7 +219,15 @@ class JiraIdentityAdapter:
             raise ValueError("Jira adapter received a non-Jira policy")
         if tool_name in _DEVELOPMENT_INFO_TOOLS:
             value = self._without_raw_development_detail(value)
-        return self._walk(value, current_identity=current_identity)
+        token = begin_known_emails(
+            collect_known_emails(
+                value, current_identity.identifiers if current_identity else ()
+            )
+        )
+        try:
+            return self._walk(value, current_identity=current_identity)
+        finally:
+            reset_known_emails(token)
 
     @classmethod
     def _without_raw_development_detail(cls, value: Any) -> Any:
@@ -291,8 +304,12 @@ class JiraIdentityAdapter:
                 for item in value
             ]
         if isinstance(value, str):
-            return protect_jira_mentions(
-                neutralise_adf_json(value), self.alias_for_login
+            return mask_response_emails(
+                protect_mailto_links(
+                    protect_jira_mentions(
+                        neutralise_adf_json(value), self.alias_for_login
+                    )
+                )
             )
         return value
 

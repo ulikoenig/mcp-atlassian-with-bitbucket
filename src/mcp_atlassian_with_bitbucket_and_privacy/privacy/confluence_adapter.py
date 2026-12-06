@@ -11,6 +11,12 @@ from .alias_roundtrip import AliasRoundtripRegistry
 from .classifier import IdentityClassifier
 from .config import IdentityPrivacyConfig
 from .current_user import CurrentIdentity
+from .mentions import (
+    begin_known_emails,
+    collect_known_emails,
+    mask_response_emails,
+    reset_known_emails,
+)
 from .personal_space import (
     PERSONAL_SPACE_KEY_PLACEHOLDER,
     PERSONAL_SPACE_NAME_PLACEHOLDER,
@@ -159,7 +165,15 @@ class ConfluenceIdentityAdapter:
         """Return a protected copy of structured Confluence identities."""
         if policy.service is not ToolService.CONFLUENCE:
             raise ValueError("Confluence adapter received a non-Confluence policy")
-        return self._walk(value, current_identity=current_identity)
+        token = begin_known_emails(
+            collect_known_emails(
+                value, current_identity.identifiers if current_identity else ()
+            )
+        )
+        try:
+            return self._walk(value, current_identity=current_identity)
+        finally:
+            reset_known_emails(token)
 
     def _walk(
         self,
@@ -169,7 +183,7 @@ class ConfluenceIdentityAdapter:
         field_name: str | None = None,
     ) -> Any:
         if isinstance(value, str):
-            return scrub_personal_space_url(value)
+            return mask_response_emails(scrub_personal_space_url(value))
         if isinstance(value, dict):
             original = value
             if is_personal_space_mapping(value):

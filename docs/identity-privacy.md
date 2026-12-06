@@ -256,6 +256,22 @@ document that a string field carries as JSON text is inspected the same way. Jir
 (`ViewProfile.jspa` with `name`, `key` or `userkey`, Cloud `/people/<account ID>` and
 `/jira/people/...`; HTML, Markdown, wiki link or bare URL) by the alias or `@Nutzer`;
 plain `@name` text without a link cannot be recognised and stays.
+E-mail addresses in text follow the same line as names: free text is not scanned, so
+a bare address in prose stays unless it is tied to an identity. Two structured cases
+are protected. First, the target of a `mailto:` link is an address by definition: a
+rendered anchor in Jira and Confluence text, a Markdown or wiki link, an autolink, a
+bare `mailto:` URL, an ADF link mark and an ADF smart link (`inlineCard`, `blockCard`,
+`embedCard`) lose the address, further recipients and query (subject, cc) and show
+`[E-Mail-Adresse]`; the label of the link stays, except an address that the target
+names, which is replaced wherever it appears in the same text. Second, an address
+that the same Jira or Confluence response gives as the `email` or `emailAddress` of a
+user (or that is an identifier of the caller) is replaced by `[E-Mail-Adresse]` in
+every string of that response, whatever the letter case; an address that merely
+contains it (`joann@...` for `ann@...`) is not touched. The set belongs to one
+response and is not kept between calls. Not covered: bare addresses of other people
+in prose, addresses written with HTML entities or spelled out, Bitbucket text, and
+the raw Confluence storage format (`convert_to_markdown=false`), except for the
+known-address replacement above.
 A Jira user object loses every link or picture of the person, whatever the key is
 called: a key whose name holds `avatar`, `link`, `href`, `url`, `profile`, `photo`, `icon`, `image`, `thumb`
 or `picture` (dev-status `avatar`, JSM `_links`) becomes `null`, and so does any
@@ -290,7 +306,7 @@ for a page in a personal space. In URL-shaped values the space-key position
 (`/display/~user`, `/spaces/~id/pages/...`, `/rest/api/space/~user`,
 `spaceKey=~user`) becomes the key placeholder. Global spaces are unchanged. Page
 and comment body text, including links inside it, and the title of a comment
-(`Re: <page title>`) are not scanned. No REST name lookup runs in privacy
+(`Re: <page title>`) are not scanned for names (mail links excepted, see below). No REST name lookup runs in privacy
 mode. The raw Confluence storage format (`convert_to_markdown=false`) is unchanged. Code, diff,
 log, snippet, page body, Storage-format, comment body, and other general free
 text are not scanned in this release. Confluence search excerpts are rendered text in which a mention is a plain

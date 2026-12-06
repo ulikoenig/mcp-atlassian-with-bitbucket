@@ -12,6 +12,7 @@ from ..privacy.mentions import (
     NEUTRAL_MENTION,
     is_user_profile_url,
     protect_jira_mentions,
+    protect_mailto_links,
 )
 from ..privacy.runtime import is_identity_privacy_runtime_active, resolve_mention_alias
 from .base import BasePreprocessor, _extract_blocks, _restore_blocks
@@ -865,7 +866,7 @@ class JiraPreprocessor(BasePreprocessor):
             text = self._neutralise_rendered_user_html(text)
 
         if private:
-            text = _sub_profile_links(text)
+            text = protect_mailto_links(_sub_profile_links(text))
 
         return text.strip()
 
