@@ -38,6 +38,7 @@ from mcp_atlassian_with_bitbucket_and_privacy.privacy.runtime import (
 from mcp_atlassian_with_bitbucket_and_privacy.servers import (
     confluence as confluence_server,
 )
+from tests.utils.fastmcp_tools import register_renamed
 
 _LOGGER = "mcp-atlassian-with-bitbucket-and-privacy"
 _CANARY = "UPSTREAM-SECRET-3f9a-alice.example.corp"
@@ -166,7 +167,7 @@ def test_http_error_body_helper_withholds_the_body_under_privacy() -> None:
 async def _call(tool: str, arguments: dict[str, Any], fetcher: Any) -> Any:
     server = FastMCP("confluence-log-redaction")
     install_identity_privacy(server, config=_config())
-    server.tool(getattr(confluence_server, tool), name=f"confluence_{tool}")
+    register_renamed(server, getattr(confluence_server, tool), f"confluence_{tool}")
 
     async def _get_fetcher(_ctx: Any) -> Any:
         return fetcher

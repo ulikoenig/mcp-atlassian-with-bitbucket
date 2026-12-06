@@ -43,6 +43,7 @@ from mcp_atlassian_with_bitbucket_and_privacy.privacy.personal_space import (
 from mcp_atlassian_with_bitbucket_and_privacy.servers import (
     confluence as confluence_server,
 )
+from tests.utils.fastmcp_tools import register_renamed
 
 _KEY = "~canaryuser"
 _NAME = "CANARY PERSON"
@@ -264,7 +265,7 @@ async def test_confluence_search_tool_hides_personal_space_in_both_channels(
 ) -> None:
     server = FastMCP("personal-space-contract")
     install_identity_privacy(server, config=_config())
-    server.tool(confluence_server.search, name="confluence_search")
+    register_renamed(server, confluence_server.search, "confluence_search")
     fetcher = _search_fetcher(is_cloud=is_cloud, key=key)
 
     async def _get_fetcher(_ctx: Any) -> SearchMixin:
@@ -283,8 +284,8 @@ async def test_confluence_search_tool_hides_personal_space_in_both_channels(
 async def test_get_page_children_tool_hides_personal_space() -> None:
     server = FastMCP("personal-space-children")
     install_identity_privacy(server, config=_config())
-    server.tool(
-        confluence_server.get_page_children, name="confluence_get_page_children"
+    register_renamed(
+        server, confluence_server.get_page_children, "confluence_get_page_children"
     )
     with patch(
         "mcp_atlassian_with_bitbucket_and_privacy.confluence.pages."

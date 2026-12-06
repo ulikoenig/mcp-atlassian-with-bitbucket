@@ -34,6 +34,7 @@ from mcp_atlassian_with_bitbucket_and_privacy.privacy import (
 from mcp_atlassian_with_bitbucket_and_privacy.servers import (
     confluence as confluence_server,
 )
+from tests.utils.fastmcp_tools import register_renamed
 
 _NAME = "Zebulon Quarkenstein"
 _EXCERPT = f"Please ask <b>{_NAME}</b> about the release plan"
@@ -109,7 +110,7 @@ async def test_confluence_search_tool_hides_excerpt_in_both_channels(
 ) -> None:
     server = FastMCP("excerpt-contract")
     install_identity_privacy(server, config=_config())
-    server.tool(confluence_server.search, name="confluence_search")
+    register_renamed(server, confluence_server.search, "confluence_search")
     fetcher = _fetcher(is_cloud=is_cloud)
 
     async def _get_fetcher(_ctx: Any) -> SearchMixin:

@@ -27,6 +27,7 @@ from mcp_atlassian_with_bitbucket_and_privacy.privacy import (
 from mcp_atlassian_with_bitbucket_and_privacy.servers import (
     confluence as confluence_server,
 )
+from tests.utils.fastmcp_tools import register_renamed
 
 _CANARY = "UPSTREAM-SECRET-3f9a-internal-host.corp.example"
 _BODY = "<html>" + _CANARY + " " + "x" * 600
@@ -74,7 +75,7 @@ async def _call(
     server = FastMCP("confluence-error-redaction")
     if privacy:
         install_identity_privacy(server, config=_config())
-    server.tool(getattr(confluence_server, tool), name=f"confluence_{tool}")
+    register_renamed(server, getattr(confluence_server, tool), f"confluence_{tool}")
 
     async def _get_fetcher(_ctx: Any) -> Any:
         return fetcher
@@ -153,9 +154,8 @@ async def test_page_views_value_error_is_withheld_under_privacy() -> None:
 async def test_download_attachment_failure_is_withheld_under_privacy() -> None:
     server = FastMCP("confluence-attachment-redaction")
     install_identity_privacy(server, config=_config())
-    server.tool(
-        confluence_server.download_attachment,
-        name="confluence_download_attachment",
+    register_renamed(
+        server, confluence_server.download_attachment, "confluence_download_attachment"
     )
 
     async def _get_fetcher(_ctx: Any) -> Any:

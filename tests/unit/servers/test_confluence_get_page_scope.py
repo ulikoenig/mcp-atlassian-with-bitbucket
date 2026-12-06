@@ -11,11 +11,12 @@ from mcp_atlassian_with_bitbucket_and_privacy.exceptions import ScopeViolationEr
 from mcp_atlassian_with_bitbucket_and_privacy.servers import (
     confluence as confluence_server,
 )
+from tests.utils.fastmcp_tools import register_renamed
 
 
 async def _call(page_id: str, fetcher: Any) -> Any:
     server = FastMCP("get-page-scope")
-    server.tool(confluence_server.get_page, name="confluence_get_page")
+    register_renamed(server, confluence_server.get_page, "confluence_get_page")
 
     async def _get_fetcher(_ctx: Any) -> Any:
         return fetcher
