@@ -4131,7 +4131,7 @@ class TestHeaderUrlLogsCarryNoSecrets:
         mock_request.headers = Headers(
             {
                 f"x-atlassian-{service.lower()}-url": (
-                    f"https://urluser:" + f"urlpass@{host}/x"
+                    "https://urluser:" + f"urlpass@{host}/x"
                 ),
                 "authorization": "Bearer tok-secret-value",
             }

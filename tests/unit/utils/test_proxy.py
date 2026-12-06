@@ -774,7 +774,9 @@ def test_scrub_secret_url_removes_raw_url_and_foreign_userinfo():
         _scrub_secret_url,
     )
 
-    text = f"boom {_CREDENTIAL_PAC_URL} via https://other-user:" + f"other-pw@proxy.test/x"
+    text = (
+        f"boom {_CREDENTIAL_PAC_URL} via https://other-user:" + "other-pw@proxy.test/x"
+    )
     scrubbed = _scrub_secret_url(text, _CREDENTIAL_PAC_URL)
     _assert_no_pac_secret(scrubbed)
     assert "other-user" not in scrubbed
