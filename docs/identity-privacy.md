@@ -305,8 +305,15 @@ hit, and the title in `confluence_get_page_diff` and `confluence_get_page_views`
 for a page in a personal space. In URL-shaped values the space-key position
 (`/display/~user`, `/spaces/~id/pages/...`, `/rest/api/space/~user`,
 `spaceKey=~user`) becomes the key placeholder. Global spaces are unchanged. Page
-and comment body text, including links inside it, and the title of a comment
-(`Re: <page title>`) are not scanned for names (mail links excepted, see below). No REST name lookup runs in privacy
+and comment body text, including links inside it, are not scanned for names (mail
+links excepted, see below). The title of a comment (`Re: <page title>`, or the
+title of its container) is shown only when the space is known and global: a
+comment in a personal space, and a comment whose response carries no space
+information (Cloud v2 add, reply and inline responses, an unexpanded container),
+get `Personal space` instead (fail closed). The fetcher passes the key of the page's
+space where it has read the page. The `title` of a user search hit is never
+copied from the display name; the privacy adapter derives it from the protected
+user object (user search itself is refused while privacy is active). No REST name lookup runs in privacy
 mode. The raw Confluence storage format (`convert_to_markdown=false`) is unchanged. Code, diff,
 log, snippet, page body, Storage-format, comment body, and other general free
 text are not scanned in this release. Confluence search excerpts are rendered text in which a mention is a plain

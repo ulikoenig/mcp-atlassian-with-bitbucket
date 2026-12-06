@@ -64,16 +64,21 @@ class ConfluenceUserSearchResult(ApiModel):
 
     def to_simplified_dict(self) -> dict[str, Any]:
         """Convert to simplified dictionary for API response."""
+        privacy_active = is_identity_privacy_runtime_active()
         result = {
             "entity_type": self.entity_type,
-            "title": self.title,
+            # The title of a user hit is the person's display name (Server/DC
+            # copies it from the member, Cloud CQL titles the hit after the
+            # user). Under privacy the protected user object carries the
+            # identity; the privacy adapter derives the label from it.
+            "title": None if privacy_active else self.title,
             "score": self.score,
         }
 
         if self.user:
             result["user"] = (
                 self.user.to_identity_dict()
-                if is_identity_privacy_runtime_active()
+                if privacy_active
                 else {
                     "account_id": self.user.account_id,
                     "display_name": self.user.display_name,
@@ -90,7 +95,7 @@ class ConfluenceUserSearchResult(ApiModel):
             result["last_modified"] = self.last_modified
 
         # The excerpt is rendered text that can carry display names.
-        if self.excerpt and not is_identity_privacy_runtime_active():
+        if self.excerpt and not privacy_active:
             result["excerpt"] = self.excerpt
 
         return result

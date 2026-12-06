@@ -147,6 +147,15 @@ All notable changes to this project will be documented in this file.
 - Identity privacy: ADF smart links and link texts that point at a profile page,
   and ADF documents carried as JSON text in a string field, no longer pass a
   person's name, account ID or profile URL; ADF mention nodes were already neutral
+- Identity privacy: the title of a Confluence comment (`Re: <page title>`, or the
+  container title as fallback) showed the owner's real name for a comment on the
+  home page of a personal space, and `ConfluenceUserSearchResult.title` copied the
+  display name of a user hit. Under privacy a comment title is kept only when the
+  space is known and global; for a personal space, or when the response carries
+  no space information (Cloud v2 add, reply and inline responses), it becomes
+  `Personal space` (fail closed). The user search hit title is no longer copied
+  from the display name; the adapter derives it from the protected user. Output
+  without privacy is unchanged
 - Identity privacy: Jira text cleaning (descriptions, comments, worklogs, rendered
   fields) replaced only `[~...]` mentions; rendered user anchors and links to
   profile pages (`ViewProfile.jspa` with `name`, `key` or `userkey`, Cloud

@@ -223,6 +223,7 @@ class CommentsMixin(ConfluenceClient):
                 comment_model = ConfluenceComment.from_api_response(
                     modified_comment_data,
                     base_url=self.config.url,
+                    space_key=space_key,
                 )
 
                 comment_models.append(comment_model)
@@ -343,6 +344,7 @@ class CommentsMixin(ConfluenceClient):
                 ``'storage'``.
         """
         content = self._comment_body_to_storage(content, content_format)
+        title_space_key: str | None = None
         try:
             v2_adapter = self._v2_adapter
             if v2_adapter:
@@ -371,13 +373,14 @@ class CommentsMixin(ConfluenceClient):
                     },
                 }
                 response = self.confluence.post("rest/api/content/", data=data)
+                title_space_key = space_key
                 space_key = ""
 
             if not response:
                 logger.error("Failed to reply to comment: empty response")
                 return None
 
-            return self._process_comment_response(response, space_key)
+            return self._process_comment_response(response, space_key, title_space_key)
 
         except requests.RequestException as e:
             logger.error(f"Network error when replying to comment: {str(e)}")
@@ -495,7 +498,9 @@ class CommentsMixin(ConfluenceClient):
 
                 comment_models.append(
                     ConfluenceComment.from_api_response(
-                        modified_comment_data, base_url=self.config.url
+                        modified_comment_data,
+                        base_url=self.config.url,
+                        space_key=space_key,
                     )
                 )
 
@@ -625,13 +630,20 @@ class CommentsMixin(ConfluenceClient):
             return None
 
     def _process_comment_response(
-        self, response: dict[str, Any], space_key: str
+        self,
+        response: dict[str, Any],
+        space_key: str,
+        title_space_key: str | None = None,
     ) -> ConfluenceComment:
         """Process a comment API response into a ConfluenceComment model.
 
         Args:
             response: Raw API response dict
             space_key: The space key for content processing
+            title_space_key: The key of the space that holds the page when it
+                differs from ``space_key`` (the reply path passes an empty
+                processing key); decides whether the title may be shown
+                under identity privacy
 
         Returns:
             Processed ConfluenceComment instance
@@ -678,4 +690,5 @@ class CommentsMixin(ConfluenceClient):
         return ConfluenceComment.from_api_response(
             modified_response,
             base_url=self.config.url,
+            space_key=title_space_key or space_key,
         )
