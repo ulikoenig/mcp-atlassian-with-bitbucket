@@ -844,7 +844,7 @@ def _resolve_oauth_access_token(fallback_token: str, service: str) -> str:
     return fallback_token
 
 
-_PROXY_TOKEN_REFUSED_MESSAGE = (  # noqa: S105 - message text, not a secret
+_PROXY_CREDENTIAL_REFUSED_MESSAGE = (
     "The OAuth proxy token for this session belongs to a different "
     "authorization domain than the {service} service, so it is not sent there. "
     "Use a credential issued by the {service} service."
@@ -1239,7 +1239,9 @@ async def _get_fetcher(ctx: Context, spec: _ServiceSpec) -> Any:
             )
             if proxied and resolved_auth_type != "oauth":
                 # Reclassifying the proxy's JWT as a PAT would send it as-is.
-                raise ValueError(_PROXY_TOKEN_REFUSED_MESSAGE.format(service=spec.name))
+                raise ValueError(
+                    _PROXY_CREDENTIAL_REFUSED_MESSAGE.format(service=spec.name)
+                )
 
             credentials = {
                 "user_email_context": user_email,
@@ -1271,7 +1273,9 @@ async def _get_fetcher(ctx: Context, spec: _ServiceSpec) -> Any:
                     "it is outside the proxy upstream's authorization domain.",
                     spec.name,
                 )
-                raise ValueError(_PROXY_TOKEN_REFUSED_MESSAGE.format(service=spec.name))
+                raise ValueError(
+                    _PROXY_CREDENTIAL_REFUSED_MESSAGE.format(service=spec.name)
+                )
             return await _validate_for_request(
                 request,
                 spec,

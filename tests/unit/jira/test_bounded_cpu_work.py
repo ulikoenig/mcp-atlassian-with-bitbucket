@@ -101,7 +101,9 @@ class TestTimeInStatus:
         )
         config = SLAConfig(default_metrics=["time_in_status"])
         began = time.perf_counter()
-        result = jira_fetcher._calculate_time_in_status(dates, True, config)
+        result = jira_fetcher._calculate_time_in_status(
+            dates, working_hours_only=True, sla_config=config
+        )
         assert time.perf_counter() - began < 5.0
         assert len(result.statuses) <= count
 

@@ -821,7 +821,7 @@ class JiraIdentityAdapter:
             return False
         return any(
             isinstance(key, str)
-            and isinstance(item, (str, dict))
+            and isinstance(item, str | dict)
             and any(marker in key.casefold() for marker in _AVATAR_KEY_MARKERS)
             for key, item in value.items()
         )

@@ -254,7 +254,7 @@ def _prune_saved_diffs(directory: Path, dir_fd: int, suffix: str) -> None:
     """Remove saved diff files older than ``_DIFF_MAX_AGE_SECONDS``."""
     cutoff = time.time() - _DIFF_MAX_AGE_SECONDS
     try:
-        with os.scandir(dir_fd if dir_fd >= 0 else directory) as entries:
+        with os.scandir(dir_fd if dir_fd >= 0 else str(directory)) as entries:
             stale = [
                 entry.name
                 for entry in entries

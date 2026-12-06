@@ -422,7 +422,7 @@ def collect_known_emails(value: Any, extra: Iterable[str] = ()) -> frozenset[str
             for key, child in item.items():
                 if key in _EMAIL_KEYS and isinstance(child, str) and "@" in child:
                     known.add(child.strip().casefold())
-                elif isinstance(child, (dict, list)):
+                elif isinstance(child, dict | list):
                     stack.append(child)
         elif isinstance(item, list):
             stack.extend(item)
