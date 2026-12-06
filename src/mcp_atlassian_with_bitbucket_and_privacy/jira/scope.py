@@ -540,8 +540,7 @@ def refuse_out_of_scope_jql_references(
                 i += 1
             else:
                 if tokens[i][0] == "str" or (
-                    tokens[i][0] == "word"
-                    and tokens[i][1].lower() not in _JQL_RESERVED
+                    tokens[i][0] == "word" and tokens[i][1].lower() not in _JQL_RESERVED
                 ):
                     check(tokens[i][1], operand_role)
                 i += 1

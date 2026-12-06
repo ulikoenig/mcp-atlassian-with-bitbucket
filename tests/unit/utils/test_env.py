@@ -316,7 +316,9 @@ class TestGetRegexEnvMustReject:
         """The fallback itself must satisfy the check it enforces."""
         monkeypatch.setenv("TEST_PATTERN", default)
         assert (
-            get_regex_env("TEST_PATTERN", "^unused$", must_reject=PATH_UNSAFE_KEY_SAMPLES)
+            get_regex_env(
+                "TEST_PATTERN", "^unused$", must_reject=PATH_UNSAFE_KEY_SAMPLES
+            )
             == default
         )
 

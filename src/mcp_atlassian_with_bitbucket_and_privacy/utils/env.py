@@ -138,7 +138,7 @@ def get_regex_env(
     if not raw:
         return default
     try:
-        adapter = TypeAdapter(Annotated[str, Field(pattern=raw)])
+        adapter: TypeAdapter[str] = TypeAdapter(Annotated[str, Field(pattern=raw)])
     except SchemaError as exc:
         logger.warning(
             "Invalid regex for %s=%r (%s); using default %r",

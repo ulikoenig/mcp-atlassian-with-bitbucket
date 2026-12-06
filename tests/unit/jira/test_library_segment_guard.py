@@ -104,7 +104,7 @@ def _cases() -> list[tuple[str, str, bool]]:
     ids=[f"{m}.{p}" for m, p, _ in _cases()],
 )
 def test_library_method_refuses_path_changing_id(
-    method: str, param: str, is_list: bool, bad: str
+    method: str, param: str, bad: str, *, is_list: bool
 ) -> None:
     fetcher = _fetcher()
     value: object = [bad] if is_list else bad

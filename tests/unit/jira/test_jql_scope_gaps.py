@@ -35,7 +35,7 @@ _FIELDS: list[dict[str, Any]] = [
 ]
 
 
-def _kinds(metadata: bool = True) -> Any:
+def _kinds(*, metadata: bool = True) -> Any:
     fetcher = JiraFetcher(
         config=JiraConfig(
             url="https://example.atlassian.net",
@@ -53,8 +53,8 @@ def _kinds(metadata: bool = True) -> Any:
     return output_scope_kwargs(fetcher)["changelog_field_kinds"]
 
 
-def _check(jql: str, metadata: bool = True) -> None:
-    refuse_out_of_scope_jql_references(jql, _ALLOWED, _kinds(metadata))
+def _check(jql: str, *, metadata: bool = True) -> None:
+    refuse_out_of_scope_jql_references(jql, _ALLOWED, _kinds(metadata=metadata))
 
 
 @pytest.mark.security_regression

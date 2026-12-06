@@ -89,7 +89,7 @@ def test_epic_link_field_is_found() -> None:
 
 @pytest.mark.parametrize("metadata_readable", [True, False])
 def test_returned_epic_link_outside_the_filter_is_dropped_when_lookup_fails(
-    metadata_readable: bool,
+    *, metadata_readable: bool
 ) -> None:
     fetcher = _fetcher(_METADATA if metadata_readable else None)
     fetcher.get_field_ids_to_epic = MagicMock(  # type: ignore[method-assign]
@@ -191,7 +191,7 @@ def test_text_and_key_values_of_unclassified_fields_pass_when_allowed() -> None:
 
 
 @pytest.mark.parametrize("fake_first", [True, False])
-def test_epic_link_is_taken_from_the_schema_not_the_name(fake_first: bool) -> None:
+def test_epic_link_is_taken_from_the_schema_not_the_name(*, fake_first: bool) -> None:
     fake = _field("customfield_20000", "My Epic Link Notes", _TEXT, "string")
     real = _field("customfield_10014", "Epic Link", _EPIC_LINK)
     other = _field("customfield_10011", "Epic Name", _EPIC_NAME)
