@@ -456,8 +456,9 @@ async def get_pull_request_diff(
     save_to_file: Annotated[
         bool,
         Field(
-            description="Save diff to a temporary file and return only the "
-            "file path and metadata (size, line count) instead of the raw "
+            description="Save diff to a private file under the server's file "
+            "root and return only the file path and metadata (size, line "
+            "count) instead of the raw "
             "diff text. Use this for large diffs to avoid flooding the "
             "context window. Read the file separately with a file-read tool.",
             default=False,

@@ -210,6 +210,16 @@ All notable changes to this project will be documented in this file.
   omit the raw dev-status `detail` objects when privacy is on; the extracted
   `pullRequests`, `branches`, `commits` and `repositories` remain.
 
+- `bitbucket_get_pull_request_diff` with `save_to_file=true` no longer writes to
+  the shared system temp directory under a name that depends only on the pull
+  request ID. The diff goes to a `bitbucket-diffs` directory under the
+  configured file root (`MCP_ATLASSIAN_FILES_DIR`, so confined on HTTP/SSE
+  transports too), is created exclusively with a random name (owner-only
+  `0700`/`0600` on POSIX, inherited access rules on Windows), is never written
+  through an existing file or link, and files older than 24 hours are removed on
+  the next save. A symlinked, junctioned or (POSIX) foreign-owned
+  `bitbucket-diffs` directory is refused.
+
 ### Changed
 
 - Identity privacy: arbitrary tool error text is redacted by default. Setting

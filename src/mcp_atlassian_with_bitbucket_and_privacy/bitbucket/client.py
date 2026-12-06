@@ -4,11 +4,14 @@ Supports both Bitbucket Cloud (REST API 2.0) and Server/Data Center (REST API 1.
 with automatic platform detection based on URL.
 """
 
+import errno
 import logging
 import math
 import os
+import re
+import secrets
 import ssl
-import tempfile
+import stat
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -25,6 +28,7 @@ from mcp_atlassian_with_bitbucket_and_privacy.utils.http import (
     DEFAULT_RETRY_MAX_RETRY_AFTER,
     current_call_budget,
 )
+from mcp_atlassian_with_bitbucket_and_privacy.utils.io import get_file_root
 from mcp_atlassian_with_bitbucket_and_privacy.utils.ssrf_adapter import url_origin
 
 from .config import BitbucketConfig
@@ -45,6 +49,12 @@ from .transport import install_bounded_transport
 _MAX_RETRIES = 3
 _RETRY_STATUS_CODES = {429, 500, 502, 503, 504}
 _RETRY_BASE_DELAY = 1.0  # seconds
+
+# Saved diffs live in this subdirectory of the confined file root
+_DIFF_DIR_NAME = "bitbucket-diffs"
+# Saved diffs older than this are removed on the next save
+_DIFF_MAX_AGE_SECONDS = 24 * 60 * 60
+_DIFF_CREATE_ATTEMPTS = 5
 
 # Cloud pagination follows at most this many pages per call
 _MAX_PAGES = 100
@@ -181,6 +191,88 @@ def _refuse_dot_segments(request: httpx.Request) -> None:
     raw_path = request.url.raw_path.decode("ascii", "replace").split("?", 1)[0]
     if has_dot_segment(raw_path):
         raise ValueError("Refusing Bitbucket request with a dot segment in its path")
+
+
+def _open_private_diff_dir() -> tuple[Path, int]:
+    """Return the owner-only directory for saved diffs and a descriptor for it.
+
+    The descriptor (``-1`` where directories cannot be opened, i.e. Windows) is
+    opened without following links, so the later file creation, pruning and
+    permission change act on the directory that was checked even if the path is
+    swapped for a link afterwards. The caller closes it.
+
+    Raises:
+        ValueError: If the directory is a link, not a directory, or owned by
+            another account.
+    """
+    root = Path(get_file_root())
+    root.mkdir(parents=True, exist_ok=True)
+    directory = root / _DIFF_DIR_NAME
+    try:
+        os.mkdir(directory, 0o700)
+    except FileExistsError:
+        pass
+    msg = f"Refusing to save a diff through {directory}"
+    if not hasattr(os, "geteuid"):
+        info = os.lstat(directory)
+        reparse = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+        if (
+            stat.S_ISLNK(info.st_mode)
+            or not stat.S_ISDIR(info.st_mode)
+            or getattr(info, "st_file_attributes", 0) & reparse
+        ):
+            raise ValueError(msg)
+        return directory, -1
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_DIRECTORY", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+    )
+    try:
+        fd = os.open(directory, flags)
+    except OSError as e:
+        if e.errno in (errno.ELOOP, errno.ENOTDIR):
+            raise ValueError(msg) from e
+        raise
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISDIR(info.st_mode):
+            raise ValueError(msg)
+        if info.st_uid != os.geteuid():
+            msg = f"{directory} is owned by another account"
+            raise ValueError(msg)
+        if stat.S_IMODE(info.st_mode) & 0o077:
+            os.chmod(fd, 0o700)
+    except BaseException:
+        os.close(fd)
+        raise
+    return directory, fd
+
+
+def _prune_saved_diffs(directory: Path, dir_fd: int, suffix: str) -> None:
+    """Remove saved diff files older than ``_DIFF_MAX_AGE_SECONDS``."""
+    cutoff = time.time() - _DIFF_MAX_AGE_SECONDS
+    try:
+        with os.scandir(dir_fd if dir_fd >= 0 else directory) as entries:
+            stale = [
+                entry.name
+                for entry in entries
+                if entry.name.startswith("bitbucket-")
+                and entry.name.endswith(suffix)
+                and entry.is_file(follow_symlinks=False)
+                and entry.stat(follow_symlinks=False).st_mtime < cutoff
+            ]
+    except OSError:
+        return
+    for name in stale:
+        try:
+            if dir_fd >= 0:
+                os.unlink(name, dir_fd=dir_fd)
+            else:
+                os.unlink(directory / name)
+        except OSError:
+            continue
 
 
 class BitbucketClient:
@@ -986,15 +1078,59 @@ class BitbucketClient:
         prefix: str = "bitbucket",
         suffix: str = ".txt",
     ) -> dict[str, Any]:
-        """Write content to a temp file, return metadata instead of content."""
-        tmp = Path(tempfile.gettempdir()) / f"{prefix}{suffix}"
-        tmp.write_text(content, encoding="utf-8")
+        """Write content to a private file, return metadata instead of content.
+
+        The file goes into a ``bitbucket-diffs`` directory under the confined
+        file root (see ``get_file_root``), not into the shared system temp
+        directory. Its name carries a random part and it is created
+        exclusively with owner-only permissions, so it is neither guessable nor
+        written through a pre-existing file or link, and no two saves share
+        one. Files older than a day are removed on the next save.
+        """
+        directory, dir_fd = _open_private_diff_dir()
+        try:
+            _prune_saved_diffs(directory, dir_fd, suffix)
+            safe_prefix = re.sub(r"[^A-Za-z0-9._-]", "_", prefix)
+            data = content.encode("utf-8")
+            flags = (
+                os.O_WRONLY
+                | os.O_CREAT
+                | os.O_EXCL
+                | getattr(os, "O_NOFOLLOW", 0)
+                | getattr(os, "O_CLOEXEC", 0)
+                | getattr(os, "O_BINARY", 0)
+            )
+            for _ in range(_DIFF_CREATE_ATTEMPTS):
+                name = f"{safe_prefix}-{secrets.token_urlsafe(16)}{suffix}"
+                try:
+                    if dir_fd >= 0:
+                        fd = os.open(name, flags, 0o600, dir_fd=dir_fd)
+                    else:
+                        fd = os.open(directory / name, flags, 0o600)
+                except FileExistsError:
+                    continue
+                try:
+                    with os.fdopen(fd, "wb") as handle:
+                        handle.write(data)
+                except BaseException:
+                    if dir_fd >= 0:
+                        os.unlink(name, dir_fd=dir_fd)
+                    else:
+                        os.unlink(directory / name)
+                    raise
+                break
+            else:
+                raise OSError("Could not create a unique file for the saved diff")
+        finally:
+            if dir_fd >= 0:
+                os.close(dir_fd)
+        tmp = directory / name
         line_count = content.count("\n") + (
             1 if content and not content.endswith("\n") else 0
         )
         return {
             "file_path": str(tmp),
-            "size_bytes": tmp.stat().st_size,
+            "size_bytes": len(data),
             "lines": line_count,
             "message": f"Content saved to {tmp}. Use Read tool to access it.",
         }
