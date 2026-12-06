@@ -18,7 +18,7 @@ from ..models.jira.issue import restrict_changelogs
 from ..privacy.runtime import is_identity_privacy_runtime_active
 from ..utils import parse_date
 from ..utils.truncation import merge_truncation
-from ..utils.urls import path_segment
+from ..utils.urls import path_segment, single_segment_ids
 from .constants import DEFAULT_READ_JIRA_FIELDS
 from .epics import epic_post_creation_fields
 from .protocols import (
@@ -100,6 +100,7 @@ class IssuesMixin(
             )
             return description_adf
 
+    @single_segment_ids("issue_key")
     def get_issue(
         self,
         issue_key: str,
@@ -1353,6 +1354,7 @@ class IssuesMixin(
             "failed": failed,
         }
 
+    @single_segment_ids("issue_key")
     def update_issue(
         self,
         issue_key: str,
@@ -1611,6 +1613,7 @@ class IssuesMixin(
                 )
         return str(identifier)
 
+    @single_segment_ids("issue_key")
     def assign_issue(
         self,
         issue_key: str,
@@ -1811,6 +1814,7 @@ class IssuesMixin(
             **output_scope_kwargs(self),
         )
 
+    @single_segment_ids("issue_key")
     def delete_issue(self, issue_key: str) -> bool:
         """
         Delete a Jira issue.
@@ -1832,6 +1836,7 @@ class IssuesMixin(
             logger.error(msg)
             raise Exception(msg) from e
 
+    @single_segment_ids("issue_key")
     def move_issue(self, issue_key: str, target_project_key: str) -> JiraIssue:
         """
         Move a Jira issue to a different project.
@@ -2098,6 +2103,7 @@ class IssuesMixin(
                 f"Error getting transitions for issue {issue_key}: {str(e)}"
             ) from e
 
+    @single_segment_ids("issue_key")
     def transition_issue(self, issue_key: str, transition_id: str) -> JiraIssue:
         """
         Transition an issue to a new status.

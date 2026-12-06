@@ -10,6 +10,7 @@ from ..models.jira import JiraSearchResult
 from ..utils.decorators import handle_auth_errors
 from ..utils.pagination import clamp_limit
 from ..utils.query_scope import and_scope_clause
+from ..utils.urls import single_segment_ids
 from .client import JiraClient
 from .constants import DEFAULT_READ_JIRA_FIELDS
 from .issues import _privacy_issue_expand
@@ -232,6 +233,7 @@ class SearchMixin(JiraClient, IssueOperationsProto):
             logger.error(f"Error searching issues with JQL '{jql}': {str(e)}")
             raise Exception(f"Error searching issues: {str(e)}") from e
 
+    @single_segment_ids("board_id")
     def get_board_issues(
         self,
         board_id: str,
@@ -309,6 +311,7 @@ class SearchMixin(JiraClient, IssueOperationsProto):
                 f"Error searching issues for board with JQL {str(e)}"
             ) from e
 
+    @single_segment_ids("sprint_id")
     def get_sprint_issues(
         self,
         sprint_id: str,

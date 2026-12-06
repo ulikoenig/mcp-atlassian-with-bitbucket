@@ -8,7 +8,7 @@ import requests
 
 from ..models.jira import JiraSprint
 from ..utils import parse_date
-from ..utils.urls import path_segment
+from ..utils.urls import path_segment, single_segment_ids
 from .client import JiraClient
 
 logger = logging.getLogger("mcp-jira")
@@ -17,6 +17,7 @@ logger = logging.getLogger("mcp-jira")
 class SprintsMixin(JiraClient):
     """Mixin for Jira sprints operations."""
 
+    @single_segment_ids("board_id")
     def get_all_sprints_from_board(
         self, board_id: str, state: str | None = None, start: int = 0, limit: int = 50
     ) -> list[dict[str, Any]]:
@@ -49,6 +50,7 @@ class SprintsMixin(JiraClient):
             logger.error(f"Error getting all sprints from board: {str(e)}")
             return []
 
+    @single_segment_ids("board_id")
     def get_all_sprints_from_board_model(
         self, board_id: str, state: str | None = None, start: int = 0, limit: int = 50
     ) -> list[JiraSprint]:
@@ -72,6 +74,7 @@ class SprintsMixin(JiraClient):
         )
         return [JiraSprint.from_api_response(sprint) for sprint in sprints]
 
+    @single_segment_ids("sprint_id")
     def update_sprint(
         self,
         sprint_id: str,
@@ -150,6 +153,7 @@ class SprintsMixin(JiraClient):
         )
         return True
 
+    @single_segment_ids("issue_keys")
     def move_issues_to_backlog(self, issue_keys: list[str]) -> bool:
         """Move issues to the backlog (removes them from any sprint).
 
@@ -168,6 +172,7 @@ class SprintsMixin(JiraClient):
         )
         return True
 
+    @single_segment_ids("board_id")
     def create_sprint(
         self,
         board_id: str,

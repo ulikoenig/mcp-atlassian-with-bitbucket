@@ -6,7 +6,7 @@ from typing import Any
 
 from requests import RequestException
 
-from ..utils.urls import ensure_single_segment_id
+from ..utils.urls import ensure_single_segment_id, single_segment_ids
 from .client import JiraClient
 
 logger = logging.getLogger("mcp-jira")
@@ -23,6 +23,7 @@ def _dedup_key(value: Any) -> str:
 class DevelopmentMixin(JiraClient):
     """Mixin for Jira development information operations."""
 
+    @single_segment_ids("issue_key")
     def get_issue_development_info(
         self,
         issue_key: str,
@@ -494,6 +495,7 @@ class DevelopmentMixin(JiraClient):
         )
         return discovered_types
 
+    @single_segment_ids("issue_keys")
     def get_issues_development_info(
         self,
         issue_keys: list[str],

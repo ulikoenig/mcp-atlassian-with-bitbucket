@@ -6,7 +6,7 @@ from typing import Any
 from ..models import JiraProject
 from ..models.jira.search import JiraSearchResult
 from ..models.jira.version import JiraVersion
-from ..utils.urls import path_segment
+from ..utils.urls import path_segment, single_segment_ids
 from .client import JiraClient
 from .protocols import SearchOperationsProto
 
@@ -113,6 +113,7 @@ class ProjectsMixin(JiraClient, SearchOperationsProto):
             logger.error(f"Error searching projects with query '{query}': {str(e)}")
             return []
 
+    @single_segment_ids("project_key")
     def get_project(self, project_key: str) -> dict[str, Any] | None:
         """
         Get project information by key.
@@ -134,6 +135,7 @@ class ProjectsMixin(JiraClient, SearchOperationsProto):
             logger.warning(f"Error getting project {project_key}: {e}")
             return None
 
+    @single_segment_ids("project_key")
     def get_project_model(self, project_key: str) -> JiraProject | None:
         """
         Get project information as a JiraProject model.
@@ -150,6 +152,7 @@ class ProjectsMixin(JiraClient, SearchOperationsProto):
 
         return JiraProject.from_api_response(project_data)
 
+    @single_segment_ids("project_key")
     def project_exists(self, project_key: str) -> bool:
         """
         Check if a project exists.
@@ -167,6 +170,7 @@ class ProjectsMixin(JiraClient, SearchOperationsProto):
         except Exception:
             return False
 
+    @single_segment_ids("project_key")
     def get_project_components(self, project_key: str) -> list[dict[str, Any]]:
         """
         Get all components for a project.
@@ -187,6 +191,7 @@ class ProjectsMixin(JiraClient, SearchOperationsProto):
             )
             return []
 
+    @single_segment_ids("project_key")
     def get_project_versions(self, project_key: str) -> list[dict[str, Any]]:
         """
         Get all versions for a project.
@@ -210,6 +215,7 @@ class ProjectsMixin(JiraClient, SearchOperationsProto):
             logger.error(f"Error getting versions for project {project_key}: {str(e)}")
             return []
 
+    @single_segment_ids("project_key")
     def get_project_roles(self, project_key: str) -> dict[str, Any]:
         """
         Get all roles for a project.
@@ -228,6 +234,7 @@ class ProjectsMixin(JiraClient, SearchOperationsProto):
             logger.error(f"Error getting roles for project {project_key}: {str(e)}")
             return {}
 
+    @single_segment_ids("project_key", "role_id")
     def get_project_role_members(
         self, project_key: str, role_id: str
     ) -> list[dict[str, Any]]:
@@ -257,6 +264,7 @@ class ProjectsMixin(JiraClient, SearchOperationsProto):
             )
             return []
 
+    @single_segment_ids("project_key")
     def get_project_permission_scheme(self, project_key: str) -> dict[str, Any] | None:
         """
         Get the permission scheme for a project.
@@ -283,6 +291,7 @@ class ProjectsMixin(JiraClient, SearchOperationsProto):
             )
             return None
 
+    @single_segment_ids("project_key")
     def get_project_notification_scheme(
         self, project_key: str
     ) -> dict[str, Any] | None:
@@ -311,6 +320,7 @@ class ProjectsMixin(JiraClient, SearchOperationsProto):
             )
             return None
 
+    @single_segment_ids("project_key")
     def get_project_issue_types(self, project_key: str) -> list[dict[str, Any]]:
         """
         Get all issue types available for a project.
@@ -375,6 +385,7 @@ class ProjectsMixin(JiraClient, SearchOperationsProto):
             )
             return []
 
+    @single_segment_ids("project_key", "issue_type_id")
     def get_create_fields(
         self, project_key: str, issue_type_id: str
     ) -> list[dict[str, Any]]:
@@ -444,6 +455,7 @@ class ProjectsMixin(JiraClient, SearchOperationsProto):
             )
             return []
 
+    @single_segment_ids("project_key")
     def get_project_fields(self, project_key: str) -> list[dict[str, Any]]:
         """
         Get the fields available on issues of a project (the full create schema),
@@ -513,6 +525,7 @@ class ProjectsMixin(JiraClient, SearchOperationsProto):
             logger.error(f"Error getting fields for project {project_key}: {str(e)}")
             return []
 
+    @single_segment_ids("project_key")
     def get_project_issues_count(self, project_key: str) -> int:
         """
         Get the total number of issues in a project.
@@ -545,6 +558,7 @@ class ProjectsMixin(JiraClient, SearchOperationsProto):
             )
             return 0
 
+    @single_segment_ids("project_key")
     def get_project_issues(
         self, project_key: str, start: int = 0, limit: int = 50
     ) -> JiraSearchResult:
@@ -676,6 +690,7 @@ class ProjectsMixin(JiraClient, SearchOperationsProto):
             )
             return []
 
+    @single_segment_ids("project_key")
     def create_project_version(
         self,
         project_key: str,
@@ -705,6 +720,7 @@ class ProjectsMixin(JiraClient, SearchOperationsProto):
             description=description,
         )
 
+    @single_segment_ids("version_id")
     def update_project_version(
         self,
         version_id: str,

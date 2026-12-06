@@ -18,6 +18,7 @@ from ..models.jira.sla import (
     TimeInStatusMetric,
     WorkingHoursConfig,
 )
+from ..utils.urls import single_segment_ids
 from .client import JiraClient
 from .config import SLAConfig
 from .metrics import MetricsMixin
@@ -52,6 +53,7 @@ IN_PROGRESS_CATEGORY_KEY = "indeterminate"
 class SLAMixin(JiraClient, MetricsOperationsProto):
     """Mixin for Jira SLA calculations."""
 
+    @single_segment_ids("issue_key")
     def get_issue_sla(
         self,
         issue_key: str,
@@ -147,6 +149,7 @@ class SLAMixin(JiraClient, MetricsOperationsProto):
             raw_dates=raw_dates,
         )
 
+    @single_segment_ids("issue_keys")
     def batch_get_issue_sla(
         self,
         issue_keys: list[str],

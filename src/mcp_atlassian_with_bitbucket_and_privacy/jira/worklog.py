@@ -8,7 +8,7 @@ from ..models import JiraWorklog
 from ..models.jira.adf import adf_to_text
 from ..utils import parse_date
 from ..utils.truncation import mark_truncated
-from ..utils.urls import path_segment
+from ..utils.urls import path_segment, single_segment_ids
 from .client import JiraClient
 
 logger = logging.getLogger("mcp-jira")
@@ -67,6 +67,7 @@ class WorklogMixin(JiraClient):
 
         return total_seconds
 
+    @single_segment_ids("issue_key")
     def add_worklog(
         self,
         issue_key: str,
@@ -170,6 +171,7 @@ class WorklogMixin(JiraClient):
             logger.error(f"Error adding worklog to issue {issue_key}: {str(e)}")
             raise Exception(f"Error adding worklog: {str(e)}") from e
 
+    @single_segment_ids("issue_key")
     def get_worklog(self, issue_key: str) -> dict[str, Any]:
         """
         Get the worklog data for an issue.
@@ -186,6 +188,7 @@ class WorklogMixin(JiraClient):
             logger.warning(f"Error getting worklog for {issue_key}: {e}")
             return {"worklogs": []}
 
+    @single_segment_ids("issue_key")
     def get_worklog_models(self, issue_key: str) -> list[JiraWorklog]:
         """
         Get all worklog entries for an issue as JiraWorklog models.
@@ -206,6 +209,7 @@ class WorklogMixin(JiraClient):
 
         return result
 
+    @single_segment_ids("issue_key")
     def get_worklogs(self, issue_key: str) -> list[dict[str, Any]]:
         """
         Get all worklog entries for an issue.

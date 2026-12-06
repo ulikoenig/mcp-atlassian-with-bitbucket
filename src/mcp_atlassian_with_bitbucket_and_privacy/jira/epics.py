@@ -7,6 +7,7 @@ from typing import Any
 from ..exceptions import MCPAtlassianAuthenticationError, ScopeViolationError
 from ..models.jira import JiraIssue, JiraSearchResult
 from ..utils.pagination import clamp_limit
+from ..utils.urls import single_segment_ids
 from .client import JiraClient
 from .protocols import (
     FieldsOperationsProto,
@@ -344,6 +345,7 @@ class EpicsMixin(
             issue_type_name
         )
 
+    @single_segment_ids("issue_key", "epic_key")
     def link_issue_to_epic(self, issue_key: str, epic_key: str) -> JiraIssue:
         """
         Link an existing issue to an epic.
@@ -479,6 +481,7 @@ class EpicsMixin(
                 raise Exception(f"Error linking issue to epic: {str(e)}")
             raise
 
+    @single_segment_ids("epic_key")
     def get_epic_issues(
         self, epic_key: str, start: int = 0, limit: int = 50
     ) -> list[JiraIssue]:
@@ -906,6 +909,7 @@ class EpicsMixin(
             has_more = len(children) >= max_children and last_page_size >= last_request
         return children, has_more
 
+    @single_segment_ids("epic_key")
     def get_epic_summary(
         self, epic_key: str, *, max_children: int = 100, include_children: bool = False
     ) -> dict[str, Any]:
@@ -1302,6 +1306,7 @@ class EpicsMixin(
         """
         return self._get_epic_issues_result_by_jql(epic_key, jql, start, limit).issues
 
+    @single_segment_ids("issue_key")
     def update_epic_fields(self, issue_key: str, kwargs: dict[str, Any]) -> JiraIssue:
         """
         Update Epic-specific fields after Epic creation.

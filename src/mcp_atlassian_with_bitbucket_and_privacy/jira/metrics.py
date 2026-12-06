@@ -13,6 +13,7 @@ from ..models.jira.metrics import (
     StatusTimeSummary,
 )
 from ..utils import parse_date
+from ..utils.urls import single_segment_ids
 from .client import JiraClient
 from .protocols import IssueOperationsProto
 
@@ -27,6 +28,7 @@ MAX_CHANGELOG_HISTORIES = 50_000
 class MetricsMixin(JiraClient, IssueOperationsProto):
     """Mixin for Jira issue metrics and date operations."""
 
+    @single_segment_ids("issue_key")
     def get_issue_dates(
         self,
         issue_key: str,
@@ -150,6 +152,7 @@ class MetricsMixin(JiraClient, IssueOperationsProto):
             logger.error(f"Error getting dates for issue {issue_key}: {str(e)}")
             raise
 
+    @single_segment_ids("issue_keys")
     def batch_get_issue_dates(
         self,
         issue_keys: list[str],

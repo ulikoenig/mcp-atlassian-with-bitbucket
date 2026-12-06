@@ -86,6 +86,15 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- The Jira library methods that hand an issue key, board ID, sprint ID or
+  project key to `atlassian-python-api` (which places it in the URL path
+  unencoded) now refuse a value that is not one plain path segment before any
+  request is made, as the Confluence library methods already did. Until now only
+  the tool schemas limited those values, so a loosened
+  `JIRA_ISSUE_KEY_PATTERN` or a direct library call could reach another
+  endpoint through `get_issue`, the watcher, attachment, sprint and board
+  calls. The comment path checks the key after the internal-only guard, which
+  keeps reporting odd spellings itself.
 - A failed connection to a request-supplied or allowlisted host (refused,
   reset, timed out) no longer shows the socket error (`[Errno 111] ...`), which
   allowed probing ports of the server's network. The pinned connection of the

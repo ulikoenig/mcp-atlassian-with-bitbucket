@@ -7,7 +7,7 @@ from requests.exceptions import HTTPError
 
 from ..models import JiraIssue, JiraTransition
 from ..utils.decorators import handle_auth_errors
-from ..utils.urls import path_segment
+from ..utils.urls import path_segment, single_segment_ids
 from .protocols import IssueOperationsProto, UsersOperationsProto
 from .scope import ScopeMixin
 
@@ -18,6 +18,7 @@ class TransitionsMixin(ScopeMixin, IssueOperationsProto, UsersOperationsProto):
     """Mixin for Jira transition operations."""
 
     @handle_auth_errors("Jira API")
+    @single_segment_ids("issue_key")
     def get_available_transitions(
         self,
         issue_key: str,
@@ -195,6 +196,7 @@ class TransitionsMixin(ScopeMixin, IssueOperationsProto, UsersOperationsProto):
             result["name"] = result["value"]
         return result
 
+    @single_segment_ids("issue_key")
     def get_transitions(
         self, issue_key: str, *, expand_fields: bool = False
     ) -> list[dict[str, Any]]:
@@ -225,6 +227,7 @@ class TransitionsMixin(ScopeMixin, IssueOperationsProto, UsersOperationsProto):
                 return [item for item in transitions if isinstance(item, dict)]
         return []
 
+    @single_segment_ids("issue_key")
     def get_transitions_models(self, issue_key: str) -> list[JiraTransition]:
         """
         Get the available status transitions for an issue as JiraTransition models.
