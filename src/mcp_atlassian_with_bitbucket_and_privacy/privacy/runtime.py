@@ -6,6 +6,8 @@ import os
 from collections.abc import Callable
 from contextvars import ContextVar, Token
 
+from ..utils.url_redaction import scrub_url_userinfo
+
 _privacy_runtime_active: ContextVar[bool] = ContextVar(
     "mcp_atlassian_with_bitbucket_and_privacy_identity_privacy_active",
     default=False,
@@ -76,4 +78,5 @@ def privacy_safe_exception_detail(error: BaseException) -> str:
     """Return only the exception type while error redaction is active."""
     if error_details_redacted():
         return type(error).__name__
-    return str(error).strip() or type(error).__name__
+    # Library errors echo proxy URLs with their userinfo.
+    return scrub_url_userinfo(str(error)).strip() or type(error).__name__

@@ -86,6 +86,15 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Proxy URL credentials no longer reach logs or tool errors through code paths
+  other than the PAC loader. The sensitive-config log line (`HTTP_PROXY` and
+  friends) shows only scheme, host, port and path instead of the first and last
+  four characters, which exposed the password of short URLs. The log handler
+  removes `user:password@` from every record (message, traceback and stack),
+  and the tool error boundary (`handle_tool_errors`, the Atlassian API error
+  decorator and the privacy exception detail) scrubs it from the error text and
+  the traceback it logs; `requests` echoes a malformed proxy URL verbatim in
+  `InvalidURL`.
 - Very deeply nested JSON in a tool result (thousands of levels) no longer
   raises `RecursionError` inside the identity privacy guard for Confluence and
   Bitbucket results or for JSON text that does not parse any more. The Jira

@@ -1,4 +1,5 @@
 import logging
+import traceback
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from functools import wraps
@@ -21,6 +22,9 @@ from mcp_atlassian_with_bitbucket_and_privacy.privacy.runtime import (
 )
 from mcp_atlassian_with_bitbucket_and_privacy.utils.http import ResponseTooLargeError
 from mcp_atlassian_with_bitbucket_and_privacy.utils.toolsets import TOOLSET_TAG_PREFIX
+from mcp_atlassian_with_bitbucket_and_privacy.utils.url_redaction import (
+    scrub_url_userinfo,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -120,11 +124,13 @@ def handle_tool_errors(func: F) -> F:
                 )
                 message = f"Error calling tool '{tool_name}'"
             else:
+                # The traceback is formatted here, not left to exc_info, so
+                # that the userinfo of a proxy URL in it is scrubbed.
                 logger.error(
-                    "Error in tool '%s': %s",
+                    "Error in tool '%s': %s\n%s",
                     tool_name,
                     detail,
-                    exc_info=True,
+                    scrub_url_userinfo("".join(traceback.format_exception(e))),
                 )
                 message = f"Error calling tool '{tool_name}': {detail}"
             raise ToolError(message) from e
@@ -242,7 +248,7 @@ def handle_atlassian_api_errors(service_name: str = "Atlassian API") -> Callable
                         logger.error(
                             "HTTP error during %s: %s",
                             operation_name,
-                            http_err,
+                            scrub_url_userinfo(str(http_err)),
                             exc_info=False,
                         )
                     raise http_err
@@ -258,7 +264,7 @@ def handle_atlassian_api_errors(service_name: str = "Atlassian API") -> Callable
                 if not error_details_redacted():
                     message = (
                         f"{operation_name} returned an unexpected response from "
-                        f"{service_name}: missing key {e}"
+                        f"{service_name}: missing key {scrub_url_userinfo(str(e))}"
                     )
                 raise ValueError(message) from e
             except ResponseTooLargeError as e:
@@ -270,7 +276,7 @@ def handle_atlassian_api_errors(service_name: str = "Atlassian API") -> Callable
                 )
                 message = f"{service_name} response to {operation_name} is too large"
                 if not error_details_redacted():
-                    message = f"{message}: {e}"
+                    message = f"{message}: {scrub_url_userinfo(str(e))}"
                 raise ValueError(message) from e
             except requests.RequestException as e:
                 operation_name = getattr(func, "__name__", "API operation")
@@ -282,7 +288,7 @@ def handle_atlassian_api_errors(service_name: str = "Atlassian API") -> Callable
                 )
                 message = f"Network error during {operation_name}"
                 if not error_details_redacted():
-                    message = f"{message}: {e}"
+                    message = f"{message}: {scrub_url_userinfo(str(e))}"
                 raise ValueError(message) from e
             except (ValueError, TypeError) as e:
                 operation_name = getattr(func, "__name__", "API operation")
@@ -294,7 +300,7 @@ def handle_atlassian_api_errors(service_name: str = "Atlassian API") -> Callable
                 )
                 message = f"Error processing {operation_name} results"
                 if not error_details_redacted():
-                    message = f"{message}: {e}"
+                    message = f"{message}: {scrub_url_userinfo(str(e))}"
                 raise ValueError(message) from e
             except Exception as e:  # noqa: BLE001 - Intentional fallback with logging
                 operation_name = getattr(func, "__name__", "API operation")
@@ -312,7 +318,7 @@ def handle_atlassian_api_errors(service_name: str = "Atlassian API") -> Callable
                     )
                 message = f"Unexpected error during {operation_name}"
                 if not error_details_redacted():
-                    message = f"{message}: {e}"
+                    message = f"{message}: {scrub_url_userinfo(str(e))}"
                 raise RuntimeError(message) from e
 
         return wrapper

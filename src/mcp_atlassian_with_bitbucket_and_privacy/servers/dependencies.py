@@ -56,12 +56,14 @@ from mcp_atlassian_with_bitbucket_and_privacy.utils.env import (
 from mcp_atlassian_with_bitbucket_and_privacy.utils.oauth import OAuthConfig
 from mcp_atlassian_with_bitbucket_and_privacy.utils.proxy import (
     get_proxy_settings_from_env,
-    scrub_url_userinfo,
 )
 from mcp_atlassian_with_bitbucket_and_privacy.utils.ssrf_adapter import (
     is_operator_trusted_url,
     is_trusted_for_origins,
     url_origin,
+)
+from mcp_atlassian_with_bitbucket_and_privacy.utils.url_redaction import (
+    scrub_url_userinfo,
 )
 from mcp_atlassian_with_bitbucket_and_privacy.utils.urls import (
     URL_REFUSED_MESSAGE,

@@ -388,6 +388,11 @@ with optional PAC/WPAD auto-configuration.
 
 Service-specific variables override global ones. PAC/WPAD is opt-in and is
 only evaluated when no explicit proxy is configured for that service.
+
+Proxy and PAC URLs may carry `user:password@`. The startup log shows only scheme,
+host, port and path of such a URL, and the log handler and the tool error
+boundary remove the userinfo of any URL that a library error text or traceback
+echoes (it is replaced by `<redacted>`).
 PAC/WPAD support is provided by the optional `wpad` extra. Install it with
 `pip install "mcp-atlassian-with-bitbucket-and-privacy[wpad]"` or `uv add "mcp-atlassian-with-bitbucket-and-privacy[wpad]"` before
 enabling the feature. The published Docker image includes this extra.

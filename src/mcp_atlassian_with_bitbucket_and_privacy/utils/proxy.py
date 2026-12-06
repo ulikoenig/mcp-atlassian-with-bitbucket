@@ -4,10 +4,9 @@ from __future__ import annotations
 
 import logging
 import os
-import re
 from functools import lru_cache
 from typing import Any, Protocol, cast
-from urllib.parse import unquote, urlsplit, urlunsplit
+from urllib.parse import urlsplit
 
 from requests import Session
 from requests.utils import should_bypass_proxies
@@ -26,6 +25,9 @@ except ImportError:  # pragma: no cover - exercised without the wpad extra
 from .env import is_env_truthy
 from .logging import log_config_param
 from .ssrf_adapter import _refuse_dot_segments
+from .url_redaction import redact_url as _redact_url
+from .url_redaction import scrub_secret_url as _scrub_secret_url
+from .url_redaction import split_url_credentials as _split_url_credentials
 
 DEFAULT_PROXY_WPAD_URL = "http://wpad/wpad.dat"
 PAC_ALLOWED_CONTENT_TYPES = (
@@ -35,93 +37,6 @@ PAC_ALLOWED_CONTENT_TYPES = (
     "text/plain",
 )
 PAC_FETCH_TIMEOUT_SECONDS = 10
-_URL_USERINFO_RE = re.compile(r"(?P<scheme>[A-Za-z][A-Za-z0-9+.-]*://)[^/\s]*@")
-_URL_AUTHORITY_RE = re.compile(
-    r"(?P<scheme>[A-Za-z][A-Za-z0-9+.-]*)://(?P<authority>[^/?#]*)(?P<rest>.*)",
-    re.DOTALL,
-)
-_INVALID_URL = "<invalid URL>"
-
-
-def _split_url_credentials(url: str) -> tuple[str, str | None, str | None] | None:
-    """Split userinfo off an absolute URL without trusting ``urlsplit``.
-
-    ``urlsplit`` ends the authority at an unencoded ``#``, ``?`` or ``/`` in a
-    password, which would leave part of the password in the "host". Such
-    URLs, and URLs without ``scheme://``, are rejected instead of guessed.
-
-    Args:
-        url: The configured URL.
-
-    Returns:
-        ``(url_without_userinfo, username, password)`` with decoded
-        credentials (``None`` when absent), or ``None`` when the URL is
-        ambiguous or not absolute.
-    """
-    match = _URL_AUTHORITY_RE.fullmatch(url)
-    if match is None or "@" in match["rest"]:
-        return None
-    authority = match["authority"]
-    if "@" not in authority:
-        return url, None, None
-    userinfo, _, host_port = authority.rpartition("@")
-    username, _, password = userinfo.partition(":")
-    clean = f"{match['scheme']}://{host_port}{match['rest']}"
-    return clean, unquote(username), unquote(password) if ":" in userinfo else None
-
-
-def _redact_url(url: str) -> str:
-    """Return a URL that is safe to log or show to a client.
-
-    Userinfo (``user:password@``), query and fragment can carry credentials or
-    tokens, so only scheme, host, port and path are kept. Fails closed.
-
-    Args:
-        url: The URL to redact.
-
-    Returns:
-        The URL without userinfo, query and fragment, or a placeholder when
-        the URL cannot be split reliably.
-    """
-    parts = _split_url_credentials(url)
-    if parts is None:
-        return _INVALID_URL
-    try:
-        split = urlsplit(parts[0])
-    except ValueError:
-        return _INVALID_URL
-    return urlunsplit((split.scheme, split.netloc, split.path, "", ""))
-
-
-def scrub_url_userinfo(text: str) -> str:
-    """Remove the userinfo of every absolute URL in a text.
-
-    Use for error text from third-party libraries (for example ``requests``
-    echoing a proxy URL) before it is logged or returned to a client.
-
-    Args:
-        text: Text that may contain URLs with ``user:password@``.
-
-    Returns:
-        The text with every URL userinfo replaced by ``<redacted>``.
-    """
-    return _URL_USERINFO_RE.sub(r"\g<scheme><redacted>@", text)
-
-
-def _scrub_secret_url(text: str, url: str) -> str:
-    """Remove a configured URL and any URL userinfo from an error text.
-
-    Args:
-        text: Error text, possibly produced by a third-party library.
-        url: The configured URL whose raw form must not survive.
-
-    Returns:
-        The text with the raw URL replaced by its redacted form and the
-        userinfo of every remaining URL removed.
-    """
-    if url:
-        text = text.replace(url, _redact_url(url))
-    return scrub_url_userinfo(text)
 
 
 class ProxyConfigProtocol(Protocol):
