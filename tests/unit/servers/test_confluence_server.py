@@ -1176,6 +1176,59 @@ async def test_update_page_accepts_empty_content(client, mock_confluence_fetcher
     assert call_kwargs["body"] == ""
 
 
+@pytest.mark.parametrize(
+    "content_file",
+    [r"\\attacker\share\page.md", r"\\?\UNC\attacker\share\page.md"],
+)
+def test_content_file_unc_path_is_refused_before_any_filesystem_access(
+    content_file, tmp_path, monkeypatch
+):
+    """A UNC content_file must not be resolved, probed or opened."""
+    from pathlib import Path
+
+    from src.mcp_atlassian_with_bitbucket_and_privacy.servers import (
+        confluence as confluence_server,
+    )
+
+    monkeypatch.chdir(tmp_path)
+    original_resolve = Path.resolve
+
+    def guarded_resolve(self, strict=False):
+        assert not str(self).startswith("\\\\"), f"resolved {self}"
+        return original_resolve(self, strict)
+
+    original_is_file = Path.is_file
+
+    def guarded_is_file(self):
+        assert not str(self).startswith("\\\\"), f"probed {self}"
+        return original_is_file(self)
+
+    monkeypatch.setattr(Path, "resolve", guarded_resolve)
+    monkeypatch.setattr(Path, "is_file", guarded_is_file)
+
+    with pytest.raises(ValueError, match="Path traversal detected"):
+        confluence_server._resolve_page_content(None, content_file)
+
+
+def test_content_file_does_not_expand_other_users_home(tmp_path, monkeypatch):
+    """``~name/...`` is not looked up in the account database."""
+    from pathlib import Path
+
+    from src.mcp_atlassian_with_bitbucket_and_privacy.servers import (
+        confluence as confluence_server,
+    )
+
+    monkeypatch.chdir(tmp_path)
+
+    def forbidden(self):
+        raise AssertionError("expanduser on a ~user path")
+
+    monkeypatch.setattr(Path, "expanduser", forbidden)
+
+    with pytest.raises(ValueError, match="does not exist"):
+        confluence_server._resolve_page_content(None, "~someone/page.md")
+
+
 def test_page_content_file_parameters_preserve_positional_order():
     """content_file should not shift existing positional parameters."""
     create_params = list(

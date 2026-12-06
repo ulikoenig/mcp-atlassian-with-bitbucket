@@ -181,6 +181,10 @@ filesystem root or a home directory. Put only files you intend callers to upload
 directory. In multi-user deployments every caller shares it, so prefer the base64
 `content` inputs and leave the directory empty when you can.
 
+Network and device paths (UNC, WebDAV, `\\?\`, `\\.\`) are refused before the path is
+resolved, because resolving one on Windows connects to its host. On Windows, paths on
+another drive, drive-relative paths and alternate data streams are refused too.
+
 On `stdio` (a local client) the boundary stays the working directory unless
 `MCP_ATLASSIAN_FILES_DIR` is set, so existing local setups keep working.
 Many desktop clients start the server in your home directory or in `/`. The server

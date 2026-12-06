@@ -86,6 +86,14 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Server-side file paths (attachment uploads and downloads, `content_file`)
+  that name a UNC, WebDAV or device location (`\\host\share`, `//host/share`,
+  `\\?\`, `\\.\`, `\??\`) are refused from the path text alone, before the
+  path is resolved. Resolving such a path on Windows made the server connect
+  to the named host and send the service account's credentials. On Windows,
+  drive-relative paths (`C:name`), paths on a drive other than the file root's
+  and alternate data streams (`file:stream`) are refused the same way.
+  `content_file` no longer expands `~name` (another user's home).
 - With the OAuth proxy enabled (`ATLASSIAN_OAUTH_PROXY_ENABLE=true`), the
   upstream access token is only sent to the Jira or Confluence service that
   shares the proxy upstream's authorization domain (one Data Center application,

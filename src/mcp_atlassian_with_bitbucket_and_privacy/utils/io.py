@@ -3,8 +3,9 @@
 import errno
 import logging
 import os
+import re
 import stat
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import IO, Literal
 
 from mcp_atlassian_with_bitbucket_and_privacy.utils.env import is_env_extended_truthy
@@ -176,6 +177,57 @@ def is_in_cwd_root(path: str | os.PathLike[str]) -> bool:
     return resolved.parent == Path(os.getcwd()).resolve(strict=False)
 
 
+_DRIVE_PREFIX = re.compile(r"^([A-Za-z]):")
+
+
+def _windows_drive(path: str | os.PathLike[str]) -> str:
+    """Return the casefolded drive or UNC share of *path* (``""`` if none)."""
+    return PureWindowsPath(os.fspath(path)).drive.casefold()
+
+
+def unsafe_path_reason(
+    raw: str, root_drives: frozenset[str], *, windows: bool
+) -> str | None:
+    """Say why *raw* must not be resolved on the filesystem, from its text alone.
+
+    Resolving or opening a UNC, WebDAV or device path on Windows makes the OS
+    connect to the named host and send the account's network credentials, so
+    these forms are refused before any filesystem call. The check reads only
+    the string, so it behaves the same on every platform.
+
+    Args:
+        raw: The caller-supplied path text.
+        root_drives: Casefolded drives or UNC shares of the file root (for
+            example ``c:``); paths on one of them are allowed.
+        windows: Whether Windows path rules apply (drive letters, alternate
+            data streams, forward slashes as UNC separators).
+
+    Returns:
+        A short reason, or ``None`` when the text is not one of the refused
+        forms. Containment in the root is still checked by the caller.
+    """
+    seps = "\\/" if windows else "\\"
+    two_separators = len(raw) >= 2 and raw[0] in seps and raw[1] in seps
+    if two_separators or (windows and raw.startswith("\\??\\")):
+        drive = _windows_drive(raw)
+        if drive and drive in root_drives:
+            return None
+        return "network or device path"
+    if not windows:
+        return None
+    rest = raw
+    match = _DRIVE_PREFIX.match(raw)
+    if match:
+        if raw[2:3] not in ("\\", "/"):
+            return "drive-relative path"
+        if f"{match.group(1).casefold()}:" not in root_drives:
+            return "path on another drive"
+        rest = raw[2:]
+    if ":" in rest:
+        return "alternate data stream"
+    return None
+
+
 def validate_safe_path(
     path: str | os.PathLike[str],
     base_dir: str | os.PathLike[str] | None = None,
@@ -183,7 +235,11 @@ def validate_safe_path(
     """Validate that a path does not escape the base directory.
 
     Resolves symlinks and normalizes the path to prevent path traversal
-    attacks (e.g., ``../../etc/passwd``).
+    attacks (e.g., ``../../etc/passwd``). UNC, WebDAV and device paths,
+    drive-relative paths, paths on another drive and alternate data streams are
+    refused from the path text alone, before anything touches the filesystem:
+    resolving a UNC path on Windows connects to its host and sends the
+    account's credentials.
 
     Args:
         path: The path to validate.
@@ -200,6 +256,29 @@ def validate_safe_path(
         base_dir = get_file_root()
 
     resolved_base = Path(base_dir).resolve(strict=False)
+    raw = os.fspath(path)
+    reason = unsafe_path_reason(
+        raw,
+        # A root on a mapped or subst drive resolves to another anchor, so the
+        # drive the operator wrote (env value, working directory) counts too.
+        frozenset(
+            d
+            for d in (
+                _windows_drive(base_dir),
+                _windows_drive(resolved_base),
+                _windows_drive(os.getenv(FILES_DIR_ENV, "").strip()),
+                _windows_drive(os.getcwd()),
+            )
+            if d
+        ),
+        windows=os.name == "nt",
+    )
+    if reason:
+        msg = (
+            f"Path traversal detected: {path} is a {reason}, outside "
+            f"{resolved_base} (set {FILES_DIR_ENV} to change the allowed directory)"
+        )
+        raise ValueError(msg)
     p = Path(path)
     # Resolve relative paths against base_dir, not cwd
     if not p.is_absolute():

@@ -5,6 +5,7 @@ import binascii
 import json
 import logging
 import mimetypes
+import os
 import re
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -213,7 +214,12 @@ def _resolve_page_content(content: str | None, content_file: str | None) -> str:
     # Confine the read to the workspace, same contract as attachment paths — an
     # unconfined caller-supplied path is an arbitrary-file-read primitive (the
     # file body is echoed back through the created/updated page).
-    path = validate_safe_path(Path(content_file).expanduser())
+    # Expand only the current user's ``~``; ``~name`` would query the account
+    # database for a path that has not passed the boundary check yet.
+    home_prefixes = ("~/", "~\\") if os.name == "nt" else ("~/",)
+    if content_file == "~" or content_file.startswith(home_prefixes):
+        content_file = str(Path(content_file).expanduser())
+    path = validate_safe_path(content_file)
     if not path.is_file():
         msg = f"content_file does not exist or is not a regular file: {path}"
         raise ValueError(msg)
