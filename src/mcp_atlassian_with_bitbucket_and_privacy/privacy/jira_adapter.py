@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Callable
 from datetime import datetime
 from typing import Any
+from urllib.parse import unquote
 
 from .alias_roundtrip import AliasRoundtripRegistry
+from .bitbucket_scrub import IdentityScrub
 from .classifier import IdentityClassifier
 from .config import IdentityPrivacyConfig
 from .current_user import CurrentIdentity
@@ -75,6 +78,29 @@ _DEVELOPMENT_INFO_TOOLS = frozenset(
     }
 )
 _RAW_DEVELOPMENT_DETAIL_KEY = "detail"
+#: Extracted dev-info lists and the keys of their items that hold a URL (or a
+#: repository name) that can name the owner of a personal repository.
+_DEVELOPMENT_LISTS = ("pullRequests", "branches", "commits", "repositories")
+_DEVELOPMENT_URL_KEYS = (
+    "url",
+    "repositoryUrl",
+    "avatar",
+    "createPullRequestUrl",
+    "repository",
+)
+#: Login segment of a personal repository path: ``/users/<login>`` (Server/DC
+#: and Cloud profile paths) or ``~<login>`` / ``%7E<login>`` (personal project
+#: key). The tilde stays, only the login is replaced.
+_PERSONAL_PATH_LOGIN = re.compile(
+    r"(?:(?<=/users/)|(?<=/~)|(?<=[=&]~)|(?<=/%7E)|(?<=[=&]%7E))[^/?#&\s]+",
+    re.IGNORECASE,
+)
+#: Scheme and authority of an absolute or protocol-relative URL.
+_URL_AUTHORITY = re.compile(r"^(?:[A-Za-z][A-Za-z0-9+.-]*:)?//[^/?#]*")
+#: Keys of an avatar or photo; with a ``name`` they make an object a user.
+#: ``icon`` and ``image`` are left out: statuses, priorities and issue types
+#: have a name and an icon and are not people.
+_AVATAR_KEY_MARKERS = ("avatar", "gravatar", "photo", "picture", "portrait")
 _USER_OBJECT_HINTS = (
     _DISPLAY_KEYS
     | _EMAIL_KEYS
@@ -102,6 +128,9 @@ _NON_USER_FIELDS = frozenset(
         "fixVersions",
         "fix_versions",
         "versions",
+        # Dev-info repositories have a name and an avatar like a person does.
+        "repositories",
+        "repository",
     }
 )
 _STANDARD_USER_FIELDS = frozenset(
@@ -182,6 +211,10 @@ _CUSTOM_FIELD_SCHEMA_KEY = "_identity_schema"
 _ASSIGNEE_SUMMARY_COUNTS = "by_assignee"
 _ASSIGNEE_SUMMARY_NAMES = "assignee_names"
 _UNASSIGNED_BUCKET = "unassigned"
+#: Deepest nesting of dicts and lists the walk handles; legitimate responses
+#: (ADF documents included) stay far below it, deeper subtrees are withheld.
+_MAX_DEPTH = 100
+_DEPTH_WITHHELD = "[withheld: nested too deeply]"
 #: Compact child rows of the epic summary and the bucket key they carry.
 _SUMMARY_CHILDREN = "children"
 _SUMMARY_CHILD_KEY = "assignee_key"
@@ -220,8 +253,11 @@ class JiraIdentityAdapter:
         """Return a protected copy of standard Jira identity fields."""
         if policy.service is not ToolService.JIRA:
             raise ValueError("Jira adapter received a non-Jira policy")
+        value = self._bound_depth(value)
         if tool_name in _DEVELOPMENT_INFO_TOOLS:
-            value = self._without_raw_development_detail(value)
+            value = self._scrub_development_urls(
+                self._without_raw_development_detail(value)
+            )
         token = begin_known_emails(
             collect_known_emails(
                 value, current_identity.identifiers if current_identity else ()
@@ -231,6 +267,56 @@ class JiraIdentityAdapter:
             return self._walk(value, current_identity=current_identity)
         finally:
             reset_known_emails(token)
+
+    @staticmethod
+    def _bound_depth(value: Any) -> Any:
+        """Replace every container nested deeper than the limit.
+
+        The walk recurses once per level, so a hostile or broken response that
+        nests thousands of levels would raise ``RecursionError`` halfway
+        through. Both passes here are iterative: the first measures, and only
+        a too deep value is copied, with each subtree below ``_MAX_DEPTH``
+        replaced by a placeholder (fail closed: nothing inside it is passed on).
+        """
+        stack: list[tuple[Any, int]] = [(value, 0)]
+        too_deep = False
+        while stack and not too_deep:
+            item, depth = stack.pop()
+            if depth > _MAX_DEPTH:
+                too_deep = True
+                break
+            if isinstance(item, dict):
+                children: Any = item.values()
+            elif isinstance(item, list):
+                children = item
+            else:
+                continue
+            stack.extend(
+                (child, depth + 1)
+                for child in children
+                if isinstance(child, (dict, list))
+            )
+        if not too_deep:
+            return value
+        root: Any = {} if isinstance(value, dict) else []
+        pending: list[tuple[Any, Any, int]] = [(value, root, 0)]
+        while pending:
+            source, target, depth = pending.pop()
+            entries = source.items() if isinstance(source, dict) else enumerate(source)
+            for key, child in entries:
+                if isinstance(child, (dict, list)):
+                    if depth + 1 > _MAX_DEPTH:
+                        copy: Any = _DEPTH_WITHHELD
+                    else:
+                        copy = {} if isinstance(child, dict) else []
+                        pending.append((child, copy, depth + 1))
+                else:
+                    copy = child
+                if isinstance(target, dict):
+                    target[key] = copy
+                else:
+                    target.append(copy)
+        return root
 
     @classmethod
     def _without_raw_development_detail(cls, value: Any) -> Any:
@@ -765,9 +851,157 @@ class JiraIdentityAdapter:
             )
         if set(value).intersection(_USER_OBJECT_HINTS):
             return True
+        # Dev-status style person: ``{"name": ..., "avatar": ...}`` under a
+        # field name nobody listed (committer, contributor, ...). Fail closed:
+        # any other object that pairs a name with an avatar-like key is
+        # protected as a person too (noise accepted, a leak is not); entities
+        # known not to be people are excluded by field name above.
+        if self._is_named_avatar_object(value):
+            return True
         # A user object cut down to login and key still links to its profile.
         link = value.get("self")
         return isinstance(link, str) and "/user?" in link
+
+    @staticmethod
+    def _is_named_avatar_object(value: dict[str, Any]) -> bool:
+        """Return True for an object with a non-empty name and an avatar link.
+
+        The avatar key must hold a link or picture (a string or an object of
+        URLs): ``avatarId`` of a Jira issue type is a number and no person.
+        """
+        name = value.get("name")
+        if not isinstance(name, str) or not name.strip():
+            return False
+        return any(
+            isinstance(key, str)
+            and isinstance(item, (str, dict))
+            and any(marker in key.casefold() for marker in _AVATAR_KEY_MARKERS)
+            for key, item in value.items()
+        )
+
+    def _scrub_development_urls(self, value: Any) -> Any:
+        """Remove logins of personal repository owners from dev-info URLs.
+
+        The URL, repository URL, avatar and create-pull-request URL of a
+        personal repository embed its owner's login (``/users/<login>/``,
+        ``~<login>``). Authors and reviewers of the same response are known
+        identities, replaced by their protected identifier wherever they occur;
+        a login segment behind a personal path marker is replaced even when no
+        identity of the response owns it (the owner of a personal repository
+        need not be its author). A path such as ``/users/<x>/`` on a host that
+        does not mean a person by it is replaced as well (noise accepted).
+        """
+        scrub = IdentityScrub()
+        self._collect_development_identities(value, scrub)
+        return self._rewrite_development_urls(value, scrub)
+
+    def _collect_development_identities(self, value: Any, scrub: IdentityScrub) -> None:
+        if isinstance(value, list):
+            for item in value:
+                self._collect_development_identities(item, scrub)
+            return
+        if not isinstance(value, dict):
+            return
+        for key, item in value.items():
+            if key not in _DEVELOPMENT_LISTS or not isinstance(item, list):
+                self._collect_development_identities(item, scrub)
+                continue
+            for entry in item:
+                if not isinstance(entry, dict):
+                    continue
+                # Same alias the field itself gets: ``author`` is read as a
+                # display name, reviewers as logins (see ``_walk_field``).
+                author = entry.get("author")
+                if isinstance(author, str) and author.strip():
+                    scrub.add(author, self._url_alias(author, as_login=False))
+                reviewers = entry.get("reviewers")
+                for reviewer in reviewers if isinstance(reviewers, list) else ():
+                    if isinstance(reviewer, str) and reviewer.strip():
+                        scrub.add(reviewer, self._url_alias(reviewer, as_login=True))
+
+    def _rewrite_development_urls(self, value: Any, scrub: IdentityScrub) -> Any:
+        if isinstance(value, list):
+            return [self._rewrite_development_urls(item, scrub) for item in value]
+        if not isinstance(value, dict):
+            return value
+        pattern = self._known_segment_pattern(scrub)
+        result: dict[str, Any] = {}
+        for key, item in value.items():
+            if key not in _DEVELOPMENT_LISTS or not isinstance(item, list):
+                result[key] = self._rewrite_development_urls(item, scrub)
+                continue
+            result[key] = [
+                (
+                    {
+                        name: (
+                            self._scrub_url_text(text, pattern, scrub)
+                            if name in _DEVELOPMENT_URL_KEYS and isinstance(text, str)
+                            else text
+                        )
+                        for name, text in entry.items()
+                    }
+                    if isinstance(entry, dict)
+                    else entry
+                )
+                for entry in item
+            ]
+        return result
+
+    @staticmethod
+    def _known_segment_pattern(scrub: IdentityScrub) -> re.Pattern[str] | None:
+        """Match a known identifier that is a whole path segment (or ``~``-key)."""
+        if not scrub.replacements:
+            return None
+        tokens = sorted(scrub.replacements, key=len, reverse=True)
+        return re.compile(
+            r"(?<=/)(~|%7E)?(" + "|".join(re.escape(token) for token in tokens) + ")"
+            r"(?=[/?#&]|$)",
+            re.IGNORECASE,
+        )
+
+    def _scrub_url_text(
+        self,
+        text: str,
+        pattern: re.Pattern[str] | None,
+        scrub: IdentityScrub,
+    ) -> str:
+        """Scrub the path of a URL, or the first segment of ``owner/name``.
+
+        Only whole path segments of known identities are replaced, never a
+        substring: a short login must not rewrite the host, ``repos`` or the
+        repository name. The host is left alone; a plain name without a slash
+        is no path and stays.
+        """
+        authority = _URL_AUTHORITY.match(text)
+        head = authority.group(0) if authority else ""
+        rest = text[len(head) :]
+        if pattern is not None:
+            virtual = not head and "/" in rest and not rest.startswith("/")
+            body = "/" + rest if virtual else rest
+            body = pattern.sub(
+                lambda match: (
+                    (match.group(1) or "")
+                    + scrub.replacements[match.group(2).casefold()]
+                ),
+                body,
+            )
+            rest = body[1:] if virtual else body
+        return head + _PERSONAL_PATH_LOGIN.sub(
+            lambda match: self._personal_path_replacement(match.group(0)), rest
+        )
+
+    def _personal_path_replacement(self, segment: str) -> str:
+        if segment.startswith(("pid:", "anon:")):
+            return segment  # already replaced by the known-identity pass
+        return self._url_alias(unquote(segment), as_login=True)
+
+    def _url_alias(self, value: str, *, as_login: bool) -> str:
+        login = value if as_login else None
+        return self._protected_identifier(
+            login=login,
+            local_id=None if as_login else value,
+            identity_class=self._classifier.classify(login),
+        )
 
     def _is_unassigned(self, value: dict[str, Any]) -> bool:
         has_identifier = any(

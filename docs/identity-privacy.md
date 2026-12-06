@@ -252,7 +252,12 @@ replaced too: user-link anchors and profile cards (`confluence-userlink`,
 the alias or `@Nutzer` with their text, href and data attributes, and ADF
 mention nodes in Jira comments, worklogs and raw ADF values become `@Nutzer`. So do
 smart links (`inlineCard`) and link texts that point at a profile page, and an ADF
-document that a string field carries as JSON text is inspected the same way. Jira text cleaning also replaces rendered user anchors and links to profile pages
+document that a string field carries as JSON text is inspected the same way, also when
+the JSON follows prose (every ADF-looking `{"type":...` or `[{"type":...` start is tried,
+at most 64 failed tries per string, after which the rest of the text becomes `@Nutzer`;
+JSON escaped inside another string literal after prose is not found). A smart link that declares a person (`data["@type"]` such as `Person`) or that
+shows only `data.name` without any URL becomes `@Nutzer` too (fail closed: an unresolved
+card with only a title is hidden as well). Jira text cleaning also replaces rendered user anchors and links to profile pages
 (`ViewProfile.jspa` with `name`, `key` or `userkey`, Cloud `/people/<account ID>` and
 `/jira/people/...`; HTML, Markdown, wiki link or bare URL) by the alias or `@Nutzer`;
 plain `@name` text without a link cannot be recognised and stays.
@@ -279,7 +284,25 @@ other value that is nothing but an absolute URL. Those URLs embed the login, the
 account ID or an e-mail hash. `jira_get_issue_development_info` and
 `jira_get_issues_development_info` also omit the raw `detail` objects of the
 connected dev tool; the extracted `pullRequests`, `branches`, `commits` and
-`repositories` lists carry the same information.
+`repositories` lists carry the same information. In those lists the `url`,
+`repositoryUrl`, `avatar`, `createPullRequestUrl` and `repository` values of a
+personal repository can still name its owner: every author and reviewer of the
+response is replaced there by the same alias the field gets, wherever it is a whole
+path segment (never inside the host or a longer word; a repository that happens to be
+named like an author is replaced too; the first segment of an `owner/name` repository
+value counts), and the login behind
+`/users/<login>`, `~<login>` or `%7E<login>` is replaced even when no identity of the
+response owns it (a personal repository need not be authored by its owner; a
+`/users/<x>/` path on a host that means no person by it is replaced too, noise accepted).
+Not covered: an owner login without a `users`/`~` marker (`github.com/<login>/repo`,
+`bitbucket.org/<login>/repo`) when that person is neither author nor reviewer in the
+same response.
+Any object with a non-empty `name` and a key holding `avatar`, `gravatar`, `photo`,
+`picture` or `portrait` is protected as a user under any field name (`committer`,
+`contributor`, ...); this is a fail-closed guess, so other entities with such a shape
+become pseudonymized persons. Project, status-like and dev-info repository entries are
+excluded by field name. Responses nested deeper than 100 levels of objects and lists
+have the deeper subtrees replaced by `[withheld: nested too deeply]`.
 The `epic_summary` section of `jira_get_issue` groups child issues by
 assignee: its `by_assignee` and `assignee_names` maps are keyed by the protected
 identifier (or `You` for the caller) instead of the account ID or display name,

@@ -167,6 +167,20 @@ All notable changes to this project will be documented in this file.
   (or display name), so the two aliases of one person differed. Each child row now
   carries `assignee_key` (the bucket key; new field in the plain output), and under
   privacy the assignee becomes the alias of that key, equal to the bucket
+- Identity privacy: `{name, avatar}` objects (also `gravatar`, `photo`, `picture`,
+  `portrait`) under a field name that is not a standard user field (`committer`, ...)
+  were not recognised as users and kept their name. They are protected as users now
+  (fail closed; project, status-like and dev-info repository entries are excluded by
+  field name). The URL lists of the development-info tools (`url`, `repositoryUrl`,
+  `avatar`, `createPullRequestUrl`, `repository`) lose the login of personal
+  repositories: authors and reviewers of the response everywhere, and any login behind
+  `/users/<login>`, `~<login>` or `%7E<login>`
+- Identity privacy: a Person smart link with only `data.name` (or a declared
+  `@type` of person) was rendered by name in the plain text; ADF JSON that follows
+  prose in a string was not inspected (now tried at every ADF-looking start, at most
+  64 failed tries per string, then the rest of the text is replaced); responses nested deeper than 100 levels failed with
+  `RecursionError` and now have the deeper subtrees withheld. `jira_add_comment`
+  returning the author's display name was verified as protected (regression test only)
 - Identity privacy: `mailto:` links and addresses of known identities stayed in
   comment and description text. Under privacy the target of a `mailto:` link
   (rendered HTML anchor in Jira and Confluence text, Markdown or wiki link,

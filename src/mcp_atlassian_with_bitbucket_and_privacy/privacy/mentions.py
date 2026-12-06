@@ -81,22 +81,60 @@ def contains_mailto_url(value: Any) -> bool:
     return _contains_url(value, is_mailto_url)
 
 
+#: Words in a smart link's ``@type`` (JSON-LD) that mark it as a person; whole
+#: words only, so ``UserStory`` or ``Accounting`` do not count.
+_PERSON_CARD_TYPE = re.compile(r"(?<![a-z])(?:person|user|account)(?![a-z])")
+
+
+def _is_person_card(attrs: Any) -> bool:
+    """Tell whether the attributes of a smart link describe a person.
+
+    A Person smart link holds the name in ``data`` and usually the profile URL,
+    which :func:`contains_user_profile_url` finds. Without a URL two shapes
+    remain: ``data["@type"]`` (or ``type``) names a person or user, and a
+    ``data.name`` with no URL anywhere, which no link to a document has. The
+    second is a fail-closed guess: an unresolved card that shows only a title
+    is hidden too.
+    """
+    if not isinstance(attrs, dict):
+        return False
+    data = attrs.get("data")
+    if not isinstance(data, dict):
+        return False
+    for key in ("@type", "type"):
+        declared = data.get(key)
+        for item in declared if isinstance(declared, list) else (declared,):
+            if isinstance(item, str) and _PERSON_CARD_TYPE.search(item.casefold()):
+                return True
+    has_url = any(
+        isinstance(source.get("url"), str) and source["url"].strip()
+        for source in (attrs, data)
+    )
+    name = data.get("name")
+    return not has_url and isinstance(name, str) and bool(name.strip())
+
+
 def neutral_adf_node(node: dict[str, Any]) -> dict[str, Any] | None:
     """Return the neutral replacement of an ADF node that names a person.
 
     A mention node holds the display name and account ID, whatever shape its
     attributes have. A smart link holds the profile URL and often the name of
-    the person it points at. A text node that links to a profile page shows
-    the person's name. A smart link or link text whose target is a ``mailto:``
-    URL holds an address and becomes the neutral e-mail placeholder. None
-    means the node does not name a person.
+    the person it points at; a smart link that declares itself a person, or
+    shows a name and no URL, names one too. A text node that links to a
+    profile page shows the person's name. A smart link or link text whose
+    target is a ``mailto:`` URL holds an address and becomes the neutral
+    e-mail placeholder. None means the node does not name a person.
     """
     node_type = node.get("type")
     if not isinstance(node_type, str):
         return None
     is_card = node_type in _ADF_CARD_TYPES
     if node_type == "mention" or (
-        is_card and contains_user_profile_url(node.get("attrs"))
+        is_card
+        and (
+            contains_user_profile_url(node.get("attrs"))
+            or _is_person_card(node.get("attrs"))
+        )
     ):
         return {"type": "mention", "attrs": {"text": NEUTRAL_MENTION}}
     if is_card and contains_mailto_url(node.get("attrs")):
@@ -127,18 +165,74 @@ def neutralise_adf_json(text: str) -> str:
     nested to inspect is replaced by the neutral placeholder. A string inside
     the document that is JSON text again is inspected the same way.
     """
-    if text.lstrip()[:1] not in ("{", "[", '"'):
-        return text
-    try:
-        document = json.loads(text)
-        neutral = _neutralise_adf(document)
+    if text.lstrip()[:1] in ("{", "[", '"'):
+        try:
+            document = json.loads(text)
+        except ValueError:
+            return _neutralise_embedded_adf(text)
+        except RecursionError:
+            return NEUTRAL_MENTION
+        try:
+            neutral = _neutralise_adf(document)
+        except RecursionError:
+            return NEUTRAL_MENTION
         if neutral == document:
             return text
         return json.dumps(neutral, ensure_ascii=False)
-    except ValueError:
+    return _neutralise_embedded_adf(text)
+
+
+#: Start of an ADF-looking JSON object or array: ``{"type":``, ``[{"version":``.
+_EMBEDDED_ADF_START = re.compile(
+    r'[\[{]\s*(?:\{\s*)?"(?:type|version|attrs|content|marks|text)"\s*:'
+)
+#: Failed parse attempts per string; keeps the scan linear in the text.
+_MAX_EMBEDDED_ATTEMPTS = 64
+
+
+def _neutralise_embedded_adf(text: str) -> str:
+    """Replace the persons in ADF JSON that follows prose in a string.
+
+    Comments and descriptions exported by other tools hold ADF behind a
+    sentence. Each ADF-looking opening bracket is tried as the start of a JSON
+    value (at most ``_MAX_EMBEDDED_ATTEMPTS`` failed tries per string, which
+    keeps the cost linear); a value that parses and names a person is replaced
+    by its neutral form, everything else stays byte for byte. A value too
+    deeply nested to read, and the rest of a text after the last allowed
+    failed try, are replaced by the neutral placeholder (fail closed).
+    """
+    if _EMBEDDED_ADF_START.search(text) is None:
         return text
-    except RecursionError:
-        return NEUTRAL_MENTION
+    decoder = json.JSONDecoder()
+    parts: list[str] = []
+    copied = pos = failures = 0
+    while True:
+        found = _EMBEDDED_ADF_START.search(text, pos)
+        if found is None:
+            break
+        start = found.start()
+        if failures >= _MAX_EMBEDDED_ATTEMPTS:
+            # Too many candidates that are no JSON to inspect them all: fail
+            # closed, the remainder (which may hold a person) is not passed on.
+            parts.append(text[copied:start])
+            parts.append(NEUTRAL_MENTION)
+            return "".join(parts)
+        try:
+            document, end = decoder.raw_decode(text, start)
+            neutral = _neutralise_adf(document)
+        except ValueError:
+            failures += 1
+            pos = start + 1
+            continue
+        except RecursionError:
+            return text[:start] + NEUTRAL_MENTION
+        pos = end
+        if neutral != document:
+            parts.append(text[copied:start])
+            parts.append(json.dumps(neutral, ensure_ascii=False))
+            copied = end
+    parts.append(text[copied:])
+    return "".join(parts)
 
 
 def _neutralise_adf(value: Any) -> Any:
