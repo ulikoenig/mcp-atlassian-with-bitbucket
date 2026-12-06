@@ -86,6 +86,12 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- A body with thousands of user mentions no longer takes minutes to convert
+  while identity privacy is active with the alias roundtrip enabled. Every
+  alias registration scanned all stored records for expiry, which made one
+  body quadratic (10,000 records are kept at most); the registry now scans only
+  once a record is due. The preprocessor also looks up each mentioned login
+  once per pass instead of once per mention. The output is unchanged.
 - Bitbucket Cloud annotated tags (`bitbucket_list_tags`, `bitbucket_create_tag`)
   no longer return the real name and e-mail address of the tagger in
   `tagger.raw`. The `{type: author, raw, user?}` git-identity wrapper is now

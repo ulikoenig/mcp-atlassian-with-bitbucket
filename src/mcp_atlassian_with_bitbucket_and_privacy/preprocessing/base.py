@@ -1233,16 +1233,37 @@ class BasePreprocessor:
             ):
                 date_element.string = datetime_value
 
-    def _privacy_mention_text(self, user_ref: Tag | None) -> str:
+    @staticmethod
+    def _alias_once(login: str, aliases: dict[str, str | None] | None) -> str | None:
+        """Return the alias for a login, looked up once per ``aliases`` dict.
+
+        Each lookup hashes and registers the login, so a body that mentions
+        one user thousands of times asked for the same alias every time.
+        """
+        if aliases is None:
+            return resolve_mention_alias(login)
+        if login not in aliases:
+            aliases[login] = resolve_mention_alias(login)
+        return aliases[login]
+
+    def _privacy_mention_text(
+        self,
+        user_ref: Tag | None,
+        aliases: dict[str, str | None] | None = None,
+    ) -> str:
         """Return the protected text for a page mention while privacy is active."""
         username = user_ref.get("ri:username") if user_ref is not None else None
         if isinstance(username, str) and username:
-            alias = resolve_mention_alias(username)
+            alias = self._alias_once(username, aliases)
             if alias:
                 return f"@{alias}"
         return "@Nutzer"
 
-    def _privacy_rendered_mention_text(self, element: Tag) -> str:
+    def _privacy_rendered_mention_text(
+        self,
+        element: Tag,
+        aliases: dict[str, str | None] | None = None,
+    ) -> str:
         """Return the protected text for a rendered mention or profile card."""
         if element.name == "img":
             return ""
@@ -1251,7 +1272,7 @@ class BasePreprocessor:
             match = _RENDERED_USER_LOGIN.search(_rendered_user_href(element))
             username = urllib.parse.unquote(match.group(1)) if match else None
         if username:
-            alias = resolve_mention_alias(username.strip().lstrip("~"))
+            alias = self._alias_once(username.strip().lstrip("~"), aliases)
             if alias:
                 return f"@{alias}"
         return "@Nutzer"
@@ -1274,10 +1295,13 @@ class BasePreprocessor:
         if not elements:
             return
         index = _TreeIndex(soup, {})
+        aliases: dict[str, str | None] = {}
         for element in elements:
             if index.inside(element):
                 continue
-            _replace_with(element, self._privacy_rendered_mention_text(element))
+            _replace_with(
+                element, self._privacy_rendered_mention_text(element, aliases)
+            )
             index.skip(element)
 
     @_keeps_sibling_positions
@@ -1298,6 +1322,7 @@ class BasePreprocessor:
         private_mentions = is_identity_privacy_runtime_active()
         user_mentions = soup.find_all("ac:link")
         index = _TreeIndex(soup, {"user": _named("ri:user")})
+        aliases: dict[str, str | None] = {}
 
         for user_element in user_mentions:
             # A link inside a replaced one left the page with it.
@@ -1307,7 +1332,9 @@ class BasePreprocessor:
             if not user_ref:
                 continue
             if private_mentions:
-                _replace_with(user_element, self._privacy_mention_text(user_ref))
+                _replace_with(
+                    user_element, self._privacy_mention_text(user_ref, aliases)
+                )
                 index.skip(user_element)
                 continue
 
@@ -1349,10 +1376,13 @@ class BasePreprocessor:
         )
         if profile_macros and is_identity_privacy_runtime_active():
             index = _TreeIndex(soup, {"user": _named("ri:user")})
+            aliases: dict[str, str | None] = {}
             for macro_element in profile_macros:
                 if not index.inside(macro_element):
                     user_ref = index.first(macro_element, "user")
-                    _replace_with(macro_element, self._privacy_mention_text(user_ref))
+                    _replace_with(
+                        macro_element, self._privacy_mention_text(user_ref, aliases)
+                    )
                     index.skip(macro_element)
             return
 

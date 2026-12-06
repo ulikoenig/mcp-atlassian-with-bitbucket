@@ -10,6 +10,7 @@ and look for canary identifiers.
 
 import json
 import time
+from collections import OrderedDict
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -31,17 +32,26 @@ from mcp_atlassian_with_bitbucket_and_privacy.preprocessing.jira import (
     JiraPreprocessor,
 )
 from mcp_atlassian_with_bitbucket_and_privacy.privacy import (
+    AliasRoundtripRegistry,
+    ConfluenceIdentityAdapter,
     IdentityPolicy,
     IdentityPrivacyConfig,
     PrivacyMode,
+    ToolService,
+    begin_alias_caller_scope,
+    begin_alias_roundtrip_registry_scope,
     begin_identity_privacy_runtime,
     install_identity_privacy,
+    record_alias_caller,
+    reset_alias_caller_scope,
+    reset_alias_roundtrip_registry_scope,
     reset_identity_privacy_runtime,
 )
 from mcp_atlassian_with_bitbucket_and_privacy.privacy.runtime import (
     begin_mention_alias_resolver,
     reset_mention_alias_resolver,
 )
+from tests.utils.timing import budget
 
 _NAME = "Zebulon Quarkenstein"
 _LOGIN = "canarylogin"
@@ -157,6 +167,129 @@ def test_many_rendered_mentions_are_processed_in_linear_time() -> None:
 
     _assert_clean(markdown)
     assert elapsed < 5
+
+
+class _CountingRecords(OrderedDict[Any, Any]):
+    """Registry records that count how many entries the registry visits."""
+
+    visited = 0
+
+    def items(self) -> Any:  # type: ignore[override]
+        for entry in super().items():
+            self.visited += 1
+            yield entry
+
+    def values(self) -> Any:  # type: ignore[override]
+        for value in super().values():
+            self.visited += 1
+            yield value
+
+
+def _distinct_mentions(count: int) -> str:
+    return " ".join(
+        f'<a class="confluence-userlink" data-username="user{number}" '
+        f'href="https://wiki.example.com/display/~user{number}">User {number}</a>'
+        for number in range(count)
+    )
+
+
+def test_many_distinct_mentions_with_alias_roundtrip_stay_linear() -> None:
+    # Every distinct login registers an alias; each registration used to scan
+    # all stored records, so one body with many mentions took minutes.
+    count = 4000
+    config = IdentityPrivacyConfig(
+        mode=PrivacyMode.PSEUDONYMIZE,
+        policy=IdentityPolicy.from_mapping({}),
+        pseudonym_key=b"k" * 32,
+        correlation_domain="test-deployment",
+        alias_roundtrip_enabled=True,
+    )
+    registry = AliasRoundtripRegistry(config)
+    records = _CountingRecords()
+    registry._records = records
+    adapter = ConfluenceIdentityAdapter(
+        config,
+        instance="https://wiki.example.com",
+        alias_roundtrip_registry=registry,
+    )
+    html = f"<p>{_distinct_mentions(count)}</p>"
+    privacy_token = begin_identity_privacy_runtime()
+    resolver_token = begin_mention_alias_resolver(adapter.alias_for_login)
+    registry_token = begin_alias_roundtrip_registry_scope(registry)
+    caller_token = begin_alias_caller_scope()
+    try:
+        record_alias_caller(ToolService.CONFLUENCE, "https://wiki.example.com", "t")
+        started = time.perf_counter()
+        _, markdown = _process(html)
+        elapsed = time.perf_counter() - started
+    finally:
+        reset_alias_caller_scope(caller_token)
+        reset_alias_roundtrip_registry_scope(registry_token)
+        reset_mention_alias_resolver(resolver_token)
+        reset_identity_privacy_runtime(privacy_token)
+
+    assert markdown.count("@pid:") == count
+    assert len(records) == count
+    # Scanning all records on every registration visits about count**2 / 2.
+    assert records.visited < count * 5
+    assert elapsed < budget(30, 4)
+
+
+def test_one_login_mentioned_many_times_is_looked_up_once() -> None:
+    lookups: list[str] = []
+
+    def alias_for(login: str) -> str:
+        lookups.append(login)
+        return "pid:v1:ALIAS"
+
+    html = "<p>" + " ".join([_SERVER_DC_MENTION] * 4000) + "</p>"
+    privacy_token = begin_identity_privacy_runtime()
+    resolver_token = begin_mention_alias_resolver(alias_for)
+    try:
+        _, markdown = _process(html)
+    finally:
+        reset_mention_alias_resolver(resolver_token)
+        reset_identity_privacy_runtime(privacy_token)
+
+    assert markdown.count("@pid:v1:ALIAS") == 4000
+    assert lookups == [_LOGIN]
+
+
+def _convert_jira_profile_anchors(*, private: bool) -> None:
+    html = " ".join(
+        f'<a href="https://jira.example.com/secure/ViewProfile.jspa?name=u{n}">'
+        f"@u{n}</a>"
+        for n in range(4000)
+    )
+    preprocessor = JiraPreprocessor(base_url="https://jira.example.com")
+    token = begin_identity_privacy_runtime() if private else None
+    try:
+        started = time.perf_counter()
+        text = preprocessor.clean_jira_text(html)
+        elapsed = time.perf_counter() - started
+    finally:
+        if token is not None:
+            reset_identity_privacy_runtime(token)
+
+    assert "@u3999" in text
+    assert elapsed < budget(15, 4)
+
+
+def test_many_jira_profile_anchors_are_converted_in_seconds() -> None:
+    _convert_jira_profile_anchors(private=False)
+
+
+def test_many_jira_profile_anchors_are_converted_in_seconds_under_privacy() -> None:
+    _convert_jira_profile_anchors(private=True)
+
+
+def test_many_mention_anchors_are_converted_in_seconds_without_privacy() -> None:
+    started = time.perf_counter()
+    _, markdown = _process(f"<p>{_distinct_mentions(4000)}</p>")
+    elapsed = time.perf_counter() - started
+
+    assert "User 3999" in markdown
+    assert elapsed < budget(15, 4)
 
 
 def test_rendered_markup_is_unchanged_without_privacy() -> None:
