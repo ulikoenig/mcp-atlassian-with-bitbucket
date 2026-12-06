@@ -260,6 +260,35 @@ class TestPermissionsMixin:
 
         assert result == {"hasPermission": True}
 
+    def test_check_content_permissions_drops_the_documented_errors_list(
+        self, permissions_mixin
+    ):
+        """The documented ``errors`` and ``_links`` fields are dropped on purpose.
+
+        Atlassian documents ``hasPermission``, ``errors`` (``translation`` and
+        ``args``: why the check failed, for example naming a group or a user)
+        and ``_links`` for this endpoint. The reasons can quote names, so only
+        the verdict is returned.
+        """
+        mock_response = MagicMock()
+        mock_response.json.return_value = {
+            "hasPermission": False,
+            "errors": [
+                {
+                    "translation": "Group does not have permission to the space",
+                    "args": ["jane.doe@example.test", "Janes Personal Space"],
+                }
+            ],
+            "_links": {},
+        }
+        permissions_mixin.confluence._session.post.return_value = mock_response
+
+        result = permissions_mixin.check_content_permissions(
+            content_id="1", user_identifier="u", operation="read"
+        )
+
+        assert result == {"hasPermission": False}
+
     @pytest.mark.parametrize(
         "payload",
         [{}, {"hasPermission": "yes"}, {"hasPermission": 1}, [], "x", None],

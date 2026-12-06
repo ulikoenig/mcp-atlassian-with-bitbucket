@@ -412,6 +412,11 @@ All notable changes to this project will be documented in this file.
   identity string gets no human or service label from its length any more (in
   anonymize mode it is `anon:bitbucket:user:<affiliation>:unknown`); the
   service-account exception never applied to it.
+- `get_page` under a space allowlist also checks the page that a URL or tiny
+  link resolves to (the scope guard only saw the reference as given). The
+  `check_content_permissions` reduction to `hasPermission` is kept on purpose:
+  Atlassian documents `errors` (`translation`, `args`) and `_links` as well, and
+  the error reasons can quote user, group and space names.
 
 ### Changed
 

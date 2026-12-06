@@ -22,6 +22,7 @@ from mcp_atlassian_with_bitbucket_and_privacy.confluence.attachments import (
 )
 from mcp_atlassian_with_bitbucket_and_privacy.exceptions import (
     MCPAtlassianAuthenticationError,
+    ScopeViolationError,
 )
 from mcp_atlassian_with_bitbucket_and_privacy.models.confluence import (
     ConfluenceAttachment,
@@ -457,12 +458,20 @@ async def get_page(
             page_id_str = _resolve_page_id(page_id_str)
             # Whatever the reference resolved to ends up in a REST path.
             validate_confluence_id(page_id_str, "page_id")
+            if page_id_str != str(page_id):
+                # The scope guard checked the reference as given; check the
+                # page it resolved to as well.
+                await run_fetcher_call(
+                    confluence_fetcher.ensure_content_allowed, page_id_str
+                )
 
             page_object = await run_fetcher_call(
                 confluence_fetcher.get_page_content,
                 page_id_str,
                 convert_to_markdown=convert_to_markdown,
             )
+        except ScopeViolationError:
+            raise
         except Exception as e:
             detail = privacy_safe_exception_detail(e)
             logger.error(f"Error fetching page by ID '{page_id}': {detail}")
@@ -3412,7 +3421,9 @@ async def check_content_permissions(
     instances use different permission APIs.
 
     Returns a JSON object with a 'hasPermission' boolean indicating whether
-    the subject has the requested permission on the content.
+    the subject has the requested permission on the content. The reasons that
+    Confluence documents for a denial ('errors') are not returned: they can
+    name users, groups and spaces.
     """
     confluence_fetcher = await get_confluence_fetcher(ctx)
     result = await run_fetcher_call(
