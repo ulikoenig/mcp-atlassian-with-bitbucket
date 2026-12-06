@@ -33,6 +33,8 @@ class IdentityScrub:
     logins: dict[str, str] = field(default_factory=dict)
     #: casefolded slugs of workspaces that belong to a protected person
     workspace_slugs: set[str] = field(default_factory=set)
+    #: first ``full_name`` segment of every repository object without owner
+    stub_heads: list[str] = field(default_factory=list)
     _pattern: re.Pattern[str] | None = field(default=None, repr=False)
 
     def add(self, raw: str, replacement: str) -> None:

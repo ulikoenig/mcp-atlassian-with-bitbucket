@@ -403,6 +403,15 @@ All notable changes to this project will be documented in this file.
   keeps a further person scalar under an unlisted key. A bare string gets no
   human or service verdict from its length any more; in anonymize mode it is
   `anon:confluence:user:<affiliation>:unknown`.
+- Identity privacy: Bitbucket Cloud repository objects without `owner` (fork
+  source of a pull request, pipeline or webhook repository) no longer show a
+  workspace that the response ties to a person (another object's login,
+  nickname or slug) or that the policy lists as a person's login, in
+  `full_name` and in their links. A list of identity strings under `tagger`,
+  `author` or another identity key is protected like `reviewers`. A bare
+  identity string gets no human or service label from its length any more (in
+  anonymize mode it is `anon:bitbucket:user:<affiliation>:unknown`); the
+  service-account exception never applied to it.
 
 ### Changed
 

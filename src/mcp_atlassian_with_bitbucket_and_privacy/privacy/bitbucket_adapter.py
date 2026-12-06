@@ -27,7 +27,13 @@ from .personal_space import (
 from .pseudonymizer import Pseudonymizer
 from .registry import ToolResponsePolicy, ToolService
 from .resolver import CanonicalIdentityResolver
-from .types import ActorType, IdentityClass, IdentitySource, PrivacyMode
+from .types import (
+    ActorType,
+    Affiliation,
+    IdentityClass,
+    IdentitySource,
+    PrivacyMode,
+)
 
 _DISPLAY_KEYS = frozenset({"display_name", "displayName"})
 _LOGIN_KEYS = ("username", "userName", "name", "nickname")
@@ -217,6 +223,24 @@ class BitbucketIdentityAdapter:
                 current_identity=current_identity,
                 treat_as_login=key not in _COMMIT_IDENTITY_FIELDS,
             )
+        if key in _IDENTITY_FIELDS and isinstance(value, list):
+            # e.g. a list of tagger or author strings
+            return [
+                (
+                    self._transform_scalar_identity(
+                        item,
+                        current_identity=current_identity,
+                        treat_as_login=key not in _COMMIT_IDENTITY_FIELDS,
+                    )
+                    if isinstance(item, str)
+                    else self._walk(
+                        item,
+                        current_identity=current_identity,
+                        field_name=key,
+                    )
+                )
+                for item in value
+            ]
         if key in _IDENTITY_LIST_FIELDS and isinstance(value, list):
             return [
                 (
@@ -281,6 +305,23 @@ class BitbucketIdentityAdapter:
     def _is_owned_resource(value: dict[str, Any]) -> bool:
         return isinstance(value.get("owner"), dict) and any(
             key in value for key in ("full_name", "fullName", "key", "links")
+        )
+
+    @staticmethod
+    def _full_name_head(value: dict[str, Any]) -> str:
+        for key in _FULL_NAME_KEYS:
+            full_name = value.get(key)
+            if isinstance(full_name, str) and "/" in full_name:
+                return full_name.partition("/")[0]
+        return ""
+
+    @classmethod
+    def _is_ownerless_repository(cls, value: dict[str, Any]) -> bool:
+        """Return whether a dict is a Cloud repository object without owner."""
+        return (
+            not isinstance(value.get("owner"), dict)
+            and bool(cls._full_name_head(value).strip())
+            and (value.get("type") == "repository" or "links" in value)
         )
 
     def _transform_owned_resource(
@@ -371,6 +412,37 @@ class BitbucketIdentityAdapter:
             protected = scrub.logins.get(slug)
             if protected is not None:
                 self._add_workspace(scrub, workspace, protected)
+        for head in scrub.stub_heads:
+            self._protect_stub_workspace(head, scrub)
+
+    def _protect_stub_workspace(self, head: str, scrub: IdentityScrub) -> None:
+        """Hide the workspace of a repository object that carries no owner.
+
+        A repository stub (the fork source of a pull request, the repository
+        of a pipeline or webhook) names its workspace in ``full_name`` and its
+        links, but has no ``owner`` to tell whether that workspace is a
+        person's. It is hidden when another object of the response names the
+        same person (a login, nickname or slug), or when the deployment policy
+        classifies it as a person's login. A team workspace stays readable.
+        """
+        key = head.strip().casefold()
+        protected = scrub.logins.get(key)
+        if protected is None:
+            identity_class = self._classifier.classify(head)
+            if (
+                identity_class.affiliation is Affiliation.UNKNOWN
+                or self._classifier.may_expose_service_display_name_and_login(
+                    identity_class
+                )
+            ):
+                return
+            protected = self._protected_identifier(
+                login=head,
+                local_id=None,
+                identity_class=identity_class,
+            )
+            scrub.logins.setdefault(key, protected)
+        self._add_token(scrub, head, protected)
 
     def _collect(
         self,
@@ -401,6 +473,8 @@ class BitbucketIdentityAdapter:
             )
         elif is_personal_space_mapping(value):
             self._collect_ownerless_project(value, scrub)
+        elif self._is_ownerless_repository(value):
+            scrub.stub_heads.append(self._full_name_head(value))
         elif self._should_transform_user(value, field_name):
             self._collect_user(value, scrub, current_identity=current_identity)
         if value.get("type") == "workspace" and isinstance(value.get("slug"), str):
@@ -738,9 +812,12 @@ class BitbucketIdentityAdapter:
     ) -> str:
         # A bare string may be a login, a display name or a git author name.
         # The clear-text service exception needs a login read from a
-        # structured account object, so it never applies here.
+        # structured account object, so it never applies here, and the length
+        # of the string gives no human or service verdict either.
         login = value if treat_as_login else None
-        identity_class = self._classifier.classify(login)
+        identity_class = IdentityClass(
+            affiliation=self._classifier.classify(login).affiliation
+        )
         if current_identity is not None and current_identity.matches(value):
             return "You"
         return self._protected_identifier(

@@ -194,7 +194,18 @@ other name keys of the object are nulled. An unmapped Server/DC git identity
 (`{name, emailAddress}` in a commit `author` or `committer`) carries a free-text
 name, and the Cloud `nickname` is user-editable; neither is a login, so both
 are pseudonymised whatever their length and never labelled `service`. Bare
-strings (`author`, `reviewers`) never use the exception.
+strings (`author`, `reviewers`) never use the exception and get no human or
+service label from their length. A list of identity strings under `tagger`,
+`author`, `committer` or another identity key is protected like `reviewers`.
+
+A Cloud repository object without `owner` (the fork source of a pull request,
+the repository of a pipeline or a webhook) has its workspace hidden in
+`full_name` and in its links when another object of the same response names the
+same person (login, nickname or slug) or when the policy lists the workspace
+as a person's login. A workspace that neither the response nor the policy ties
+to a person stays readable, because a stub alone cannot tell a team workspace
+from a personal one; a personal workspace whose slug differs from every other
+name in the response and is not in the policy is therefore not recognised.
 
 The Cloud git-identity wrapper (`{type: "author", raw: "Name <email>", user}`)
 is protected under `author`, `committer`, `tagger` and any other key (also
