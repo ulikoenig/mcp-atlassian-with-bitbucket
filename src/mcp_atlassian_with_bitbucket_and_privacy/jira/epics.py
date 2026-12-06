@@ -1042,6 +1042,10 @@ class EpicsMixin(
                     {
                         "key": child.key,
                         "status": status_name,
+                        # Same key as the ``by_assignee`` bucket of this child,
+                        # so a consumer (and the privacy adapter) can tie the
+                        # row to its bucket.
+                        "assignee_key": assignee_key,
                         "assignee": (
                             child.assignee.display_name
                             if child.assignee

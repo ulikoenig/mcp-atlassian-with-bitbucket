@@ -171,6 +171,44 @@ async def test_unassigned_child_stays_unassigned_and_named_child_is_hidden() -> 
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("cloud", [True, False], ids=["cloud", "server-dc"])
+async def test_child_assignee_alias_equals_bucket_alias(*, cloud: bool) -> None:
+    protected = await _through_middleware(_summary(cloud=cloud))
+
+    buckets = {k for k in protected["by_assignee"] if k != "unassigned"}
+    assignees = {c["key"]: c["assignee"] for c in protected["children"]}
+    assert assignees["C-1"] == assignees["C-2"]
+    assert assignees["C-1"] != assignees["C-3"]
+    assert {assignees["C-1"], assignees["C-3"]} == buckets
+    assert assignees["C-4"] == "Unassigned"
+    serialized = json.dumps(protected)
+    for canary in _CANARIES:
+        assert canary not in serialized
+    assert "assignee_key" not in serialized
+
+
+@pytest.mark.parametrize("cloud", [True, False], ids=["cloud", "server-dc"])
+def test_current_user_child_is_you_like_its_bucket(*, cloud: bool) -> None:
+    adapter = JiraIdentityAdapter(_config(), instance="https://jira.example")
+    me = "CANARY-ACCOUNT-1" if cloud else "Canary Alice"
+    result = adapter.transform(
+        tool_name="jira_get_issue",
+        policy=ToolResponsePolicy(
+            service=ToolService.JIRA,
+            category=ResponseCategory.MIXED,
+        ),
+        value={"epic_summary": _summary(cloud=cloud)},
+        current_identity=CurrentIdentity.from_values(me),
+    )
+
+    summary = result["epic_summary"]
+    assert summary["by_assignee"]["You"] == 2
+    assignees = {c["key"]: c["assignee"] for c in summary["children"]}
+    assert assignees["C-1"] == assignees["C-2"] == "You"
+    assert "Canary" not in json.dumps(summary)
+
+
+@pytest.mark.anyio
 async def test_failed_summary_shape_and_odd_counts_pass_through() -> None:
     failed = {"by_assignee": {}, "assignee_names": {}, "reason": "fetch_failed"}
     assert await _through_middleware(failed) == failed

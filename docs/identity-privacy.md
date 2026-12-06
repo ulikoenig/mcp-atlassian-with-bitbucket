@@ -285,7 +285,10 @@ assignee: its `by_assignee` and `assignee_names` maps are keyed by the protected
 identifier (or `You` for the caller) instead of the account ID or display name,
 and `assignee_names` carries the protected display label; the `unassigned` bucket
 is unchanged. In anonymize mode buckets that share one placeholder are merged by
-adding their counts. Changelog items (`jira_get_issue` with `changelog`, `jira_search` and
+adding their counts. The compact `children` rows (`include_children`) carry the
+bucket key as `assignee_key`; the adapter replaces the row's `assignee` by the
+protected form of that key (so it equals the bucket key of the same person, or
+`You`) and drops `assignee_key`. Changelog items (`jira_get_issue` with `changelog`, `jira_search` and
 board results with `expand=changelog`, `jira_batch_get_changelogs`) follow the field
 definition: the old and new values of every user-typed field (assignee, reporter,
 creator, custom user pickers, multi-user pickers, request participants, approvers)

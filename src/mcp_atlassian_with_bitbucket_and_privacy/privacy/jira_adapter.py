@@ -182,6 +182,9 @@ _CUSTOM_FIELD_SCHEMA_KEY = "_identity_schema"
 _ASSIGNEE_SUMMARY_COUNTS = "by_assignee"
 _ASSIGNEE_SUMMARY_NAMES = "assignee_names"
 _UNASSIGNED_BUCKET = "unassigned"
+#: Compact child rows of the epic summary and the bucket key they carry.
+_SUMMARY_CHILDREN = "children"
+_SUMMARY_CHILD_KEY = "assignee_key"
 
 
 class JiraIdentityAdapter:
@@ -425,12 +428,52 @@ class JiraIdentityAdapter:
                         for bucket in item
                     )
                 }
+            elif key == _SUMMARY_CHILDREN and isinstance(item, list):
+                result[key] = [
+                    self._transform_summary_child(
+                        child, current_identity=current_identity
+                    )
+                    for child in item
+                ]
             else:
                 result[key] = self._walk_field(
                     key,
                     item,
                     current_identity=current_identity,
                 )
+        return result
+
+    def _transform_summary_child(
+        self,
+        child: Any,
+        *,
+        current_identity: CurrentIdentity | None,
+    ) -> Any:
+        """Protect one compact child row of the epic summary.
+
+        The row names its assignee by display name, which a plain walk would
+        pseudonymize as a login and so give another alias than the bucket of
+        the same person. ``assignee_key`` is the bucket key of the row: the
+        assignee becomes the protected form of that key and the raw key is
+        dropped.
+        """
+        if not isinstance(child, dict) or not isinstance(
+            child.get(_SUMMARY_CHILD_KEY), str
+        ):
+            return self._walk(child, current_identity=current_identity)
+        bucket = child[_SUMMARY_CHILD_KEY]
+        rest = {
+            key: item
+            for key, item in child.items()
+            if key not in {_SUMMARY_CHILD_KEY, "assignee"}
+        }
+        result = self._walk(rest, current_identity=current_identity)
+        if "assignee" in child:
+            result["assignee"] = (
+                child["assignee"]
+                if bucket == _UNASSIGNED_BUCKET
+                else self._summary_bucket(bucket, current_identity=current_identity)
+            )
         return result
 
     def _summary_bucket(
