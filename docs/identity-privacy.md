@@ -196,6 +196,16 @@ name, and the Cloud `nickname` is user-editable; neither is a login, so both
 are pseudonymised whatever their length and never labelled `service`. Bare
 strings (`author`, `reviewers`) never use the exception.
 
+In Confluence, the exception applies only to a structured user object with a
+real login: a `username`, or a `name` that has no account ID beside it and
+differs from the display name. Bare strings (restriction `users`, account IDs)
+are always protected. Cloud account IDs are also protected where they travel
+without a user object: the `id` of a space-permission `principal` of type user
+(group and role principals stay readable) and the v2 scalars `authorId`,
+`ownerId`, `lastOwnerId`, `creatorId` and `resolutionLastModifierId`, for
+example in `version` objects of attachment listings. They get the same alias as
+a user object of the same account.
+
 Each Jira text rule must select exactly one `field_id` or
 `field_name_pattern`. Every replacement regex must contain a named
 `(?P<identity>...)` group. Exact field IDs take precedence over name patterns.

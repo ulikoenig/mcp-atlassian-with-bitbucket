@@ -210,6 +210,17 @@ All notable changes to this project will be documented in this file.
   the user-editable Cloud `nickname` no longer count as logins, so a long
   personal name is pseudonymised and not labelled a service account. Bare
   strings (`author`, `reviewers`, ...) never use the exception.
+- Identity privacy: Confluence Cloud account IDs no longer pass through
+  `confluence_get_space_permissions` and `confluence_get_attachments`. A user
+  `principal` (`{type, id}`) is pseudonymised (group and role principals stay),
+  and the v2 scalars `authorId`, `ownerId`, `lastOwnerId`, `creatorId` and
+  `resolutionLastModifierId` on any Confluence response are replaced by the
+  same alias a user object gets. A raw user object also loses `publicName`,
+  `nickname` and `_links`, and its nested objects (such as `personalSpace`) are
+  protected. The Confluence clear-text service-account exception now needs a
+  real login (`username`, or a `name` without account ID that differs from the
+  display name); bare strings, such as restriction `users` entries and long
+  Cloud account IDs, are always pseudonymised.
 - Identity privacy: Bitbucket personal projects and workspaces no longer name
   their owner. On Server/DC a personal project (`type` PERSONAL, key `~LOGIN`)
   has its key (any letter case, also percent-encoded), its name (the owner's

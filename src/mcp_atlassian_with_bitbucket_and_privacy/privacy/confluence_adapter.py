@@ -37,6 +37,7 @@ _URL_KEYS = frozenset(
         "profileUrl",
         "avatar",
         "links",
+        "_links",
         "self",
         "url",
     }
@@ -73,6 +74,24 @@ _DISPLAY_SCALAR_FIELDS = frozenset(
     }
 )
 _IDENTITY_LIST_FIELDS = frozenset({"users", "members"})
+# Cloud v2 responses name a person by a bare account-ID string under these
+# keys (page, comment, attachment and version objects); no display name or
+# other signature key travels with it.
+_ACCOUNT_ID_SCALAR_FIELDS = frozenset(
+    {
+        "authorId",
+        "ownerId",
+        "lastOwnerId",
+        "creatorId",
+        "resolutionLastModifierId",
+    }
+)
+# Principal types of a space permission that name no person.
+_NON_USER_PRINCIPAL_TYPES = frozenset({"group", "role"})
+# Display-name-like keys of a raw Cloud user object that the model layer does
+# not rename.
+_PUBLIC_NAME_KEYS = frozenset({"publicName", "public_name", "nickname"})
+_EXPLICIT_LOGIN_KEYS = ("username",)
 # Fields that can carry a space key; "id" does for a space-type search hit
 # that Confluence returned without a numeric space id.
 _SPACE_KEY_FIELDS = frozenset(
@@ -196,6 +215,12 @@ class ConfluenceIdentityAdapter:
     ) -> Any:
         if key in _SPACE_KEY_FIELDS and is_personal_space_key(value):
             return PERSONAL_SPACE_KEY_PLACEHOLDER
+        if key in _ACCOUNT_ID_SCALAR_FIELDS and isinstance(value, str):
+            return self._transform_scalar_identity(
+                value,
+                current_identity=current_identity,
+                treat_as_login=False,
+            )
         if key in _DISPLAY_SCALAR_FIELDS and isinstance(value, str):
             return self._transform_scalar_identity(
                 value,
@@ -306,6 +331,16 @@ class ConfluenceIdentityAdapter:
     ) -> bool:
         if set(value).intersection(_USER_SIGNATURE_KEYS):
             return True
+        if field_name == "principal":
+            # A space permission principal is ``{type, id}``; ``id`` is an
+            # account ID unless the principal is a group or a role.
+            principal_type = value.get("type")
+            if (
+                isinstance(principal_type, str)
+                and principal_type.strip().casefold() in _NON_USER_PRINCIPAL_TYPES
+            ):
+                return False
+            return isinstance(value.get("id"), str) and bool(value["id"].strip())
         if field_name not in _IDENTITY_FIELDS:
             return False
         return any(
@@ -321,17 +356,30 @@ class ConfluenceIdentityAdapter:
     ) -> dict[str, Any]:
         login = self._extract_login(value)
         local_id = self._extract_local_id(value)
-        identity_class = self._classifier.classify(login)
+        real_login = self._real_login(value)
+        # Without a real login the string is no basis for a human/service
+        # verdict by length: the class stays unknown.
+        identity_class = (
+            self._classifier.classify(real_login)
+            if real_login is not None
+            else IdentityClass()
+        )
         is_current = current_identity is not None and current_identity.matches(
             login,
             local_id,
             *(value.get(key) for key in _EMAIL_KEYS),
         )
-        if self._classifier.may_expose_service_display_name_and_login(identity_class):
+        if (
+            real_login is not None
+            and self._classifier.may_expose_service_display_name_and_login(
+                identity_class
+            )
+        ):
             return self._service_user(
                 value,
                 identity_class=identity_class,
                 is_current=is_current,
+                current_identity=current_identity,
             )
 
         protected_identifier = self._protected_identifier(
@@ -351,10 +399,16 @@ class ConfluenceIdentityAdapter:
         for key in result:
             if key in _LOGIN_KEYS or key in _LOCAL_ID_KEYS:
                 result[key] = protected_identifier
-            elif key in _DISPLAY_KEYS:
+            elif key in _DISPLAY_KEYS or key in _PUBLIC_NAME_KEYS:
                 result[key] = label
             elif key in _EMAIL_KEYS or key in _URL_KEYS:
                 result[key] = None
+            else:
+                result[key] = self._walk_user_extra(
+                    key,
+                    result[key],
+                    current_identity=current_identity,
+                )
         if not set(result).intersection(_DISPLAY_KEYS):
             result["display_name"] = label
         result["identity_class"] = identity_class.to_dict()
@@ -368,6 +422,7 @@ class ConfluenceIdentityAdapter:
         *,
         identity_class: IdentityClass,
         is_current: bool,
+        current_identity: CurrentIdentity | None,
     ) -> dict[str, Any]:
         result = dict(value)
         login_key = self._login_key(value)
@@ -377,8 +432,15 @@ class ConfluenceIdentityAdapter:
                 or key in _LOCAL_ID_KEYS
                 or key in _EMAIL_KEYS
                 or key in _URL_KEYS
+                or key in _PUBLIC_NAME_KEYS
             ) and key != login_key:
                 result[key] = None
+            elif key not in _DISPLAY_KEYS and key != login_key:
+                result[key] = self._walk_user_extra(
+                    key,
+                    result[key],
+                    current_identity=current_identity,
+                )
         result["identity_class"] = identity_class.to_dict()
         if is_current:
             result["is_current_user"] = True
@@ -394,15 +456,11 @@ class ConfluenceIdentityAdapter:
         current_identity: CurrentIdentity | None,
         treat_as_login: bool,
     ) -> str:
+        # A bare string has no known type: it may be a login, a display name
+        # or an account ID. The clear-text service exception needs a login
+        # read from a structured user object, so it never applies here.
         login = value if treat_as_login else None
         identity_class = self._classifier.classify(login)
-        if (
-            treat_as_login
-            and self._classifier.may_expose_service_display_name_and_login(
-                identity_class
-            )
-        ):
-            return value
         if current_identity is not None and current_identity.matches(value):
             return "You"
         return self._protected_identifier(
@@ -481,6 +539,46 @@ class ConfluenceIdentityAdapter:
             if isinstance(candidate, str) and candidate:
                 return candidate
         return "Protected identity"
+
+    def _walk_user_extra(
+        self,
+        key: str,
+        value: Any,
+        *,
+        current_identity: CurrentIdentity | None,
+    ) -> Any:
+        """Protect nested objects of a raw user object, such as a personal space."""
+        if isinstance(value, (dict, list)):
+            return self._walk(value, current_identity=current_identity, field_name=key)
+        return value
+
+    @staticmethod
+    def _real_login(value: dict[str, Any]) -> str | None:
+        """Return the login of a user object, or None when it has no real one.
+
+        An explicit ``username`` counts. A ``name`` counts only without an
+        account ID and when it differs from the display name: a Cloud user has
+        no login, and a display name must not pass for one.
+        """
+        for key in _EXPLICIT_LOGIN_KEYS:
+            candidate = value.get(key)
+            if isinstance(candidate, str) and candidate.strip():
+                return candidate
+        name = value.get("name")
+        if not isinstance(name, str) or not name.strip():
+            return None
+        if any(
+            isinstance(value.get(key), str) and value[key].strip()
+            for key in ("account_id", "accountId")
+        ):
+            return None
+        if any(
+            isinstance(value.get(key), str)
+            and value[key].strip().casefold() == name.strip().casefold()
+            for key in (*_DISPLAY_KEYS, *_PUBLIC_NAME_KEYS)
+        ):
+            return None
+        return name
 
     @staticmethod
     def _login_key(value: dict[str, Any]) -> str | None:
