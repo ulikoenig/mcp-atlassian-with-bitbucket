@@ -41,6 +41,42 @@ def loggable_refusal(reason: str) -> str:
     return repr(_USERINFO.sub("//", reason))[:_MAX_LOGGED_REFUSAL]
 
 
+#: Values a Jira issue or project key pattern must never accept: each one
+#: could add a segment, a query, a fragment or a dot segment to the REST path
+#: the key is placed in (raw or percent-encoded), or carries whitespace or a
+#: separator. Used to refuse a ``JIRA_*_KEY_PATTERN`` override such as ``.+``.
+PATH_UNSAFE_KEY_SAMPLES: tuple[str, ...] = (
+    "..",
+    ".",
+    "/",
+    "A-1/x",
+    "A-1/../x",
+    "../A-1",
+    "../../project/PROJ",
+    "A/B-1",
+    "A/../B-1",
+    "../B-1",
+    "A%2FB-1",
+    "A?x-1",
+    "A#x-1",
+    "A-1?x=1",
+    "A-1#f",
+    "A-1%2Fx",
+    "A-1%2fx",
+    "%2e%2e",
+    "A-1\\x",
+    "A-1 x",
+    " A-1",
+    "A-1 ",
+    "A-1\n",
+    "A-1\nB-2",
+    "A-1;x",
+    "A-1,B-2",
+    "A-1\x00",
+    "A-1\t",
+)
+
+
 def path_segment(value: object) -> str:
     """Return ``value`` as one percent-encoded URL path segment.
 

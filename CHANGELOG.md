@@ -86,6 +86,13 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- A `JIRA_ISSUE_KEY_PATTERN` or `JIRA_PROJECT_KEY_PATTERN` override is no longer
+  accepted just because it compiles. It is run, by the engine that enforces it
+  on the tool arguments, against values that could change a REST path (`..`,
+  `A-1/x`, `A-1?x`, `A-1%2Fx`, whitespace, a comma, ...); a pattern such as
+  `.+`, an unanchored pattern, or one that allows `/` or `%` is refused with an
+  error log and the default is kept. Overrides that only widen the key format,
+  such as `^[A-Z0-9][A-Z0-9_]*-\d+(?:-\d+)*$`, are unaffected.
 - The Jira library methods that hand an issue key, board ID, sprint ID or
   project key to `atlassian-python-api` (which places it in the URL path
   unencoded) now refuse a value that is not one plain path segment before any

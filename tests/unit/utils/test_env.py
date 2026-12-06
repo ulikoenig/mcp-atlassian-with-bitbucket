@@ -1,12 +1,20 @@
 """Tests for environment variable utility functions."""
 
 import logging
+import os
+import subprocess
+import sys
+
+import pytest
 
 from mcp_atlassian_with_bitbucket_and_privacy.utils.env import (
     get_regex_env,
     is_env_extended_truthy,
     is_env_ssl_verify,
     is_env_truthy,
+)
+from mcp_atlassian_with_bitbucket_and_privacy.utils.urls import (
+    PATH_UNSAFE_KEY_SAMPLES,
 )
 
 
@@ -249,3 +257,84 @@ class TestGetRegexEnv:
         with caplog.at_level(logging.WARNING):
             assert get_regex_env("TEST_PATTERN", "^A$") == "^A$"
         assert "TEST_PATTERN" in caplog.text
+
+
+_DEFAULT_ISSUE = r"^[A-Z][A-Z0-9_]+-\d+(?:-\d+)*$"
+_DEFAULT_PROJECT = r"^[A-Z][A-Z0-9_]+$"
+
+
+@pytest.mark.security_regression
+class TestGetRegexEnvMustReject:
+    """A key pattern override must not accept path-changing values."""
+
+    @pytest.mark.parametrize(
+        "loose",
+        [
+            ".+",
+            ".*",
+            r"\S+",
+            r"[A-Z]+-\d+",  # unanchored: matches inside "A-1/x"
+            r"^[A-Z][A-Z0-9_/.]*-\d+$",
+            r"^[A-Z0-9_%.]+-\d+$",
+            r"^[A-Z][^\s]*$",
+            r"^\.\.$|^[A-Z]+$",
+        ],
+    )
+    def test_loose_override_falls_back_to_default(self, monkeypatch, caplog, loose):
+        monkeypatch.setenv("TEST_PATTERN", loose)
+        with caplog.at_level(logging.ERROR):
+            result = get_regex_env(
+                "TEST_PATTERN", _DEFAULT_ISSUE, must_reject=PATH_UNSAFE_KEY_SAMPLES
+            )
+        assert result == _DEFAULT_ISSUE
+        assert "TEST_PATTERN" in caplog.text
+
+    @pytest.mark.parametrize(
+        "pattern",
+        [
+            r"^[A-Z0-9][A-Z0-9_]*-\d+(?:-\d+)*$",
+            r"^[A-Za-z][A-Za-z0-9_]*-\d+$",
+            r"^[A-Z0-9][A-Z0-9_]*$",
+            r"^[A-Z]$",
+        ],
+    )
+    def test_tight_override_is_kept(self, monkeypatch, pattern):
+        monkeypatch.setenv("TEST_PATTERN", pattern)
+        assert (
+            get_regex_env(
+                "TEST_PATTERN", _DEFAULT_ISSUE, must_reject=PATH_UNSAFE_KEY_SAMPLES
+            )
+            == pattern
+        )
+
+    def test_without_samples_a_loose_pattern_is_returned(self, monkeypatch):
+        monkeypatch.setenv("TEST_PATTERN", ".+")
+        assert get_regex_env("TEST_PATTERN", _DEFAULT_ISSUE) == ".+"
+
+    @pytest.mark.parametrize("default", [_DEFAULT_ISSUE, _DEFAULT_PROJECT])
+    def test_defaults_reject_every_sample(self, monkeypatch, default):
+        """The fallback itself must satisfy the check it enforces."""
+        monkeypatch.setenv("TEST_PATTERN", default)
+        assert (
+            get_regex_env("TEST_PATTERN", "^unused$", must_reject=PATH_UNSAFE_KEY_SAMPLES)
+            == default
+        )
+
+    def test_server_module_keeps_default_for_loose_override(self):
+        """The server wires the check into both key patterns at import time."""
+        env = dict(os.environ)
+        env["JIRA_ISSUE_KEY_PATTERN"] = ".+"
+        env["JIRA_PROJECT_KEY_PATTERN"] = r"[A-Z]+"
+        code = (
+            "from mcp_atlassian_with_bitbucket_and_privacy.servers import jira;"
+            "print(jira.ISSUE_KEY_PATTERN);print(jira.PROJECT_KEY_PATTERN)"
+        )
+        out = subprocess.run(  # noqa: S603 - fixed argument list
+            [sys.executable, "-c", code],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=120,
+        ).stdout.split()
+        assert out == [_DEFAULT_ISSUE, _DEFAULT_PROJECT]

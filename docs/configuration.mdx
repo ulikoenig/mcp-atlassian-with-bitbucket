@@ -274,7 +274,11 @@ API. The defaults match the Cloud key format, which cannot be changed. On Server
 Center the format is an instance setting (`jira.projectkey.pattern`), so widen these
 patterns if your instance allows keys the defaults reject — a leading digit, a single
 character, or lowercase. An invalid regex is ignored (a warning is logged) and the
-default is kept. Both are read once at startup.
+default is kept. A pattern that accepts a value able to change the REST path the key
+is placed in is refused the same way (an error is logged): `.+`, an unanchored
+pattern, or one that allows `/`, `.`, `%`, `?`, `#`, `,` or whitespace in a key.
+The tool arguments must keep that protection, so the default is kept instead.
+Both are read once at startup.
 
 | Variable | Description |
 |----------|-------------|

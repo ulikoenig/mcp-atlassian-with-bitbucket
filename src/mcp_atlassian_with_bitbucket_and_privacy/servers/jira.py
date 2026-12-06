@@ -61,6 +61,9 @@ from mcp_atlassian_with_bitbucket_and_privacy.utils.toolsets import (
     get_enabled_toolsets,
 )
 from mcp_atlassian_with_bitbucket_and_privacy.utils.truncation import is_truncated
+from mcp_atlassian_with_bitbucket_and_privacy.utils.urls import (
+    PATH_UNSAFE_KEY_SAMPLES,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -137,10 +140,19 @@ def _resolve_jira_batch_assignees(issues: list[Any], jira: Any) -> list[Any]:
 # deployment overrides these with JIRA_ISSUE_KEY_PATTERN /
 # JIRA_PROJECT_KEY_PATTERN; both are read once at import time, so they must be
 # set in the environment (or .env) before the server starts.
+# An override that accepts anything that could change a REST path (for example
+# ``.+``) is refused and the default is kept, so it cannot remove the path
+# protection these patterns give every tool argument.
 ISSUE_KEY_PATTERN = get_regex_env(
-    "JIRA_ISSUE_KEY_PATTERN", r"^[A-Z][A-Z0-9_]+-\d+(?:-\d+)*$"
+    "JIRA_ISSUE_KEY_PATTERN",
+    r"^[A-Z][A-Z0-9_]+-\d+(?:-\d+)*$",
+    must_reject=PATH_UNSAFE_KEY_SAMPLES,
 )
-PROJECT_KEY_PATTERN = get_regex_env("JIRA_PROJECT_KEY_PATTERN", r"^[A-Z][A-Z0-9_]+$")
+PROJECT_KEY_PATTERN = get_regex_env(
+    "JIRA_PROJECT_KEY_PATTERN",
+    r"^[A-Z][A-Z0-9_]+$",
+    must_reject=PATH_UNSAFE_KEY_SAMPLES,
+)
 # Sub-object IDs are placed in REST paths after the parent the scope guard
 # checked, so each must stay one segment of the expected shape.
 NUMERIC_ID_PATTERN = r"^[0-9]+$"
