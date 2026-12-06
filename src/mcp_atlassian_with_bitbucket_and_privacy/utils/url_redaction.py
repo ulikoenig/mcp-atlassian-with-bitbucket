@@ -12,7 +12,10 @@ from __future__ import annotations
 import re
 from urllib.parse import unquote, urlsplit, urlunsplit
 
-_URL_USERINFO_RE = re.compile(r"(?P<scheme>[A-Za-z][A-Za-z0-9+.-]*://)[^/\s]*@")
+_TOKEN_RE = re.compile(r"\S+")
+_SCHEME_CHARS = frozenset(
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+.-"
+)
 _URL_AUTHORITY_RE = re.compile(
     r"(?P<scheme>[A-Za-z][A-Za-z0-9+.-]*)://(?P<authority>[^/?#]*)(?P<rest>.*)",
     re.DOTALL,
@@ -82,7 +85,31 @@ def scrub_url_userinfo(text: str) -> str:
     Returns:
         The text with every URL userinfo replaced by ``<redacted>``.
     """
-    return _URL_USERINFO_RE.sub(r"\g<scheme><redacted>@", text)
+    return _TOKEN_RE.sub(lambda match: _scrub_token(match.group()), text)
+
+
+def _scrub_token(token: str) -> str:
+    """Remove the userinfo of the URL in one whitespace-free token.
+
+    Everything from the first ``scheme://`` up to the last ``@`` of the token
+    counts as userinfo, so a password with an unencoded ``/`` or ``@`` is
+    removed whole; text after a ``/`` that holds an ``@`` is lost too, which is
+    the safe direction. The work is linear in the token: a long run of scheme
+    characters or repeated ``://`` cannot make it quadratic.
+    """
+    last_at = token.rfind("@")
+    position = token.find("://")
+    while 0 <= position < last_at:
+        start = position
+        while start > 0 and token[start - 1] in _SCHEME_CHARS:
+            start -= 1
+        while start < position and not token[start].isalpha():
+            start += 1
+        if start < position:
+            scheme = token[start:position]
+            return f"{token[:start]}{scheme}://<redacted>@{token[last_at + 1 :]}"
+        position = token.find("://", position + 3)
+    return token
 
 
 def scrub_secret_url(text: str, url: str) -> str:

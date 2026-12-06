@@ -346,14 +346,16 @@ class _PinnedBackend(httpcore.NetworkBackend):
                 )
             except httpcore.ConnectError as exc:
                 error = exc
-                if budget is not None:
-                    budget.check()
             except httpcore.ConnectTimeout as exc:
                 # The type is kept (callers retry or give up by it), the text
                 # of the failure is not: it names the cause of the failure.
                 self._log_connect_failure(host, exc)
                 message = f"SSRF blocked: connection to {host} refused"
                 raise httpcore.ConnectTimeout(message) from None
+            # Outside the except block: a stopped call must not carry the
+            # connect error (errno, address) along as its context.
+            if budget is not None:
+                budget.check()
         if error is not None:
             self._log_connect_failure(host, error)
         message = f"SSRF blocked: connection to {host} refused"

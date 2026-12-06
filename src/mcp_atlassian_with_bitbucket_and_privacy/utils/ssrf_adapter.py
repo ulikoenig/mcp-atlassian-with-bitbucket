@@ -231,8 +231,10 @@ def _pinned_create_connection(
             err = e
             if sock is not None:
                 sock.close()
-            if budget is not None:
-                budget.check()
+        # Outside the except block: a stopped call must not carry the socket
+        # error (errno, address) along as its context.
+        if budget is not None:
+            budget.check()
     if err is not None:
         if host_trusted:
             raise err

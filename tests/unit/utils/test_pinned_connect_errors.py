@@ -266,3 +266,37 @@ def test_bitbucket_stopped_call_stays_a_budget_error(
 
     with pytest.raises(UpstreamCallAborted):
         budget.run(lambda: backend.connect_tcp("probe.example.test", 443))
+
+
+@pytest.mark.security_regression
+def test_a_stopped_call_does_not_carry_the_connect_error(
+    pinned_resolution: None,
+) -> None:
+    import traceback
+
+    budget = CallBudget()
+    captured: list[BaseException] = []
+
+    def stopped(call: Any) -> None:
+        try:
+            call()
+        except UpstreamCallAborted as exc:
+            captured.append(exc)
+
+    with (
+        patch(f"{_ADAPTER}.socket.getaddrinfo", side_effect=_gai),
+        patch(
+            f"{_ADAPTER}.socket.socket",
+            side_effect=lambda *a: _FailingSock(_ERRORS[0], budget.abort),
+        ),
+    ):
+        stopped(lambda: budget.run(lambda: _pinned_create_connection(("p.test", 443))))
+    backend = transport_module._PinnedBackend(
+        _RaisingBackend(httpcore.ConnectError("[Errno 111] SENTINEL"), budget.abort)
+    )
+    stopped(lambda: budget.run(lambda: backend.connect_tcp("p.test", 443)))
+
+    assert len(captured) == 2
+    for exc in captured:
+        assert exc.__context__ is None
+        assert "111" not in "".join(traceback.format_exception(exc))

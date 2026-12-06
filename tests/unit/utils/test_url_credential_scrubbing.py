@@ -182,3 +182,52 @@ def test_api_error_decorator_messages_and_logs_are_scrubbed(
 
     _assert_clean(str(excinfo.value))
     _assert_clean(caplog.text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Failed to parse: http://user:pa/ss@proxy.example:3128",
+        "Failed to parse: http://user:" + "p@ss@proxy.example:3128",
+        "x=https://user:" + "pw@host/a/b?c=d and y=socks5://u2:" + "pw2@host2:1080",
+    ],
+)
+def test_scrub_removes_userinfo_with_unencoded_separators(text: str) -> None:
+    from mcp_atlassian_with_bitbucket_and_privacy.utils.url_redaction import (
+        scrub_url_userinfo,
+    )
+
+    scrubbed = scrub_url_userinfo(text)
+
+    for secret in ("pa/ss", "user:", "p@ss", "pw", "u2", "ss@"):
+        assert secret not in scrubbed, secret
+    assert "<redacted>@" in scrubbed
+    assert scrub_url_userinfo(scrubbed) == scrubbed
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["a" * 200_000, "a://" * 50_000, "a://" * 50_000 + "@", "x@" * 100_000],
+    ids=["scheme-chars", "repeated-separator", "repeated-separator-at", "at-signs"],
+)
+def test_scrub_is_linear_in_the_text_size(text: str) -> None:
+    import time
+
+    from mcp_atlassian_with_bitbucket_and_privacy.utils.url_redaction import (
+        scrub_url_userinfo,
+    )
+
+    started = time.monotonic()
+    scrub_url_userinfo(text)
+
+    assert time.monotonic() - started < 2.0
+
+
+def test_scrub_leaves_text_without_userinfo_untouched() -> None:
+    from mcp_atlassian_with_bitbucket_and_privacy.utils.url_redaction import (
+        scrub_url_userinfo,
+    )
+
+    text = "GET https://jira.example.com/rest/api/2/issue/X-1 failed: timeout"
+
+    assert scrub_url_userinfo(text) == text
