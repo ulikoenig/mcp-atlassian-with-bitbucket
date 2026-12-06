@@ -90,7 +90,10 @@ _IDENTITY_LIST_FIELDS = frozenset(
         "defaultReviewers",
     }
 )
-_COMMIT_IDENTITY_FIELDS = frozenset({"author", "committer"})
+_COMMIT_IDENTITY_FIELDS = frozenset({"author", "committer", "tagger"})
+_TEXT_BODY_KEYS = frozenset({"markup", "html"})
+# A whole string of the form ``Name <user@host>`` (a git identity).
+_GIT_IDENTITY = re.compile(r"[^<>]*<[^<>@\s]+@[^<>\s]+>\s*")
 _ENTROPY_KEYS = ("uuid", "account_id", "accountId")
 _OWNER_TOKEN_KEYS = (
     *_LOGIN_KEYS,
@@ -567,11 +570,19 @@ class BitbucketIdentityAdapter:
         value: dict[str, Any],
         field_name: str | None,
     ) -> bool:
-        return (
-            field_name in _COMMIT_IDENTITY_FIELDS
-            and "raw" in value
-            and ("user" in value or not set(value).intersection(_DISPLAY_KEYS))
-        )
+        if "raw" not in value:
+            return False
+        if not ("user" in value or not set(value).intersection(_DISPLAY_KEYS)):
+            return False
+        # Cloud wraps a git identity ("Name <email>") as ``{type: author,
+        # raw, user?}`` under author, committer, tagger or any other key.
+        if field_name in _COMMIT_IDENTITY_FIELDS or value.get("type") == "author":
+            return True
+        raw = value["raw"]
+        if not isinstance(raw, str) or _TEXT_BODY_KEYS.intersection(value):
+            # A ``{raw, markup, html}`` object is comment or summary text.
+            return False
+        return isinstance(value.get("user"), dict) or bool(_GIT_IDENTITY.match(raw))
 
     def _transform_commit_identity_wrapper(
         self,
@@ -600,6 +611,8 @@ class BitbucketIdentityAdapter:
                     current_identity=current_identity,
                     treat_as_login=False,
                 )
+        elif raw is not None:
+            result["raw"] = None
         return result
 
     def _should_transform_user(
@@ -617,6 +630,22 @@ class BitbucketIdentityAdapter:
         )
 
     def _transform_user(
+        self,
+        value: dict[str, Any],
+        *,
+        current_identity: CurrentIdentity | None,
+    ) -> dict[str, Any]:
+        result = self._transform_user_keys(value, current_identity=current_identity)
+        if "raw" in result:
+            # A user object may carry the git identity ("Name <email>") too.
+            result["raw"] = (
+                self._safe_user_label(result)
+                if isinstance(result["raw"], str)
+                else None
+            )
+        return result
+
+    def _transform_user_keys(
         self,
         value: dict[str, Any],
         *,

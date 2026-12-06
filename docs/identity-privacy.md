@@ -196,6 +196,14 @@ name, and the Cloud `nickname` is user-editable; neither is a login, so both
 are pseudonymised whatever their length and never labelled `service`. Bare
 strings (`author`, `reviewers`) never use the exception.
 
+The Cloud git-identity wrapper (`{type: "author", raw: "Name <email>", user}`)
+is protected under `author`, `committer`, `tagger` and any other key (also
+inside lists): its `raw` string is replaced by the pseudonymised label of
+`user`, or pseudonymised itself when `user` is absent. Under other keys it is
+recognised by `type: "author"`, a `user` object beside `raw`, or a `raw` of the
+form `Name <user@host>`. An object that carries `markup` or `html` beside `raw`
+under another key is comment or summary text and is not touched.
+
 In Confluence, the exception applies only to a structured user object with a
 real login: a `username`, or a `name` that has no account ID beside it and
 differs from the display name. Bare strings (restriction `users`, account IDs)

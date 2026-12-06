@@ -86,6 +86,14 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Bitbucket Cloud annotated tags (`bitbucket_list_tags`, `bitbucket_create_tag`)
+  no longer return the real name and e-mail address of the tagger in
+  `tagger.raw`. The `{type: author, raw, user?}` git-identity wrapper is now
+  protected under `tagger` and under any other key (also in lists), whenever it
+  has `type: author`, a `user` object beside `raw`, or a `raw` of the form
+  `Name <user@host>`. A `raw` inside a user object is protected as well. A
+  `{raw, markup, html}` text object (comment, summary) under another key is not
+  an identity and stays unchanged.
 - Server-side file paths (attachment uploads and downloads, `content_file`)
   that name a UNC, WebDAV or device location (`\\host\share`, `//host/share`,
   `\\?\`, `\\.\`, `\??\`) are refused from the path text alone, before the
