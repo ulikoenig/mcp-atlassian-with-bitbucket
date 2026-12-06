@@ -86,6 +86,20 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Jira write guard under `JIRA_PROJECTS_FILTER`: a bare number (an issue or
+  sprint ID) in a custom field of an app type that the field list does not
+  describe is now refused even when the field list is readable, not only when it
+  is not (number fields, `schema.type` `number`, are plain and unaffected). The
+  Epic Link lookup no longer turns a failure into "no Epic Link field": the
+  scope check raises internally and falls back to the field list and the shape
+  of the value, and a returned issue drops custom field values that name an
+  issue of another project when the field cannot be determined, instead of
+  returning them unfiltered. `get_field_ids_to_epic` picks the Epic Link by its
+  field type (`gh-epic-link`) before any name, no longer by the substring
+  "epic link" in a field name, so an app field called "My Epic Link Notes"
+  cannot take its place, and the well-known `customfield_10014` counts only
+  while it has no other type. `create_issue` no longer wraps a `{"key": ...}`
+  parent object a second time and refuses a parent of another shape.
 - A `JIRA_ISSUE_KEY_PATTERN` or `JIRA_PROJECT_KEY_PATTERN` override is no longer
   accepted just because it compiles. It is run, by the engine that enforces it
   on the tool arguments, against values that could change a REST path (`..`,

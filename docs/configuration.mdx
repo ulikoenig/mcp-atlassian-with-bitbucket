@@ -267,6 +267,18 @@ nested inside function arguments, and project names in the query, so the filter
 does not stop those from selecting in-scope issues by their relation to other
 projects. Use Jira permissions for that.
 
+Writes (create, update, transition) are checked the same way: `parent`, issue
+links, the Epic Link and Parent Link fields and every other custom field that the
+field list classifies as an issue reference must name an allowed issue, and a
+Sprint field must name a sprint of an allowed board. A custom field of an app type
+the field list does not describe is checked by the shape of its value: a key must
+be allowed, and a bare number (it could be an issue or sprint ID) is refused;
+number fields (`schema.type` `number`) hold no reference and are not affected.
+When the Epic Link field cannot be determined because the field list could not be
+read, returned issues drop custom field values that name an issue of another
+project, and writes fall back to that value check. A `parent` object that carries
+more than `key` and `id` is refused; send the key.
+
 ### Jira Key Validation
 
 Jira tools validate their `issue_key` / `project_key` arguments before calling the

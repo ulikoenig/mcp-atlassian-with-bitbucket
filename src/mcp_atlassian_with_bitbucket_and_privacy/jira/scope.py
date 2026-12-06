@@ -645,13 +645,52 @@ class ScopeMixin(JiraClient):
             raise _denied("issue", issue_key)
 
     def _epic_link_field_id(self) -> str | None:
+        """Return the ID of the Epic Link field, or None if the instance has none.
+
+        Raises:
+            ScopeViolationError: When the field metadata could not be read, so
+                "no Epic Link field" cannot be told from "unknown". Callers
+                must not treat that as "nothing to check".
+        """
         try:
-            field_ids = self.get_field_ids_to_epic()  # type: ignore[attr-defined]
-        except Exception as e:  # noqa: BLE001 - no epic link field known
-            logger.debug(f"Could not discover the Epic Link field: {e}")
-            return None
+            field_ids = self.get_field_ids_to_epic(  # type: ignore[attr-defined]
+                raise_errors=True
+            )
+        except Exception as e:  # noqa: BLE001 - any failure is "unknown"
+            logger.warning(f"Could not discover the Epic Link field: {e}")
+            raise _denied("custom field", "Epic Link") from e
         field_id = field_ids.get("epic_link") if isinstance(field_ids, dict) else None
         return field_id if isinstance(field_id, str) and field_id else None
+
+    def _drop_unverified_reference_values(self, fields: dict[str, Any]) -> None:
+        """Remove custom field values that may name an out-of-scope issue.
+
+        For a returned issue whose Epic Link field could not be discovered. The
+        custom fields the metadata classifies as issue references are checked
+        by the keys in their values; without metadata every custom field is, so
+        that an Epic Link value cannot be returned just because the lookup
+        failed.
+
+        Args:
+            fields: The ``fields`` of the issue returned by Jira (mutated).
+        """
+        allowed = self.allowed_projects()
+        if allowed is None:
+            return
+        kinds = self._write_field_kinds()
+        for name, value in list(fields.items()):
+            if not str(name).startswith("customfield_"):
+                continue
+            kind = (kinds or {}).get(normalize_field_name(str(name)))
+            if kind is not None and kind != "issue":
+                continue
+            keys, _ = _shape_references(value)
+            for key in keys:
+                match = _ISSUE_KEY_FULL_RE.fullmatch(key)
+                if match is None or match.group(1).upper() not in allowed:
+                    logger.info("Dropping a custom field value outside the filter")
+                    fields.pop(name, None)
+                    break
 
     def ensure_issue_relations_allowed(
         self,
@@ -685,7 +724,13 @@ class ScopeMixin(JiraClient):
         epic_link = None
         names = {normalize_field_name(str(k)) for k in (*fields, *update)}
         if names - {"parent", "issuelinks"}:
-            epic_link = self._epic_link_field_id()
+            try:
+                epic_link = self._epic_link_field_id()
+            except ScopeViolationError:
+                # Without the Epic Link ID its value is found only by what the
+                # field metadata says or by the shape of the value, and a
+                # failed lookup must not look like an instance without one.
+                epic_link = None
             kinds = self._write_field_kinds()
 
         refs: list[object] = []
@@ -705,7 +750,9 @@ class ScopeMixin(JiraClient):
             elif kind is None and label.startswith("customfield_"):
                 keys, numeric = _shape_references(value)
                 refs.extend(keys)
-                if numeric and kinds is None:
+                # A bare number could be an issue or sprint id of an app field
+                # the metadata does not describe, however well it is readable.
+                if numeric:
                     raise _denied("custom field", name)
 
         for name, value in fields.items():
@@ -749,9 +796,13 @@ class ScopeMixin(JiraClient):
                 return None
             kinds: dict[str, str] = dict(field_metadata_kinds(fields))
             for field in fields:
-                custom = str((field.get("schema") or {}).get("custom") or "")
+                schema = field.get("schema") or {}
+                custom = str(schema.get("custom") or "")
                 key = normalize_field_name(str(field.get("id") or ""))
-                if key and key not in kinds and custom.startswith(_PLAIN_VENDOR):
+                if not key or key in kinds:
+                    continue
+                # A number field (of an app too) holds a number, not an issue.
+                if custom.startswith(_PLAIN_VENDOR) or schema.get("type") == "number":
                     kinds[key] = "plain"
             return kinds
         except Exception as e:  # noqa: BLE001 - any failure means "unknown"

@@ -424,7 +424,13 @@ class IssuesMixin(
         """
         if self.allowed_projects() is None:
             return
-        field_id = self._epic_link_field_id()
+        try:
+            field_id = self._epic_link_field_id()
+        except ScopeViolationError:
+            # The Epic Link field is unknown, so its value cannot be told from
+            # other fields: drop every value that names an issue outside.
+            self._drop_unverified_reference_values(fields)
+            return
         if not field_id or not fields.get(field_id):
             return
         try:
@@ -1045,7 +1051,15 @@ class IssuesMixin(
         """
         if "parent" in kwargs:
             parent_key = kwargs.get("parent")
+            if isinstance(parent_key, dict) and parent_key.get("key"):
+                # A reference object ({"key": "PROJ-1"}) is not wrapped again.
+                parent_key = str(parent_key["key"])
             if parent_key:
+                if not isinstance(parent_key, str):
+                    raise ValueError(
+                        "Invalid parent value: expected an issue key or "
+                        '{"key": "PROJ-1"}.'
+                    )
                 fields["parent"] = {"key": parent_key}
             # Remove parent from kwargs to avoid double processing
             kwargs.pop("parent", None)
