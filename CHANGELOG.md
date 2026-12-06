@@ -393,6 +393,16 @@ All notable changes to this project will be documented in this file.
 - `delete_attachment` no longer answers "Attachment deleted successfully" when
   the deletion failed; it returns `success: false` with the (privacy-reduced)
   error.
+- Identity privacy: the Confluence adapter protects more person keys (`userId`,
+  `assigneeId`, `reporterId`, `createdBy`/`lastModifiedBy`/`modifiedBy`/
+  `updatedBy`/`resolvedBy` as strings, `creator`/`owner`/`lastOwner`/`assignee`
+  as strings or objects, the lists `accountIds`, `userKeys`, `userIds`,
+  `usernames`, `watchers`, `contributors`, `principals`), matches key names
+  without case, underscores and hyphens, and also protects a number or nested
+  object under an ID key such as `authorId`. A service user object no longer
+  keeps a further person scalar under an unlisted key. A bare string gets no
+  human or service verdict from its length any more; in anonymize mode it is
+  `anon:confluence:user:<affiliation>:unknown`.
 
 ### Changed
 

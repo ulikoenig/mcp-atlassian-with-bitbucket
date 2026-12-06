@@ -71,26 +71,92 @@ _IDENTITY_FIELDS = frozenset(
         "ownedBy",
         "user",
         "subject",
+        "creator",
+        "owner",
+        "lastOwner",
+        "lastModifier",
+        "modifier",
+        "lastModifiedBy",
+        "modifiedBy",
+        "updatedBy",
+        "lastUpdatedBy",
+        "resolvedBy",
+        "assignee",
+        "reporter",
+        "resolutionLastModifier",
     }
 )
-_DISPLAY_SCALAR_FIELDS = frozenset(
+
+
+def _key_form(key: str) -> str:
+    """Return a key without case, underscores and hyphens for set lookups."""
+    return key.replace("_", "").replace("-", "").casefold()
+
+
+# Keys (in :func:`_key_form`) under which a response names a person by a bare
+# string: a display name, a login or an account ID, so the value has no known
+# type.
+_PERSON_SCALAR_KEYS = frozenset(
     {
         "author",
-        "version_author",
-        "author_display_name",
+        "versionauthor",
+        "authordisplayname",
+        "createdby",
+        "lastmodifiedby",
+        "modifiedby",
+        "updatedby",
+        "lastupdatedby",
+        "resolvedby",
+        "creator",
+        "owner",
+        "lastowner",
+        "lastmodifier",
+        "modifier",
+        "assignee",
+        "reporter",
+        "resolutionlastmodifier",
     }
 )
-_IDENTITY_LIST_FIELDS = frozenset({"users", "members"})
 # Cloud v2 responses name a person by a bare account-ID string under these
 # keys (page, comment, attachment and version objects); no display name or
 # other signature key travels with it.
-_ACCOUNT_ID_SCALAR_FIELDS = frozenset(
+_ACCOUNT_ID_SCALAR_KEYS = frozenset(
     {
-        "authorId",
-        "ownerId",
-        "lastOwnerId",
-        "creatorId",
-        "resolutionLastModifierId",
+        "authorid",
+        "ownerid",
+        "lastownerid",
+        "creatorid",
+        "resolutionlastmodifierid",
+        "userid",
+        "assigneeid",
+        "reporterid",
+        "createdbyid",
+        "lastmodifiedbyid",
+        "modifiedbyid",
+        "lastmodifierid",
+        "modifierid",
+        "updatedbyid",
+        "lastupdatedbyid",
+        "resolvedbyid",
+        "requesterid",
+    }
+)
+# Lists of bare logins.
+_LOGIN_LIST_KEYS = frozenset({"users", "members", "usernames"})
+# Lists of bare IDs, keys or display names of people.
+_PERSON_LIST_KEYS = frozenset(
+    {
+        "accountids",
+        "userkeys",
+        "userids",
+        "authors",
+        "owners",
+        "creators",
+        "assignees",
+        "watchers",
+        "contributors",
+        "reviewers",
+        "approvers",
     }
 )
 # Principal types of a space permission that name no person.
@@ -231,40 +297,101 @@ class ConfluenceIdentityAdapter:
     ) -> Any:
         if key in _SPACE_KEY_FIELDS and is_personal_space_key(value):
             return PERSONAL_SPACE_KEY_PLACEHOLDER
-        if key in _ACCOUNT_ID_SCALAR_FIELDS and isinstance(value, str):
-            return self._transform_scalar_identity(
+        form = _key_form(key)
+        if form in _ACCOUNT_ID_SCALAR_KEYS or form in _PERSON_SCALAR_KEYS:
+            return self._protect_person_value(
                 value,
                 current_identity=current_identity,
                 treat_as_login=False,
             )
-        if key in _DISPLAY_SCALAR_FIELDS and isinstance(value, str):
-            return self._transform_scalar_identity(
+        if form in _LOGIN_LIST_KEYS and isinstance(value, list):
+            return self._protect_person_list(
+                value,
+                current_identity=current_identity,
+                treat_as_login=True,
+                item_field="user",
+            )
+        if form in _PERSON_LIST_KEYS and isinstance(value, list):
+            return self._protect_person_list(
                 value,
                 current_identity=current_identity,
                 treat_as_login=False,
+                item_field="user",
             )
-        if key in _IDENTITY_LIST_FIELDS and isinstance(value, list):
-            return [
-                (
-                    self._transform_scalar_identity(
-                        item,
-                        current_identity=current_identity,
-                        treat_as_login=True,
-                    )
-                    if isinstance(item, str)
-                    else self._walk(
-                        item,
-                        current_identity=current_identity,
-                        field_name="user",
-                    )
-                )
-                for item in value
-            ]
+        if form == "principals" and isinstance(value, list):
+            return self._protect_person_list(
+                value,
+                current_identity=current_identity,
+                treat_as_login=False,
+                item_field="principal",
+            )
         return self._walk(
             value,
             current_identity=current_identity,
             field_name=key,
         )
+
+    def _protect_person_value(
+        self,
+        value: Any,
+        *,
+        current_identity: CurrentIdentity | None,
+        treat_as_login: bool,
+    ) -> Any:
+        """Protect the value under a person key, whatever its type.
+
+        A bare string or number is an identity of unknown type. A nested
+        object is a user object; a list holds either.
+        """
+        if isinstance(value, str):
+            return self._transform_scalar_identity(
+                value,
+                current_identity=current_identity,
+                treat_as_login=treat_as_login,
+            )
+        if isinstance(value, int | float) and not isinstance(value, bool):
+            return self._transform_scalar_identity(
+                str(value),
+                current_identity=current_identity,
+                treat_as_login=False,
+            )
+        if isinstance(value, list):
+            return self._protect_person_list(
+                value,
+                current_identity=current_identity,
+                treat_as_login=treat_as_login,
+                item_field="user",
+            )
+        if isinstance(value, dict):
+            return self._walk(
+                value, current_identity=current_identity, field_name="user"
+            )
+        return value
+
+    def _protect_person_list(
+        self,
+        value: list[Any],
+        *,
+        current_identity: CurrentIdentity | None,
+        treat_as_login: bool,
+        item_field: str,
+    ) -> list[Any]:
+        return [
+            (
+                self._walk(
+                    item,
+                    current_identity=current_identity,
+                    field_name=item_field,
+                )
+                if isinstance(item, dict)
+                else self._protect_person_value(
+                    item,
+                    current_identity=current_identity,
+                    treat_as_login=treat_as_login,
+                )
+            )
+            for item in value
+        ]
 
     @staticmethod
     def _protect_space_titles(
@@ -474,9 +601,12 @@ class ConfluenceIdentityAdapter:
     ) -> str:
         # A bare string has no known type: it may be a login, a display name
         # or an account ID. The clear-text service exception needs a login
-        # read from a structured user object, so it never applies here.
+        # read from a structured user object, so it never applies here, and
+        # the length of the string gives no human or service verdict.
         login = value if treat_as_login else None
-        identity_class = self._classifier.classify(login)
+        identity_class = IdentityClass(
+            affiliation=self._classifier.classify(login).affiliation
+        )
         if current_identity is not None and current_identity.matches(value):
             return "You"
         return self._protected_identifier(
@@ -563,10 +693,13 @@ class ConfluenceIdentityAdapter:
         *,
         current_identity: CurrentIdentity | None,
     ) -> Any:
-        """Protect nested objects of a raw user object, such as a personal space."""
-        if isinstance(value, (dict, list)):
-            return self._walk(value, current_identity=current_identity, field_name=key)
-        return value
+        """Protect the extra keys of a raw user object.
+
+        Covers nested objects (a personal space) and the scalars under person
+        keys: a service user keeps its clear-text login, but not a further
+        account ID or name.
+        """
+        return self._walk_field(key, value, current_identity=current_identity)
 
     @staticmethod
     def _real_login(value: dict[str, Any]) -> str | None:

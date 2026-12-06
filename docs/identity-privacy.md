@@ -214,6 +214,19 @@ without a user object: the `id` of a space-permission `principal` of type user
 example in `version` objects of attachment listings. They get the same alias as
 a user object of the same account.
 
+The same holds for the other person keys of a Confluence response, compared
+without case, underscores and hyphens: the ID scalars `userId`, `assigneeId`,
+`reporterId`, `createdById`, `lastModifiedById` and their relatives; the name
+scalars `createdBy`, `lastModifiedBy`, `modifiedBy`, `updatedBy`, `resolvedBy`,
+`creator`, `owner`, `lastOwner`, `assignee` and `reporter` (a string there is an
+identity of unknown type); objects under these keys (read as user objects); and
+the lists `accountIds`, `userKeys`, `userIds`, `usernames`, `watchers`,
+`contributors`, `principals` (user principals only) and similar. A number or a
+nested object under an ID key is protected like a string. A bare string never
+gets a human or service label from its length (`anon:...:unknown` in anonymize
+mode). A service user object keeps its clear-text login, but a further person
+scalar inside it is protected like anywhere else.
+
 Each Jira text rule must select exactly one `field_id` or
 `field_name_pattern`. Every replacement regex must contain a named
 `(?P<identity>...)` group. Exact field IDs take precedence over name patterns.
