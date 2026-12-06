@@ -86,6 +86,15 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- A failed connection to a request-supplied or allowlisted host (refused,
+  reset, timed out) no longer shows the socket error (`[Errno 111] ...`), which
+  allowed probing ports of the server's network. The pinned connection of the
+  requests adapter and of the Bitbucket backend answers with the constant
+  `SSRF blocked: connection to <host> refused` and logs only the host and the
+  error type; the operator's own services keep the real error, and a stopped
+  call still raises its own error. The refusal log no longer carries the
+  address a name resolved to, and header URLs are no longer logged with their
+  user info.
 - Proxy URL credentials no longer reach logs or tool errors through code paths
   other than the PAC loader. The sensitive-config log line (`HTTP_PROXY` and
   friends) shows only scheme, host, port and path instead of the first and last

@@ -324,7 +324,9 @@ class _PinnedBackend(httpcore.NetworkBackend):
             message = f"SSRF blocked: connection to {host} refused"
             raise httpcore.ConnectError(message) from None
         except OSError as exc:
-            raise httpcore.ConnectError(str(exc)) from exc
+            logger.warning("Lookup of %r failed (%s)", host, type(exc).__name__)
+            message = f"SSRF blocked: connection to {host} refused"
+            raise httpcore.ConnectError(message) from None
         addresses = list(dict.fromkeys(info[4][0] for info in infos))
         for address in addresses:
             # A scope id ("fe80::1%eth0") would make the literal unparseable.
@@ -346,9 +348,21 @@ class _PinnedBackend(httpcore.NetworkBackend):
                 error = exc
                 if budget is not None:
                     budget.check()
-        raise error or httpcore.ConnectError(
-            f"SSRF blocked: connection to {host} refused"
-        )
+            except httpcore.ConnectTimeout as exc:
+                # The type is kept (callers retry or give up by it), the text
+                # of the failure is not: it names the cause of the failure.
+                self._log_connect_failure(host, exc)
+                message = f"SSRF blocked: connection to {host} refused"
+                raise httpcore.ConnectTimeout(message) from None
+        if error is not None:
+            self._log_connect_failure(host, error)
+        message = f"SSRF blocked: connection to {host} refused"
+        raise httpcore.ConnectError(message) from None
+
+    @staticmethod
+    def _log_connect_failure(host: str, error: BaseException) -> None:
+        """Log that a connection failed, without the cause (errno, address)."""
+        logger.warning("Connection to %r failed (%s)", host, type(error).__name__)
 
     def connect_unix_socket(
         self,

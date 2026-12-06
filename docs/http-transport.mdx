@@ -302,8 +302,14 @@ URLs in v0.25.
 A refused URL (or a redirect to one) is answered with the same short message,
 `the URL is not allowed`, whether the name does not exist, resolves to a
 private address or is blocked outright, so callers cannot probe your internal
-DNS. The reason, including the resolved address, is written to the server log
-as a warning.
+DNS. The reason (host and kind of refusal, without the resolved address or the
+URL's user info) is written to the server log as a warning.
+
+A connection that fails for a host that is not one of your own services
+(`JIRA_URL`, `CONFLUENCE_URL`, `BITBUCKET_URL`) gets the same constant text
+(`SSRF blocked: connection to <host> refused`) for refused, reset and timed out
+connections alike, so callers cannot probe ports of your network; the log names
+only the host and the kind of error. Your own services keep the real error text.
 
 Worker threads for upstream calls come from three kinds of pools:
 

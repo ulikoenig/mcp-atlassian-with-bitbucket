@@ -234,7 +234,13 @@ def _pinned_create_connection(
             if budget is not None:
                 budget.check()
     if err is not None:
-        raise err
+        if host_trusted:
+            raise err
+        # "Connection refused" and "timed out" would tell whoever named the
+        # host which ports of this server's network are open.
+        logger.warning("Connection to %r failed (%s)", host, type(err).__name__)
+        msg = f"SSRF blocked: connection to {host} refused"
+        raise OSError(msg) from None
     if host_trusted:
         msg = f"getaddrinfo returned no addresses for {host}"
     else:

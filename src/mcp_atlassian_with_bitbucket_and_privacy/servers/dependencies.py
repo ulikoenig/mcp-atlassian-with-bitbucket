@@ -63,6 +63,7 @@ from mcp_atlassian_with_bitbucket_and_privacy.utils.ssrf_adapter import (
     url_origin,
 )
 from mcp_atlassian_with_bitbucket_and_privacy.utils.url_redaction import (
+    redact_url,
     scrub_url_userinfo,
 )
 from mcp_atlassian_with_bitbucket_and_privacy.utils.urls import (
@@ -1161,7 +1162,7 @@ async def _get_fetcher(ctx: Context, spec: _ServiceSpec) -> Any:
         ):
             logger.info(
                 f"Creating header-based {spec.name}Fetcher "
-                f"with URL: {url_header_val} and PAT token"
+                f"with URL: {redact_url(url_header_val)} and PAT token"
             )
             header_config = spec.config_class(
                 url=url_header_val,
@@ -1393,7 +1394,8 @@ async def _get_fetcher(ctx: Context, spec: _ServiceSpec) -> Any:
                         raise ValueError(error_msg)
                     logger.debug(
                         f"{fn_name}: Using per-request {spec.name} URL "
-                        f"from {spec.url_header} header: {url_from_header}"
+                        f"from {spec.url_header} header: "
+                        f"{redact_url(url_from_header)}"
                     )
                     global_config_fallback = dataclasses.replace(
                         global_config_fallback, url=url_from_header
@@ -1495,7 +1497,8 @@ async def get_bitbucket_fetcher(ctx: Context) -> BitbucketClient:
 
         if bb_url and bb_token:
             logger.info(
-                f"{fn_name}: Creating header-based BitbucketClient with URL: {bb_url}"
+                f"{fn_name}: Creating header-based BitbucketClient with URL: "
+                f"{redact_url(bb_url)}"
             )
             header_config = BitbucketConfig(
                 url=bb_url,

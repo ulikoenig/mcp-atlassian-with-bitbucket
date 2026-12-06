@@ -5,7 +5,7 @@ from __future__ import annotations
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from starlette.datastructures import Headers
@@ -4024,3 +4024,152 @@ class TestOAuthProxyTokenStaysWithUpstream:
         assert error is None
         sent = built.call_args[1]["config"].oauth_config.access_token
         assert sent == "proxy-jwt"
+
+
+_PACKAGE_LOGGER = "mcp-atlassian-with-bitbucket-and-privacy"
+
+
+class TestHeaderUrlLogsCarryNoSecrets:
+    """Logs of a request-supplied URL hold no userinfo, address or token."""
+
+    _URL = "https://urluser:" + "urlpass@victim-dc.example:8443/jira"
+    _SECRETS = ("urluser", "urlpass", "127.0.0.1", "tok-secret-value")
+
+    def _assert_clean(self, caplog) -> None:
+        for secret in self._SECRETS:
+            assert secret not in caplog.text, secret
+        for record in caplog.records:
+            for secret in self._SECRETS:
+                assert secret not in record.getMessage(), secret
+
+    @pytest.mark.parametrize("service", ["Jira", "Confluence"])
+    async def test_header_pat_creation_log(
+        self, service, mock_context, mock_request, config_factory, monkeypatch, caplog
+    ):
+        import logging
+
+        monkeypatch.delenv("MCP_ALLOWED_URL_DOMAINS", raising=False)
+        mock_request.state = _HeaderPatState(
+            {
+                f"X-Atlassian-{service}-Url": self._URL,
+                f"X-Atlassian-{service}-Personal-Token": "tok-secret-value",
+            }
+        )
+        mock_context.request_context.lifespan_context = {}
+        fetcher_cls = JiraFetcher if service == "Jira" else ConfluenceFetcher
+        getter = get_jira_fetcher if service == "Jira" else get_confluence_fetcher
+        with (
+            caplog.at_level(logging.DEBUG, logger=_PACKAGE_LOGGER),
+            patch(
+                "mcp_atlassian_with_bitbucket_and_privacy.servers.dependencies.get_http_request",
+                return_value=mock_request,
+            ),
+            patch(
+                f"mcp_atlassian_with_bitbucket_and_privacy.servers.dependencies.{fetcher_cls.__name__}",
+                return_value=_create_mock_fetcher(fetcher_cls),
+            ),
+        ):
+            await getter(mock_context)
+
+        assert "victim-dc.example" in caplog.text
+        self._assert_clean(caplog)
+
+    async def test_bitbucket_header_creation_log(
+        self, mock_context, monkeypatch, caplog
+    ):
+        import logging
+
+        from mcp_atlassian_with_bitbucket_and_privacy.servers import dependencies
+
+        request = Request({"type": "http", "state": {}})
+        request.state.atlassian_service_headers = {
+            "X-Atlassian-Bitbucket-Url": "https://urluser:" + "urlpass@bb.example:7990",
+            "X-Atlassian-Bitbucket-Personal-Token": "tok-secret-value",
+        }
+        monkeypatch.setattr(dependencies, "get_http_request", lambda: request)
+        client = MagicMock()
+        monkeypatch.setattr(
+            dependencies, "BitbucketClient", MagicMock(return_value=client)
+        )
+        mock_context.request_context.lifespan_context = {}
+
+        with caplog.at_level(logging.DEBUG, logger=_PACKAGE_LOGGER):
+            assert await get_bitbucket_fetcher(mock_context) is client
+
+        assert "bb.example" in caplog.text
+        self._assert_clean(caplog)
+
+    @pytest.mark.security_regression
+    @pytest.mark.parametrize(
+        ("service", "getter"),
+        [("Jira", get_jira_fetcher), ("Confluence", get_confluence_fetcher)],
+    )
+    @pytest.mark.parametrize("accepted", [False, True])
+    async def test_external_auth_url_logs(
+        self,
+        service,
+        getter,
+        accepted,
+        mock_context,
+        mock_request,
+        config_factory,
+        monkeypatch,
+        caplog,
+    ):
+        import logging
+        import socket
+
+        from mcp_atlassian_with_bitbucket_and_privacy.utils import urls
+
+        def fake_getaddrinfo(host, *args, **kwargs):
+            return [(2, 1, 6, "", ("127.0.0.1", 0))]
+
+        monkeypatch.setattr(urls.socket, "getaddrinfo", fake_getaddrinfo)
+        monkeypatch.setenv("MCP_ALLOWED_URL_DOMAINS", "corp.example.com")
+        _setup_mock_request_state(mock_request)
+        host = "dc.corp.example.com"
+        mock_request.headers = Headers(
+            {
+                f"x-atlassian-{service.lower()}-url": (
+                    f"https://urluser:" + f"urlpass@{host}/x"
+                ),
+                "authorization": "Bearer tok-secret-value",
+            }
+        )
+        if service == "Jira":
+            config = config_factory.create_jira_config(auth_type="external", url="")
+            app_context = config_factory.create_app_context(jira_config=config)
+        else:
+            config = config_factory.create_confluence_config(
+                auth_type="external", url=""
+            )
+            app_context = config_factory.create_app_context(confluence_config=config)
+        _setup_mock_context(mock_context, app_context)
+        dependencies_path = (
+            "mcp_atlassian_with_bitbucket_and_privacy.servers.dependencies"
+        )
+        patches = [
+            patch(f"{dependencies_path}.get_http_request", return_value=mock_request)
+        ]
+        if accepted:
+            patches += [
+                patch(
+                    f"{dependencies_path}.run_url_check", AsyncMock(return_value=None)
+                ),
+                patch(f"{dependencies_path}._global_fetcher", AsyncMock()),
+            ]
+        with caplog.at_level(logging.DEBUG, logger=_PACKAGE_LOGGER):
+            for item in patches:
+                item.start()
+            try:
+                if accepted:
+                    await getter(mock_context)
+                else:
+                    with pytest.raises(ValueError):
+                        await getter(mock_context)
+            finally:
+                for item in patches:
+                    item.stop()
+
+        assert socket is not None
+        self._assert_clean(caplog)

@@ -19,6 +19,7 @@ logger = logging.getLogger(__name__)
 URL_REFUSED_MESSAGE = "the URL is not allowed"
 
 _USERINFO = re.compile(r"//[^/@\s]*@")
+_RESOLVED_ADDRESS = re.compile(r"(resolves to non-global IP: )\S+")
 _MAX_LOGGED_REFUSAL = 300
 
 
@@ -27,6 +28,8 @@ def loggable_refusal(reason: str) -> str:
 
     The reason can embed a caller-supplied URL, so user info (credentials) is
     removed, control characters are escaped (``repr``) and the length is capped.
+    The address a name resolved to is replaced too: logs are read by more
+    people than the server's network is meant to be known to.
 
     Args:
         reason: The refusal text returned by ``validate_url_for_ssrf``.
@@ -34,6 +37,7 @@ def loggable_refusal(reason: str) -> str:
     Returns:
         A quoted, shortened, credential-free rendering of ``reason``.
     """
+    reason = _RESOLVED_ADDRESS.sub(r"\1<redacted>", reason)
     return repr(_USERINFO.sub("//", reason))[:_MAX_LOGGED_REFUSAL]
 
 
