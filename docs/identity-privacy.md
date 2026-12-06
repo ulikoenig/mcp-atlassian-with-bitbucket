@@ -240,7 +240,11 @@ definition: the old and new values of every user-typed field (assignee, reporter
 creator, custom user pickers, multi-user pickers, request participants, approvers)
 are replaced by the protected identifier. Items of a custom field whose type is
 unknown, or whose field metadata cannot be read, are returned as `[withheld]`
-instead of their values; text, select, date and group fields keep their values. Personal Confluence spaces (key `~username` on Server/Data Center, `~accountId` on
+instead of their values; text, select, date and group fields keep their values. Every
+issue read, including board and sprint issues, requests the field schema so user
+pickers are recognised; a custom field value that holds a user object but has no
+schema is kept as the object (not reduced to its login) so the structural
+detection still protects it. Personal Confluence spaces (key `~username` on Server/Data Center, `~accountId` on
 Cloud) identify their owner, so every Confluence tool response replaces the key by
 `~personal-space` and the space name (the owner's name by default) by
 `Personal space`. Titles that name the owner are replaced the same way: a page

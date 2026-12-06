@@ -134,6 +134,23 @@ def normalize_field_name(name: str) -> str:
     return " ".join(name.lower().split())
 
 
+_USER_OBJECT_KEYS = frozenset(
+    {"accountId", "accountType", "emailAddress", "displayName", "avatarUrls"}
+)
+
+
+def _holds_user_object(value: Any) -> bool:
+    """Return True if a custom field value is, or lists, a Jira user object."""
+    if isinstance(value, list):
+        return any(_holds_user_object(item) for item in value)
+    if not isinstance(value, dict):
+        return False
+    if _USER_OBJECT_KEYS.intersection(value):
+        return True
+    link = value.get("self")
+    return isinstance(link, str) and "/user?" in link
+
+
 def field_metadata_kinds(fields: Iterable[Any]) -> dict[str, FieldKind]:
     """Map custom field ids and names to their changelog check, from field metadata.
 
@@ -1446,10 +1463,16 @@ class JiraIssue(ApiModel, TimestampMixin):
             if is_identity_privacy_runtime_active()
             else None
         )
+        raw_value = field_data.get("value")
+        # Without a schema a user object must not be flattened to its login: the
+        # adapter could not tell that string from text. Keep it for detection.
+        preserve_identity = identity_schema is not None or (
+            is_identity_privacy_runtime_active() and _holds_user_object(raw_value)
+        )
         output: dict[str, Any] = {
             "value": self._process_custom_field_value(
-                field_data.get("value"),
-                preserve_identity=identity_schema is not None,
+                raw_value,
+                preserve_identity=preserve_identity,
             )
         }
         if "name" in field_data:

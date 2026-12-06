@@ -125,6 +125,10 @@ All notable changes to this project will be documented in this file.
 - Identity privacy: ADF smart links and link texts that point at a profile page,
   and ADF documents carried as JSON text in a string field, no longer pass a
   person's name, account ID or profile URL; ADF mention nodes were already neutral
+- Identity privacy: `jira_get_board_issues` and `jira_get_sprint_issues` (and every
+  other caller of the shared issue search) now request the field schema, so
+  user-picker and multi-user-picker custom fields are protected; a custom field
+  that holds a user object but has no schema is no longer flattened to the login
 - Identity privacy: Jira component lead and real assignee logins are pseudonymized
 - Identity privacy: /healthz reports identity_privacy (off, anonymize or pseudonymize); the startup log shows mode, correlation scope and rotation without key material
 - Confluence tools only accept numeric content, comment and space IDs (an `att`

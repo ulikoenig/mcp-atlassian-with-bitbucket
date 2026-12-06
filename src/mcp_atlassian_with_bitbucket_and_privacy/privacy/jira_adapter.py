@@ -703,7 +703,11 @@ class JiraIdentityAdapter:
                     _USER_OBJECT_HINTS | _LOGIN_KEYS | frozenset(_LOCAL_ID_KEYS)
                 )
             )
-        return bool(set(value).intersection(_USER_OBJECT_HINTS))
+        if set(value).intersection(_USER_OBJECT_HINTS):
+            return True
+        # A user object cut down to login and key still links to its profile.
+        link = value.get("self")
+        return isinstance(link, str) and "/user?" in link
 
     def _is_unassigned(self, value: dict[str, Any]) -> bool:
         has_identifier = any(

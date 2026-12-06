@@ -12,6 +12,7 @@ from ..utils.pagination import clamp_limit
 from ..utils.query_scope import and_scope_clause
 from .client import JiraClient
 from .constants import DEFAULT_READ_JIRA_FIELDS
+from .issues import _privacy_issue_expand
 from .protocols import IssueOperationsProto
 from .scope import (
     allowed_project_keys,
@@ -122,6 +123,9 @@ class SearchMixin(JiraClient, IssueOperationsProto):
                 fields_param = ",".join(fields)
             else:
                 fields_param = fields
+
+            # Identity privacy needs the field schema to recognise user pickers
+            expand = _privacy_issue_expand(expand)
 
             if self.config.is_cloud:
                 # Cloud: Use v3 API endpoint POST /rest/api/3/search/jql
@@ -267,6 +271,9 @@ class SearchMixin(JiraClient, IssueOperationsProto):
             fields_param = fields
             if fields_param is None:
                 fields_param = ",".join(sorted(DEFAULT_READ_JIRA_FIELDS))
+
+            # Identity privacy needs the field schema to recognise user pickers
+            expand = _privacy_issue_expand(expand)
 
             response = self.jira.get_issues_for_board(
                 board_id=board_id,
