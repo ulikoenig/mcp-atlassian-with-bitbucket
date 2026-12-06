@@ -12,7 +12,10 @@ from requests import Response
 from requests.exceptions import HTTPError
 
 from ..models.confluence import ConfluenceAttachment
-from ..privacy.runtime import privacy_safe_exception_detail
+from ..privacy.runtime import (
+    error_details_redacted,
+    privacy_safe_exception_detail,
+)
 from ..utils.io import (
     get_file_root,
     is_in_cwd_root,
@@ -483,7 +486,8 @@ class AttachmentsMixin(ConfluenceClient, AttachmentsOperationsProto):
             )
             raise
         except Exception as e:
-            logger.error(f"Error fetching attachment: {str(e)}")
+            detail = privacy_safe_exception_detail(e)
+            logger.error(f"Error fetching attachment: {detail}")
             return None
 
     def download_attachment(self, url: str, target_path: str) -> bool:
@@ -554,7 +558,8 @@ class AttachmentsMixin(ConfluenceClient, AttachmentsOperationsProto):
                 return False
 
         except Exception as e:
-            logger.error(f"Error downloading attachment: {str(e)}")
+            detail = privacy_safe_exception_detail(e)
+            logger.error(f"Error downloading attachment: {detail}")
             return False
 
     @single_segment_ids("content_id")
@@ -784,8 +789,10 @@ class AttachmentsMixin(ConfluenceClient, AttachmentsOperationsProto):
                     content_id, filename, file_handle, comment, minor_edit
                 )
         except Exception as e:
+            detail = privacy_safe_exception_detail(e)
             logger.error(
-                f"Direct API upload failed: {type(e).__name__}: {e}", exc_info=True
+                f"Direct API upload failed: {type(e).__name__}: {detail}",
+                exc_info=not error_details_redacted(),
             )
             # Propagate error details instead of swallowing them
             raise
@@ -821,9 +828,10 @@ class AttachmentsMixin(ConfluenceClient, AttachmentsOperationsProto):
                 content_id, filename, content, comment, minor_edit
             )
         except Exception as e:
+            detail = privacy_safe_exception_detail(e)
             logger.error(
-                f"In-memory API upload failed: {type(e).__name__}: {e}",
-                exc_info=True,
+                f"In-memory API upload failed: {type(e).__name__}: {detail}",
+                exc_info=not error_details_redacted(),
             )
             raise
 
@@ -850,9 +858,10 @@ class AttachmentsMixin(ConfluenceClient, AttachmentsOperationsProto):
                 ).get("results", [])
                 return [r for r in results if isinstance(r, dict)]
             except Exception as e:
+                detail = privacy_safe_exception_detail(e)
                 logger.warning(
                     f"v2 attachment lookup for '{filename}' on {content_id} "
-                    f"failed, falling back to v1: {e}"
+                    f"failed, falling back to v1: {detail}"
                 )
 
         encoded_filename = urllib.parse.quote(filename, safe="")

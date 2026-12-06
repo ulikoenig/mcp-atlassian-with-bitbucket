@@ -13,7 +13,11 @@ from requests.exceptions import HTTPError
 
 from ..models.confluence import ConfluencePage
 from ..privacy.personal_space import hide_owner_title
-from ..privacy.runtime import is_identity_privacy_runtime_active
+from ..privacy.runtime import (
+    error_details_redacted,
+    is_identity_privacy_runtime_active,
+    privacy_safe_exception_detail,
+)
 from ..utils.decorators import handle_auth_errors
 from ..utils.pagination import clamp_limit
 from ..utils.urls import path_segment, single_segment_ids
@@ -324,8 +328,10 @@ class PagesMixin(ConfluenceClient):
             try:
                 content = page["body"]["storage"]["value"]
             except (KeyError, TypeError) as e:
+                detail = privacy_safe_exception_detail(e)
                 logger.warning(
-                    f"Page {page.get('id', 'unknown')} missing body.storage.value: {e}"
+                    f"Page {page.get('id', 'unknown')} missing body.storage.value: "
+                    f"{detail}"
                 )
                 content = ""
             page_id_str = str(page.get("id", ""))
@@ -360,8 +366,9 @@ class PagesMixin(ConfluenceClient):
         except HTTPError:
             raise  # let decorator handle auth errors
         except Exception as e:
+            detail = privacy_safe_exception_detail(e)
             logger.error(
-                f"Error retrieving page content for page ID {page_id}: {str(e)}"
+                f"Error retrieving page content for page ID {page_id}: {detail}"
             )
             raise Exception(f"Error retrieving page content: {str(e)}") from e
 
@@ -399,8 +406,11 @@ class PagesMixin(ConfluenceClient):
         except HTTPError:
             raise  # let decorator handle auth errors
         except Exception as e:
-            logger.error(f"Error fetching ancestors for page {page_id}: {str(e)}")
-            logger.debug("Full exception details:", exc_info=True)
+            detail = privacy_safe_exception_detail(e)
+            logger.error(f"Error fetching ancestors for page {page_id}: {detail}")
+            logger.debug(
+                "Full exception details:", exc_info=not error_details_redacted()
+            )
             return []
 
     @single_segment_ids("page_id")
@@ -441,7 +451,8 @@ class PagesMixin(ConfluenceClient):
             return None
 
         except Exception as e:
-            logger.debug(f"Error fetching emoji for page {page_id}: {str(e)}")
+            detail = privacy_safe_exception_detail(e)
+            logger.debug(f"Error fetching emoji for page {page_id}: {detail}")
             return None
 
     @single_segment_ids("page_id", "property_key")
@@ -489,9 +500,10 @@ class PagesMixin(ConfluenceClient):
                     )
                     return False
                 except Exception as e:  # noqa: BLE001
+                    detail = privacy_safe_exception_detail(e)
                     logger.warning(
                         f"Could not delete property '{property_key}' for page "
-                        f"{page_id}: {e}"
+                        f"{page_id}: {detail}"
                     )
                     return False
                 return True
@@ -522,8 +534,9 @@ class PagesMixin(ConfluenceClient):
             return True
 
         except Exception as e:
+            detail = privacy_safe_exception_detail(e)
             logger.warning(
-                f"Error setting property '{property_key}' for page {page_id}: {str(e)}"
+                f"Error setting property '{property_key}' for page {page_id}: {detail}"
             )
             return False
 
@@ -570,7 +583,8 @@ class PagesMixin(ConfluenceClient):
             return published_ok and draft_ok
 
         except Exception as e:
-            logger.warning(f"Error setting emoji for page {page_id}: {str(e)}")
+            detail = privacy_safe_exception_detail(e)
+            logger.warning(f"Error setting emoji for page {page_id}: {detail}")
             return False
 
     @single_segment_ids("page_id")
@@ -610,7 +624,8 @@ class PagesMixin(ConfluenceClient):
             return None
 
         except Exception as e:
-            logger.debug(f"Error fetching page width for page {page_id}: {str(e)}")
+            detail = privacy_safe_exception_detail(e)
+            logger.debug(f"Error fetching page width for page {page_id}: {detail}")
             return None
 
     @single_segment_ids("page_id")
@@ -656,7 +671,8 @@ class PagesMixin(ConfluenceClient):
             return published_ok and draft_ok
 
         except Exception as e:
-            logger.warning(f"Error setting page width for page {page_id}: {str(e)}")
+            detail = privacy_safe_exception_detail(e)
+            logger.warning(f"Error setting page width for page {page_id}: {detail}")
             return False
 
     def get_page_by_title(
@@ -692,8 +708,10 @@ class PagesMixin(ConfluenceClient):
             try:
                 content = page["body"]["storage"]["value"]
             except (KeyError, TypeError) as e:
+                detail = privacy_safe_exception_detail(e)
                 logger.warning(
-                    f"Page {page.get('id', 'unknown')} missing body.storage.value: {e}"
+                    f"Page {page.get('id', 'unknown')} missing body.storage.value: "
+                    f"{detail}"
                 )
                 content = ""
             if convert_to_markdown:
@@ -724,18 +742,24 @@ class PagesMixin(ConfluenceClient):
             )
 
         except KeyError as e:
-            logger.error(f"Missing key in page data: {str(e)}")
+            detail = privacy_safe_exception_detail(e)
+            logger.error(f"Missing key in page data: {detail}")
             return None
         except requests.RequestException as e:
-            logger.error(f"Network error when fetching page: {str(e)}")
+            detail = privacy_safe_exception_detail(e)
+            logger.error(f"Network error when fetching page: {detail}")
             return None
         except (ValueError, TypeError) as e:
-            logger.error(f"Error processing page data: {str(e)}")
+            detail = privacy_safe_exception_detail(e)
+            logger.error(f"Error processing page data: {detail}")
             return None
         except Exception as e:  # noqa: BLE001 - Intentional fallback with full logging
-            logger.error(f"Unexpected error fetching page: {str(e)}")
+            detail = privacy_safe_exception_detail(e)
+            logger.error(f"Unexpected error fetching page: {detail}")
             # Log the full traceback at debug level for troubleshooting
-            logger.debug("Full exception details:", exc_info=True)
+            logger.debug(
+                "Full exception details:", exc_info=not error_details_redacted()
+            )
             return None
 
     def get_space_pages(
@@ -768,8 +792,10 @@ class PagesMixin(ConfluenceClient):
             try:
                 content = page["body"]["storage"]["value"]
             except (KeyError, TypeError) as e:
+                detail = privacy_safe_exception_detail(e)
                 logger.warning(
-                    f"Page {page.get('id', 'unknown')} missing body.storage.value: {e}"
+                    f"Page {page.get('id', 'unknown')} missing body.storage.value: "
+                    f"{detail}"
                 )
                 content = ""
             if convert_to_markdown:
@@ -919,8 +945,9 @@ class PagesMixin(ConfluenceClient):
 
             return self._read_back_created_page(page_id)
         except Exception as e:
+            detail = privacy_safe_exception_detail(e)
             logger.error(
-                f"Error creating page '{title}' in space {space_key}: {str(e)}"
+                f"Error creating page '{title}' in space {space_key}: {detail}"
             )
             raise Exception(
                 f"Failed to create page '{title}' in space {space_key}: {str(e)}"
@@ -1065,7 +1092,8 @@ class PagesMixin(ConfluenceClient):
             # After update, refresh the page data
             return self.get_page_content(page_id)
         except Exception as e:
-            logger.error(f"Error updating page {page_id}: {str(e)}")
+            detail = privacy_safe_exception_detail(e)
+            logger.error(f"Error updating page {page_id}: {detail}")
             raise Exception(f"Failed to update page {page_id}: {str(e)}") from e
 
     @single_segment_ids("page_id")
@@ -1306,9 +1334,10 @@ class PagesMixin(ConfluenceClient):
                     except Exception as folder_err:
                         # Log but don't fail if folder fetching fails
                         # (e.g., older Confluence versions might not support folders)
+                        detail = privacy_safe_exception_detail(folder_err)
                         logger.debug(
                             "Could not fetch child folders for page "
-                            f"{page_id}: {folder_err}"
+                            f"{page_id}: {detail}"
                         )
 
             # Get space key from the first result if available
@@ -1355,8 +1384,11 @@ class PagesMixin(ConfluenceClient):
             return page_models
 
         except Exception as e:
-            logger.error(f"Error fetching child pages for page {page_id}: {str(e)}")
-            logger.debug("Full exception details:", exc_info=True)
+            detail = privacy_safe_exception_detail(e)
+            logger.error(f"Error fetching child pages for page {page_id}: {detail}")
+            logger.debug(
+                "Full exception details:", exc_info=not error_details_redacted()
+            )
             raise
 
     @handle_auth_errors("Confluence API")
@@ -1535,7 +1567,8 @@ class PagesMixin(ConfluenceClient):
         except HTTPError:
             raise  # let @handle_auth_errors decorator handle auth errors
         except Exception as e:
-            logger.error(f"Error fetching page tree for space '{space_key}': {e}")
+            detail = privacy_safe_exception_detail(e)
+            logger.error(f"Error fetching page tree for space '{space_key}': {detail}")
             raise Exception(f"Failed to fetch page tree: {e}") from e
 
     @single_segment_ids("page_id")
@@ -1589,7 +1622,8 @@ class PagesMixin(ConfluenceClient):
                 return True
 
         except Exception as e:
-            logger.error(f"Error deleting page {page_id}: {str(e)}")
+            detail = privacy_safe_exception_detail(e)
+            logger.error(f"Error deleting page {page_id}: {detail}")
             raise Exception(f"Failed to delete page {page_id}: {str(e)}") from e
 
     @handle_auth_errors("Confluence API")
@@ -1655,8 +1689,10 @@ class PagesMixin(ConfluenceClient):
             try:
                 content = page["body"]["storage"]["value"]
             except (KeyError, TypeError) as e:
+                detail = privacy_safe_exception_detail(e)
                 logger.warning(
-                    f"Page {page.get('id', 'unknown')} missing body.storage.value: {e}"
+                    f"Page {page.get('id', 'unknown')} missing body.storage.value: "
+                    f"{detail}"
                 )
                 content = ""
 
@@ -1688,7 +1724,8 @@ class PagesMixin(ConfluenceClient):
         except HTTPError:
             raise  # let decorator handle auth errors
         except Exception as e:
-            logger.error(f"Error getting page history for page {page_id}: {str(e)}")
+            detail = privacy_safe_exception_detail(e)
+            logger.error(f"Error getting page history for page {page_id}: {detail}")
             raise Exception(f"Error getting page history: {str(e)}") from e
 
     @handle_auth_errors("Confluence API")
@@ -1772,7 +1809,8 @@ class PagesMixin(ConfluenceClient):
         except ValueError:
             raise  # re-raise our own validation error
         except Exception as e:
-            logger.error(f"Error moving page {page_id}: {str(e)}")
+            detail = privacy_safe_exception_detail(e)
+            logger.error(f"Error moving page {page_id}: {detail}")
             raise Exception(f"Failed to move page {page_id}: {str(e)}") from e
 
     @single_segment_ids("page_id", "target_parent_id")
@@ -1944,5 +1982,6 @@ class PagesMixin(ConfluenceClient):
         except HTTPError:
             raise
         except Exception as e:
-            logger.error(f"Error copying page {source_page_id}: {str(e)}")
+            detail = privacy_safe_exception_detail(e)
+            logger.error(f"Error copying page {source_page_id}: {detail}")
             raise Exception(f"Failed to copy page {source_page_id}: {str(e)}") from e

@@ -5,6 +5,7 @@ from typing import Any
 
 from requests.exceptions import HTTPError
 
+from ..privacy.runtime import privacy_safe_exception_detail
 from ..utils.urls import path_segment, single_segment_ids
 from .client import ConfluenceClient
 
@@ -145,15 +146,19 @@ class PermissionsMixin(ConfluenceClient):
             response.raise_for_status()
             return _permission_check_result(response.json())
         except HTTPError as e:
+            detail = privacy_safe_exception_detail(e)
             if e.response is not None and e.response.status_code in (401, 403):
                 raise
             logger.error(
-                f"HTTP error checking content permissions for '{content_id}': {e}"
+                f"HTTP error checking content permissions for '{content_id}': {detail}"
             )
             msg = f"Failed to check permissions for content '{content_id}': {e}"
             raise ValueError(msg) from e
         except Exception as e:
-            logger.error(f"Error checking content permissions for '{content_id}': {e}")
+            detail = privacy_safe_exception_detail(e)
+            logger.error(
+                f"Error checking content permissions for '{content_id}': {detail}"
+            )
             msg = f"Failed to check permissions for content '{content_id}': {e}"
             raise ValueError(msg) from e
 
@@ -194,16 +199,19 @@ class PermissionsMixin(ConfluenceClient):
             response.raise_for_status()
             return _space_permissions_result(response.json())
         except HTTPError as e:
+            detail = privacy_safe_exception_detail(e)
             if e.response is not None and e.response.status_code in (401, 403):
                 raise
             logger.error(
-                f"HTTP error fetching space permissions for space '{space_id}': {e}"
+                f"HTTP error fetching space permissions for space '{space_id}': "
+                f"{detail}"
             )
             msg = f"Failed to get permissions for space '{space_id}': {e}"
             raise ValueError(msg) from e
         except Exception as e:
+            detail = privacy_safe_exception_detail(e)
             logger.error(
-                f"Error fetching space permissions for space '{space_id}': {e}"
+                f"Error fetching space permissions for space '{space_id}': {detail}"
             )
             msg = f"Failed to get permissions for space '{space_id}': {e}"
             raise ValueError(msg) from e

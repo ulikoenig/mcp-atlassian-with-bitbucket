@@ -5,6 +5,10 @@ from typing import cast
 
 import requests
 
+from ..privacy.runtime import (
+    error_details_redacted,
+    privacy_safe_exception_detail,
+)
 from .client import ConfluenceClient
 from .v2_adapter import ConfluenceV2Adapter
 
@@ -105,18 +109,26 @@ class SpacesMixin(ConfluenceClient):
             return spaces
 
         except KeyError as e:
-            logger.error(f"Missing key in Confluence spaces data: {str(e)}")
+            detail = privacy_safe_exception_detail(e)
+            logger.error(f"Missing key in Confluence spaces data: {detail}")
             return {}
         except ValueError as e:
-            logger.error(f"Invalid value in Confluence spaces: {str(e)}")
+            detail = privacy_safe_exception_detail(e)
+            logger.error(f"Invalid value in Confluence spaces: {detail}")
             return {}
         except TypeError as e:
-            logger.error(f"Type error when processing Confluence spaces: {str(e)}")
+            detail = privacy_safe_exception_detail(e)
+            logger.error(f"Type error when processing Confluence spaces: {detail}")
             return {}
         except requests.RequestException as e:
-            logger.error(f"Network error when fetching spaces: {str(e)}")
+            detail = privacy_safe_exception_detail(e)
+            logger.error(f"Network error when fetching spaces: {detail}")
             return {}
         except Exception as e:  # noqa: BLE001 - Intentional fallback with logging
-            logger.error(f"Unexpected error fetching Confluence spaces: {str(e)}")
-            logger.debug("Full exception details for Confluence spaces:", exc_info=True)
+            detail = privacy_safe_exception_detail(e)
+            logger.error(f"Unexpected error fetching Confluence spaces: {detail}")
+            logger.debug(
+                "Full exception details for Confluence spaces:",
+                exc_info=not error_details_redacted(),
+            )
             return {}

@@ -384,6 +384,15 @@ All notable changes to this project will be documented in this file.
   through an existing file or link, and files older than 24 hours are removed on
   the next save. A symlinked, junctioned or (POSIX) foreign-owned
   `bitbucket-diffs` directory is refused.
+- Identity privacy: the remaining Confluence log lines of failure paths (the
+  mixins, the v2 adapter, the template tools and the siteSearch fallback) no
+  longer write the raw exception, the upstream answer (`e.response.text`) or a
+  full traceback into the log while error redaction is active; they follow
+  `IDENTITY_PRIVACY_REDACT_ERRORS` like the tool wrappers. A test over the
+  source rejects a new log line in an `except` block that does otherwise.
+- `delete_attachment` no longer answers "Attachment deleted successfully" when
+  the deletion failed; it returns `success: false` with the (privacy-reduced)
+  error.
 
 ### Changed
 

@@ -12,6 +12,10 @@ from urllib.parse import parse_qs, urlparse
 import requests
 from requests.exceptions import HTTPError
 
+from ..privacy.runtime import (
+    privacy_safe_exception_detail,
+    privacy_safe_http_error_body,
+)
 from ..utils.truncation import mark_truncated
 from ..utils.urls import path_segment, single_segment_ids
 from .utils import emoji_to_hex_id, extract_emoji_from_property
@@ -137,13 +141,15 @@ class ConfluenceV2Adapter:
             return space_id
 
         except Exception as e:
+            detail = privacy_safe_exception_detail(e)
+            body = privacy_safe_http_error_body(e)
             if isinstance(e, HTTPError) and e.response is not None:
                 logger.error(
-                    f"HTTP error getting space ID for '{space_key}': {e}\n"
-                    f"Response: {e.response.text}"
+                    f"HTTP error getting space ID for '{space_key}': {detail}\n"
+                    f"Response: {body}"
                 )
             else:
-                logger.error(f"Error getting space ID for '{space_key}': {e}")
+                logger.error(f"Error getting space ID for '{space_key}': {detail}")
             raise ValueError(f"Failed to get space ID for '{space_key}': {e}") from e
 
     @single_segment_ids("parent_id")
@@ -207,13 +213,14 @@ class ConfluenceV2Adapter:
             return self._convert_v2_to_v1_format(result, space_key)
 
         except Exception as e:
+            detail = privacy_safe_exception_detail(e)
+            body = privacy_safe_http_error_body(e)
             if isinstance(e, HTTPError) and e.response is not None:
                 logger.error(
-                    f"HTTP error creating page '{title}': {e}\n"
-                    f"Response: {e.response.text}"
+                    f"HTTP error creating page '{title}': {detail}\nResponse: {body}"
                 )
             else:
-                logger.error(f"Error creating page '{title}': {e}")
+                logger.error(f"Error creating page '{title}': {detail}")
             raise ValueError(f"Failed to create page '{title}': {e}") from e
 
     @single_segment_ids("page_id")
@@ -245,13 +252,15 @@ class ConfluenceV2Adapter:
             return version_number
 
         except Exception as e:
+            detail = privacy_safe_exception_detail(e)
+            body = privacy_safe_http_error_body(e)
             if isinstance(e, HTTPError) and e.response is not None:
                 logger.error(
-                    f"HTTP error getting page version for '{page_id}': {e}\n"
-                    f"Response: {e.response.text}"
+                    f"HTTP error getting page version for '{page_id}': {detail}\n"
+                    f"Response: {body}"
                 )
             else:
-                logger.error(f"Error getting page version for '{page_id}': {e}")
+                logger.error(f"Error getting page version for '{page_id}': {detail}")
             raise ValueError(f"Failed to get page version for '{page_id}': {e}") from e
 
     @single_segment_ids("page_id")
@@ -319,13 +328,14 @@ class ConfluenceV2Adapter:
             return self._convert_v2_to_v1_format(result, space_key)
 
         except Exception as e:
+            detail = privacy_safe_exception_detail(e)
+            body = privacy_safe_http_error_body(e)
             if isinstance(e, HTTPError) and e.response is not None:
                 logger.error(
-                    f"HTTP error updating page '{page_id}': {e}\n"
-                    f"Response: {e.response.text}"
+                    f"HTTP error updating page '{page_id}': {detail}\nResponse: {body}"
                 )
             else:
-                logger.error(f"Error updating page '{page_id}': {e}")
+                logger.error(f"Error updating page '{page_id}': {detail}")
             raise ValueError(f"Failed to update page '{page_id}': {e}") from e
 
     @single_segment_ids("space_id")
@@ -361,13 +371,15 @@ class ConfluenceV2Adapter:
             }
 
         except Exception as e:
+            detail = privacy_safe_exception_detail(e)
+            body = privacy_safe_http_error_body(e)
             if isinstance(e, HTTPError) and e.response is not None:
                 logger.error(
-                    f"HTTP error getting space key for ID '{space_id}': {e}\n"
-                    f"Response: {e.response.text}"
+                    f"HTTP error getting space key for ID '{space_id}': {detail}\n"
+                    f"Response: {body}"
                 )
             else:
-                logger.error(f"Error getting space key for ID '{space_id}': {e}")
+                logger.error(f"Error getting space key for ID '{space_id}': {detail}")
             # Return the space_id as fallback
             return {"id": space_id, "key": space_id, "name": f"Space {space_id}"}
 
@@ -431,13 +443,14 @@ class ConfluenceV2Adapter:
             return v1_compatible
 
         except Exception as e:
+            detail = privacy_safe_exception_detail(e)
+            body = privacy_safe_http_error_body(e)
             if isinstance(e, HTTPError) and e.response is not None:
                 logger.error(
-                    f"HTTP error getting page '{page_id}': {e}\n"
-                    f"Response: {e.response.text}"
+                    f"HTTP error getting page '{page_id}': {detail}\nResponse: {body}"
                 )
             else:
-                logger.error(f"Error getting page '{page_id}': {e}")
+                logger.error(f"Error getting page '{page_id}': {detail}")
             raise ValueError(f"Failed to get page '{page_id}': {e}") from e
 
     def get_spaces(self, start: int = 0, limit: int = 10) -> dict[str, Any]:
@@ -520,12 +533,12 @@ class ConfluenceV2Adapter:
             return result
 
         except Exception as e:
+            detail = privacy_safe_exception_detail(e)
+            body = privacy_safe_http_error_body(e)
             if isinstance(e, HTTPError) and e.response is not None:
-                logger.error(
-                    f"HTTP error listing spaces: {e}\nResponse: {e.response.text}"
-                )
+                logger.error(f"HTTP error listing spaces: {detail}\nResponse: {body}")
             else:
-                logger.error(f"Error listing spaces: {e}")
+                logger.error(f"Error listing spaces: {detail}")
             raise ValueError(f"Failed to list spaces: {e}") from e
 
     @staticmethod
@@ -628,13 +641,15 @@ class ConfluenceV2Adapter:
             return {"pages": pages[:limit], "has_more": has_more}
 
         except Exception as e:
+            detail = privacy_safe_exception_detail(e)
+            body = privacy_safe_http_error_body(e)
             if isinstance(e, HTTPError) and e.response is not None:
                 logger.error(
-                    f"HTTP error listing pages for space '{space_key}': {e}\n"
-                    f"Response: {e.response.text}"
+                    f"HTTP error listing pages for space '{space_key}': {detail}\n"
+                    f"Response: {body}"
                 )
             else:
-                logger.error(f"Error listing pages for space '{space_key}': {e}")
+                logger.error(f"Error listing pages for space '{space_key}': {detail}")
             raise ValueError(
                 f"Failed to list pages for space '{space_key}': {e}"
             ) from e
@@ -723,13 +738,18 @@ class ConfluenceV2Adapter:
             return data
 
         except Exception as e:
+            detail = privacy_safe_exception_detail(e)
+            body = privacy_safe_http_error_body(e)
             if isinstance(e, HTTPError) and e.response is not None:
                 logger.error(
-                    f"HTTP error getting direct children for page '{page_id}': {e}\n"
-                    f"Response: {e.response.text}"
+                    f"HTTP error getting direct children for page '{page_id}': "
+                    f"{detail}\n"
+                    f"Response: {body}"
                 )
             else:
-                logger.error(f"Error getting direct children for page '{page_id}': {e}")
+                logger.error(
+                    f"Error getting direct children for page '{page_id}': {detail}"
+                )
             error_msg = f"Failed to get direct children for page '{page_id}': {e}"
             raise ValueError(error_msg) from e
 
@@ -765,13 +785,14 @@ class ConfluenceV2Adapter:
             return True
 
         except Exception as e:
+            detail = privacy_safe_exception_detail(e)
+            body = privacy_safe_http_error_body(e)
             if isinstance(e, HTTPError) and e.response is not None:
                 logger.error(
-                    f"HTTP error deleting page '{page_id}': {e}\n"
-                    f"Response: {e.response.text}"
+                    f"HTTP error deleting page '{page_id}': {detail}\nResponse: {body}"
                 )
             else:
-                logger.error(f"Error deleting page '{page_id}': {e}")
+                logger.error(f"Error deleting page '{page_id}': {detail}")
             raise ValueError(f"Failed to delete page '{page_id}': {e}") from e
 
     def _convert_v2_to_v1_format(
@@ -904,9 +925,10 @@ class ConfluenceV2Adapter:
             return converted
 
         except Exception as e:
+            detail = privacy_safe_exception_detail(e)
             if isinstance(e, ValueError | HTTPError):
                 raise
-            logger.error(f"Error creating footer comment: {e}")
+            logger.error(f"Error creating footer comment: {detail}")
             raise ValueError(f"Failed to create footer comment: {e}") from e
 
     @single_segment_ids("comment_id")
@@ -928,7 +950,7 @@ class ConfluenceV2Adapter:
             logger.debug(
                 "Failed to refresh footer comment %s after create: %s",
                 comment_id,
-                e,
+                privacy_safe_exception_detail(e),
             )
             return None
 
@@ -1019,13 +1041,18 @@ class ConfluenceV2Adapter:
             return budget.mark(converted)
 
         except HTTPError as e:
+            detail = privacy_safe_exception_detail(e)
+            body = privacy_safe_http_error_body(e)
             if e.response is not None:
                 logger.error(
-                    f"HTTP error getting inline comments for page '{page_id}': {e}\n"
-                    f"Response: {e.response.text}"
+                    f"HTTP error getting inline comments for page '{page_id}': "
+                    f"{detail}\n"
+                    f"Response: {body}"
                 )
             else:
-                logger.error(f"Error getting inline comments for page '{page_id}': {e}")
+                logger.error(
+                    f"Error getting inline comments for page '{page_id}': {detail}"
+                )
             msg = f"Failed to get inline comments for page '{page_id}': {e}"
             raise ValueError(msg) from e
         except (
@@ -1034,7 +1061,10 @@ class ConfluenceV2Adapter:
             TypeError,
             AttributeError,
         ) as e:
-            logger.error(f"Error getting inline comments for page '{page_id}': {e}")
+            detail = privacy_safe_exception_detail(e)
+            logger.error(
+                f"Error getting inline comments for page '{page_id}': {detail}"
+            )
             msg = f"Failed to get inline comments for page '{page_id}': {e}"
             raise ValueError(msg) from e
 
@@ -1119,13 +1149,18 @@ class ConfluenceV2Adapter:
             return budget.mark(converted)
 
         except HTTPError as e:
+            detail = privacy_safe_exception_detail(e)
+            body = privacy_safe_http_error_body(e)
             if e.response is not None:
                 logger.error(
-                    f"HTTP error getting footer comments for page '{page_id}': {e}\n"
-                    f"Response: {e.response.text}"
+                    f"HTTP error getting footer comments for page '{page_id}': "
+                    f"{detail}\n"
+                    f"Response: {body}"
                 )
             else:
-                logger.error(f"Error getting footer comments for page '{page_id}': {e}")
+                logger.error(
+                    f"Error getting footer comments for page '{page_id}': {detail}"
+                )
             msg = f"Failed to get footer comments for page '{page_id}': {e}"
             raise ValueError(msg) from e
         except (
@@ -1134,7 +1169,10 @@ class ConfluenceV2Adapter:
             TypeError,
             AttributeError,
         ) as e:
-            logger.error(f"Error getting footer comments for page '{page_id}': {e}")
+            detail = privacy_safe_exception_detail(e)
+            logger.error(
+                f"Error getting footer comments for page '{page_id}': {detail}"
+            )
             msg = f"Failed to get footer comments for page '{page_id}': {e}"
             raise ValueError(msg) from e
 
@@ -1263,13 +1301,15 @@ class ConfluenceV2Adapter:
             return {"results": results, "size": len(results)}
 
         except Exception as e:
+            detail = privacy_safe_exception_detail(e)
+            body = privacy_safe_http_error_body(e)
             if isinstance(e, HTTPError) and e.response is not None:
                 logger.error(
-                    f"HTTP error getting labels for page '{page_id}': {e}\n"
-                    f"Response: {e.response.text}"
+                    f"HTTP error getting labels for page '{page_id}': {detail}\n"
+                    f"Response: {body}"
                 )
             else:
-                logger.error(f"Error getting labels for page '{page_id}': {e}")
+                logger.error(f"Error getting labels for page '{page_id}': {detail}")
             raise ValueError(f"Failed to get labels for page '{page_id}': {e}") from e
 
     @single_segment_ids("page_id")
@@ -1325,17 +1365,19 @@ class ConfluenceV2Adapter:
             return self._convert_v2_inline_comment_to_v1_format(result)
 
         except HTTPError as e:
+            detail = privacy_safe_exception_detail(e)
+            body = privacy_safe_http_error_body(e)
             if e.response is not None:
                 logger.error(
-                    f"HTTP error creating inline comment: {e}\n"
-                    f"Response: {e.response.text}"
+                    f"HTTP error creating inline comment: {detail}\nResponse: {body}"
                 )
             else:
-                logger.error(f"Error creating inline comment: {e}")
+                logger.error(f"Error creating inline comment: {detail}")
             msg = f"Failed to create inline comment: {e}"
             raise ValueError(msg) from e
         except (requests.RequestException, ValueError, TypeError) as e:
-            logger.error(f"Error creating inline comment: {e}")
+            detail = privacy_safe_exception_detail(e)
+            logger.error(f"Error creating inline comment: {detail}")
             msg = f"Failed to create inline comment: {e}"
             raise ValueError(msg) from e
 
@@ -1486,14 +1528,17 @@ class ConfluenceV2Adapter:
             )
 
         except HTTPError as e:
+            detail = privacy_safe_exception_detail(e)
+            body = privacy_safe_http_error_body(e)
             if e.response is not None and e.response.status_code in [401, 403]:
                 raise
-            logger.error(f"HTTP error moving page '{page_id}': {e}")
+            logger.error(f"HTTP error moving page '{page_id}': {detail}")
             if e.response is not None:
-                logger.error(f"Response: {e.response.text}")
+                logger.error(f"Response: {body}")
             raise ValueError(f"Failed to move page '{page_id}': {e}") from e
         except Exception as e:
-            logger.error(f"Error moving page '{page_id}': {e}")
+            detail = privacy_safe_exception_detail(e)
+            logger.error(f"Error moving page '{page_id}': {detail}")
             raise ValueError(f"Failed to move page '{page_id}': {e}") from e
 
     @single_segment_ids("page_id")
@@ -1529,13 +1574,15 @@ class ConfluenceV2Adapter:
             return None
 
         except Exception as e:
+            detail = privacy_safe_exception_detail(e)
+            body = privacy_safe_http_error_body(e)
             if isinstance(e, HTTPError) and e.response is not None:
                 logger.debug(
-                    f"HTTP error getting emoji for page '{page_id}': {e}\n"
-                    f"Response: {e.response.text}"
+                    f"HTTP error getting emoji for page '{page_id}': {detail}\n"
+                    f"Response: {body}"
                 )
             else:
-                logger.debug(f"Error getting emoji for page '{page_id}': {e}")
+                logger.debug(f"Error getting emoji for page '{page_id}': {detail}")
             return None
 
     @single_segment_ids("page_id", "property_key")
@@ -1592,14 +1639,17 @@ class ConfluenceV2Adapter:
             return True
 
         except Exception as e:
+            detail = privacy_safe_exception_detail(e)
+            body = privacy_safe_http_error_body(e)
             if isinstance(e, HTTPError) and e.response is not None:
                 logger.debug(
                     f"HTTP error setting property '{property_key}' for page "
-                    f"'{page_id}': {e}\nResponse: {e.response.text}"
+                    f"'{page_id}': {detail}\nResponse: {body}"
                 )
             else:
                 logger.debug(
-                    f"Error setting property '{property_key}' for page '{page_id}': {e}"
+                    f"Error setting property '{property_key}' for page '{page_id}': "
+                    f"{detail}"
                 )
             return False
 
@@ -1640,7 +1690,8 @@ class ConfluenceV2Adapter:
             return published_ok and draft_ok
 
         except Exception as e:
-            logger.warning(f"Error setting emoji for page '{page_id}': {e}")
+            detail = privacy_safe_exception_detail(e)
+            logger.warning(f"Error setting emoji for page '{page_id}': {detail}")
             return False
 
     @single_segment_ids("page_id", "property_key")
@@ -1694,13 +1745,17 @@ class ConfluenceV2Adapter:
             return versions
 
         except Exception as e:
+            detail = privacy_safe_exception_detail(e)
+            body = privacy_safe_http_error_body(e)
             if isinstance(e, HTTPError) and e.response is not None:
                 logger.error(
-                    f"HTTP error getting versions list for page '{page_id}': {e}\n"
-                    f"Response: {e.response.text}"
+                    f"HTTP error getting versions list for page '{page_id}': {detail}\n"
+                    f"Response: {body}"
                 )
             else:
-                logger.error(f"Error getting versions list for page '{page_id}': {e}")
+                logger.error(
+                    f"Error getting versions list for page '{page_id}': {detail}"
+                )
             raise ValueError(
                 f"Failed to get versions list for page '{page_id}': {e}"
             ) from e
@@ -1793,13 +1848,17 @@ class ConfluenceV2Adapter:
             return v1_compatible
 
         except Exception as e:
+            detail = privacy_safe_exception_detail(e)
+            body = privacy_safe_http_error_body(e)
             if isinstance(e, HTTPError) and e.response is not None:
                 logger.error(
-                    f"HTTP error getting page '{page_id}' version {version}: {e}\n"
-                    f"Response: {e.response.text}"
+                    f"HTTP error getting page '{page_id}' version {version}: {detail}\n"
+                    f"Response: {body}"
                 )
             else:
-                logger.error(f"Error getting page '{page_id}' version {version}: {e}")
+                logger.error(
+                    f"Error getting page '{page_id}' version {version}: {detail}"
+                )
             raise ValueError(
                 f"Failed to get page '{page_id}' version {version}: {e}"
             ) from e
@@ -1839,17 +1898,19 @@ class ConfluenceV2Adapter:
 
         except HTTPError as e:
             # Propagate auth errors (401, 403)
+            detail = privacy_safe_exception_detail(e)
             if e.response is not None and e.response.status_code in [401, 403]:
                 logger.error(
-                    f"Authentication error getting views for page '{page_id}': {e}"
+                    f"Authentication error getting views for page '{page_id}': {detail}"
                 )
                 raise
-            logger.warning(f"HTTP error getting views for page '{page_id}': {e}")
+            logger.warning(f"HTTP error getting views for page '{page_id}': {detail}")
             raise ValueError(
                 f"Failed to get view statistics for page '{page_id}': {e}"
             ) from e
         except Exception as e:
-            logger.error(f"Error getting views for page '{page_id}': {e}")
+            detail = privacy_safe_exception_detail(e)
+            logger.error(f"Error getting views for page '{page_id}': {detail}")
             raise ValueError(
                 f"Failed to get view statistics for page '{page_id}': {e}"
             ) from e
@@ -1907,17 +1968,22 @@ class ConfluenceV2Adapter:
             return self._convert_attachments_v2_to_v1(data)
 
         except HTTPError as e:
+            detail = privacy_safe_exception_detail(e)
             if e.response is not None and e.response.status_code in [401, 403]:
                 logger.error(
-                    f"Authentication error getting attachments for page '{page_id}': {e}"
+                    f"Authentication error getting attachments for page "
+                    f"'{page_id}': {detail}"
                 )
                 raise
-            logger.warning(f"HTTP error getting attachments for page '{page_id}': {e}")
+            logger.warning(
+                f"HTTP error getting attachments for page '{page_id}': {detail}"
+            )
             raise ValueError(
                 f"Failed to get attachments for page '{page_id}': {e}"
             ) from e
         except Exception as e:
-            logger.error(f"Error getting attachments for page '{page_id}': {e}")
+            detail = privacy_safe_exception_detail(e)
+            logger.error(f"Error getting attachments for page '{page_id}': {detail}")
             raise ValueError(
                 f"Failed to get attachments for page '{page_id}': {e}"
             ) from e
@@ -1949,17 +2015,20 @@ class ConfluenceV2Adapter:
             return self._convert_single_attachment_v2_to_v1(data)
 
         except HTTPError as e:
+            detail = privacy_safe_exception_detail(e)
             if e.response is not None and e.response.status_code in [401, 403]:
                 logger.error(
-                    f"Authentication error getting attachment '{attachment_id}': {e}"
+                    f"Authentication error getting attachment '{attachment_id}': "
+                    f"{detail}"
                 )
                 raise
             if e.response is not None and e.response.status_code == 404:
                 raise ValueError(f"Attachment '{attachment_id}' not found") from e
-            logger.warning(f"HTTP error getting attachment '{attachment_id}': {e}")
+            logger.warning(f"HTTP error getting attachment '{attachment_id}': {detail}")
             raise ValueError(f"Failed to get attachment '{attachment_id}': {e}") from e
         except Exception as e:
-            logger.error(f"Error getting attachment '{attachment_id}': {e}")
+            detail = privacy_safe_exception_detail(e)
+            logger.error(f"Error getting attachment '{attachment_id}': {detail}")
             raise ValueError(f"Failed to get attachment '{attachment_id}': {e}") from e
 
     @single_segment_ids("attachment_id")
@@ -1982,19 +2051,24 @@ class ConfluenceV2Adapter:
             logger.info(f"Successfully deleted attachment '{attachment_id}'")
 
         except HTTPError as e:
+            detail = privacy_safe_exception_detail(e)
             if e.response is not None and e.response.status_code in [401, 403]:
                 logger.error(
-                    f"Authentication error deleting attachment '{attachment_id}': {e}"
+                    f"Authentication error deleting attachment '{attachment_id}': "
+                    f"{detail}"
                 )
                 raise
             if e.response is not None and e.response.status_code == 404:
                 raise ValueError(f"Attachment '{attachment_id}' not found") from e
-            logger.warning(f"HTTP error deleting attachment '{attachment_id}': {e}")
+            logger.warning(
+                f"HTTP error deleting attachment '{attachment_id}': {detail}"
+            )
             raise ValueError(
                 f"Failed to delete attachment '{attachment_id}': {e}"
             ) from e
         except Exception as e:
-            logger.error(f"Error deleting attachment '{attachment_id}': {e}")
+            detail = privacy_safe_exception_detail(e)
+            logger.error(f"Error deleting attachment '{attachment_id}': {detail}")
             raise ValueError(
                 f"Failed to delete attachment '{attachment_id}': {e}"
             ) from e

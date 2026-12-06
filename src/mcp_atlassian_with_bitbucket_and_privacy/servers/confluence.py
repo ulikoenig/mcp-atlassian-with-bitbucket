@@ -347,7 +347,10 @@ async def search(
                 spaces_filter=spaces_filter,
             )
         except Exception as e:
-            logger.warning(f"siteSearch failed ('{e}'), falling back to text search.")
+            detail = privacy_safe_exception_detail(e)
+            logger.warning(
+                f"siteSearch failed ('{detail}'), falling back to text search."
+            )
             query = f'text ~ "{original_query}"'
             logger.info(f"Falling back to text search with CQL: {query}")
             pages = await run_fetcher_call(
@@ -1824,9 +1827,9 @@ async def search_user(
         search_results = [user.to_simplified_dict() for user in user_results]
         return json.dumps(search_results, indent=2, ensure_ascii=False)
     except MCPAtlassianAuthenticationError as e:
+        detail = privacy_safe_exception_detail(e)
         logger.error(
-            "Authentication error during user search: "
-            f"{privacy_safe_exception_detail(e)}",
+            f"Authentication error during user search: {detail}",
             exc_info=False,
         )
         return json.dumps(
@@ -1911,10 +1914,8 @@ async def get_page_history(
         result = page.to_simplified_dict()
         return json.dumps(result, indent=2, ensure_ascii=False)
     except MCPAtlassianAuthenticationError as e:
-        logger.error(
-            "Authentication error getting page history: "
-            f"{privacy_safe_exception_detail(e)}"
-        )
+        detail = privacy_safe_exception_detail(e)
+        logger.error(f"Authentication error getting page history: {detail}")
         return json.dumps(
             {
                 "error": "Authentication failed. Please check your credentials.",
@@ -1992,10 +1993,8 @@ async def get_page_diff(
         )
         return json.dumps(result, indent=2, ensure_ascii=False)
     except MCPAtlassianAuthenticationError as e:
-        logger.error(
-            "Authentication error getting page diff: "
-            f"{privacy_safe_exception_detail(e)}"
-        )
+        detail = privacy_safe_exception_detail(e)
+        logger.error(f"Authentication error getting page diff: {detail}")
         return json.dumps(
             {
                 "error": "Authentication failed. Please check your credentials.",
@@ -2066,10 +2065,8 @@ async def get_page_views(
         )
         return json.dumps(result.to_simplified_dict(), indent=2, ensure_ascii=False)
     except MCPAtlassianAuthenticationError as e:
-        logger.error(
-            "Authentication error getting page views: "
-            f"{privacy_safe_exception_detail(e)}"
-        )
+        detail = privacy_safe_exception_detail(e)
+        logger.error(f"Authentication error getting page views: {detail}")
         return json.dumps(
             {
                 "error": "Authentication failed. Please check your credentials.",
@@ -2819,9 +2816,22 @@ async def delete_attachment(
     """
     confluence_fetcher = await get_confluence_fetcher(ctx)
 
-    await run_fetcher_call(
+    result = await run_fetcher_call(
         confluence_fetcher.delete_attachment, attachment_id=attachment_id
     )
+
+    if isinstance(result, dict) and not result.get("success", True):
+        # The fetcher returns failures instead of raising them; its error text
+        # is already reduced under privacy.
+        return json.dumps(
+            {
+                "success": False,
+                "message": f"Error deleting attachment {attachment_id}",
+                "error": str(result.get("error") or "Unknown error"),
+            },
+            indent=2,
+            ensure_ascii=False,
+        )
 
     return json.dumps(
         {
@@ -3044,10 +3054,12 @@ async def list_page_templates(
             ensure_ascii=False,
         )
     except MCPAtlassianAuthenticationError as e:
-        logger.error(f"Authentication error listing templates: {e}")
+        detail = privacy_safe_exception_detail(e)
+        logger.error(f"Authentication error listing templates: {detail}")
         raise
     except Exception as e:
-        logger.error(f"Error listing templates: {e}")
+        detail = privacy_safe_exception_detail(e)
+        logger.error(f"Error listing templates: {detail}")
         raise
 
 
@@ -3084,10 +3096,12 @@ async def get_page_template(
             ensure_ascii=False,
         )
     except MCPAtlassianAuthenticationError as e:
-        logger.error(f"Authentication error fetching template {template_id}: {e}")
+        detail = privacy_safe_exception_detail(e)
+        logger.error(f"Authentication error fetching template {template_id}: {detail}")
         raise
     except Exception as e:
-        logger.error(f"Error fetching template {template_id}: {e}")
+        detail = privacy_safe_exception_detail(e)
+        logger.error(f"Error fetching template {template_id}: {detail}")
         raise
 
 
@@ -3141,10 +3155,12 @@ async def create_page_from_template(
         )
         return json.dumps(result, indent=2, ensure_ascii=False)
     except MCPAtlassianAuthenticationError as e:
-        logger.error(f"Authentication error creating page from template: {e}")
+        detail = privacy_safe_exception_detail(e)
+        logger.error(f"Authentication error creating page from template: {detail}")
         raise
     except Exception as e:
-        logger.error(f"Error creating page from template {template_id}: {e}")
+        detail = privacy_safe_exception_detail(e)
+        logger.error(f"Error creating page from template {template_id}: {detail}")
         raise
 
 

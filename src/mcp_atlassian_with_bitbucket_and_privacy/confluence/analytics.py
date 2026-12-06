@@ -15,7 +15,10 @@ from requests.exceptions import HTTPError
 
 from ..models.confluence.analytics import PageViews, PageViewsBatchResponse
 from ..privacy.personal_space import hide_owner_title
-from ..privacy.runtime import is_identity_privacy_runtime_active
+from ..privacy.runtime import (
+    is_identity_privacy_runtime_active,
+    privacy_safe_exception_detail,
+)
 from ..utils.urls import path_segment, single_segment_ids
 
 logger = logging.getLogger("mcp-atlassian-with-bitbucket-and-privacy")
@@ -77,7 +80,8 @@ class AnalyticsMixin:
                     space_key = space.get("key") if isinstance(space, dict) else None
                     page_title = hide_owner_title(page_title, space_key)
             except Exception as e:
-                logger.warning(f"Could not fetch title for page {page_id}: {e}")
+                detail = privacy_safe_exception_detail(e)
+                logger.warning(f"Could not fetch title for page {page_id}: {detail}")
 
         # Get view statistics using v2 adapter or direct API
         try:
@@ -110,9 +114,10 @@ class AnalyticsMixin:
 
         except HTTPError as e:
             # Propagate auth errors
+            detail = privacy_safe_exception_detail(e)
             if e.response is not None and e.response.status_code in [401, 403]:
                 raise
-            logger.warning(f"Failed to get views for page {page_id}: {e}")
+            logger.warning(f"Failed to get views for page {page_id}: {detail}")
             # Return zero views on error (non-auth)
             return PageViews(
                 page_id=page_id,
@@ -120,7 +125,10 @@ class AnalyticsMixin:
                 total_views=0,
             )
         except Exception as e:
-            logger.warning(f"Unexpected error getting views for page {page_id}: {e}")
+            detail = privacy_safe_exception_detail(e)
+            logger.warning(
+                f"Unexpected error getting views for page {page_id}: {detail}"
+            )
             return PageViews(
                 page_id=page_id,
                 page_title=page_title,

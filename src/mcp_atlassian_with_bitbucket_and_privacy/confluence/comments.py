@@ -8,7 +8,11 @@ from typing import Any
 import requests
 
 from ..models.confluence import ConfluenceComment
-from ..privacy.runtime import is_identity_privacy_runtime_active
+from ..privacy.runtime import (
+    error_details_redacted,
+    is_identity_privacy_runtime_active,
+    privacy_safe_exception_detail,
+)
 from ..utils.truncation import mark_truncated, merge_truncation
 from ..utils.urls import single_segment_ids
 from .client import ConfluenceClient
@@ -231,17 +235,24 @@ class CommentsMixin(ConfluenceClient):
             return merge_truncation(comment_models, *read_parts)
 
         except KeyError as e:
-            logger.error(f"Missing key in comment data: {str(e)}")
+            detail = privacy_safe_exception_detail(e)
+            logger.error(f"Missing key in comment data: {detail}")
             return []
         except requests.RequestException as e:
-            logger.error(f"Network error when fetching comments: {str(e)}")
+            detail = privacy_safe_exception_detail(e)
+            logger.error(f"Network error when fetching comments: {detail}")
             return []
         except (ValueError, TypeError) as e:
-            logger.error(f"Error processing comment data: {str(e)}")
+            detail = privacy_safe_exception_detail(e)
+            logger.error(f"Error processing comment data: {detail}")
             return []
         except Exception as e:  # noqa: BLE001 - Intentional fallback with full logging
-            logger.error(f"Unexpected error fetching comments: {str(e)}")
-            logger.debug("Full exception details for comments:", exc_info=True)
+            detail = privacy_safe_exception_detail(e)
+            logger.error(f"Unexpected error fetching comments: {detail}")
+            logger.debug(
+                "Full exception details for comments:",
+                exc_info=not error_details_redacted(),
+            )
             return []
 
     def _comment_body_to_storage(self, content: str, content_format: str) -> str:
@@ -313,14 +324,20 @@ class CommentsMixin(ConfluenceClient):
             return self._process_comment_response(response, space_key)
 
         except requests.RequestException as e:
-            logger.error(f"Network error when adding comment: {str(e)}")
+            detail = privacy_safe_exception_detail(e)
+            logger.error(f"Network error when adding comment: {detail}")
             return None
         except (ValueError, TypeError, KeyError) as e:
-            logger.error(f"Error processing comment data: {str(e)}")
+            detail = privacy_safe_exception_detail(e)
+            logger.error(f"Error processing comment data: {detail}")
             return None
         except Exception as e:  # noqa: BLE001 - Intentional fallback with full logging
-            logger.error(f"Unexpected error adding comment: {str(e)}")
-            logger.debug("Full exception details for adding comment:", exc_info=True)
+            detail = privacy_safe_exception_detail(e)
+            logger.error(f"Unexpected error adding comment: {detail}")
+            logger.debug(
+                "Full exception details for adding comment:",
+                exc_info=not error_details_redacted(),
+            )
             return None
 
     @single_segment_ids("comment_id")
@@ -383,14 +400,20 @@ class CommentsMixin(ConfluenceClient):
             return self._process_comment_response(response, space_key, title_space_key)
 
         except requests.RequestException as e:
-            logger.error(f"Network error when replying to comment: {str(e)}")
+            detail = privacy_safe_exception_detail(e)
+            logger.error(f"Network error when replying to comment: {detail}")
             return None
         except (ValueError, TypeError, KeyError) as e:
-            logger.error(f"Error processing reply data: {str(e)}")
+            detail = privacy_safe_exception_detail(e)
+            logger.error(f"Error processing reply data: {detail}")
             return None
         except Exception as e:  # noqa: BLE001 - Intentional fallback with full logging
-            logger.error(f"Unexpected error replying to comment: {str(e)}")
-            logger.debug("Full exception details for comment reply:", exc_info=True)
+            detail = privacy_safe_exception_detail(e)
+            logger.error(f"Unexpected error replying to comment: {detail}")
+            logger.debug(
+                "Full exception details for comment reply:",
+                exc_info=not error_details_redacted(),
+            )
             return None
 
     @staticmethod
@@ -507,17 +530,24 @@ class CommentsMixin(ConfluenceClient):
             return merge_truncation(comment_models, *read_parts)
 
         except KeyError as e:
-            logger.error(f"Missing key in inline comment data: {str(e)}")
+            detail = privacy_safe_exception_detail(e)
+            logger.error(f"Missing key in inline comment data: {detail}")
             return []
         except requests.RequestException as e:
-            logger.error(f"Network error when fetching inline comments: {str(e)}")
+            detail = privacy_safe_exception_detail(e)
+            logger.error(f"Network error when fetching inline comments: {detail}")
             return []
         except (ValueError, TypeError) as e:
-            logger.error(f"Error processing inline comment data: {str(e)}")
+            detail = privacy_safe_exception_detail(e)
+            logger.error(f"Error processing inline comment data: {detail}")
             return []
         except Exception as e:  # noqa: BLE001 - Intentional fallback with full logging
-            logger.error(f"Unexpected error fetching inline comments: {str(e)}")
-            logger.debug("Full exception details for inline comments:", exc_info=True)
+            detail = privacy_safe_exception_detail(e)
+            logger.error(f"Unexpected error fetching inline comments: {detail}")
+            logger.debug(
+                "Full exception details for inline comments:",
+                exc_info=not error_details_redacted(),
+            )
             return []
 
     @single_segment_ids("page_id")
@@ -616,16 +646,19 @@ class CommentsMixin(ConfluenceClient):
             return self._process_comment_response(response, space_key)
 
         except requests.RequestException as e:
-            logger.error(f"Network error when adding inline comment: {str(e)}")
+            detail = privacy_safe_exception_detail(e)
+            logger.error(f"Network error when adding inline comment: {detail}")
             return None
         except (ValueError, TypeError, KeyError) as e:
-            logger.error(f"Error processing inline comment data: {str(e)}")
+            detail = privacy_safe_exception_detail(e)
+            logger.error(f"Error processing inline comment data: {detail}")
             return None
         except Exception as e:  # noqa: BLE001 - Intentional fallback with full logging
-            logger.error(f"Unexpected error adding inline comment: {str(e)}")
+            detail = privacy_safe_exception_detail(e)
+            logger.error(f"Unexpected error adding inline comment: {detail}")
             logger.debug(
                 "Full exception details for adding inline comment:",
-                exc_info=True,
+                exc_info=not error_details_redacted(),
             )
             return None
 

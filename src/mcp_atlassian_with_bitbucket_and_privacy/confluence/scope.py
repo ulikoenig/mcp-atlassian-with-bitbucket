@@ -17,6 +17,7 @@ from typing import Any
 from requests.exceptions import HTTPError
 
 from ..exceptions import ScopeViolationError
+from ..privacy.runtime import privacy_safe_exception_detail
 from ..utils.urls import path_segment
 from .client import ConfluenceClient
 
@@ -151,7 +152,10 @@ class ScopeMixin(ConfluenceClient):
             else:
                 space_key = self._v1_content_space_key(content_id)
         except Exception as e:  # noqa: BLE001 - any failure denies
-            logger.warning(f"Could not resolve Confluence content {content_id!r}: {e}")
+            detail = privacy_safe_exception_detail(e)
+            logger.warning(
+                f"Could not resolve Confluence content {content_id!r}: {detail}"
+            )
             raise _denied("content", content_id) from e
         with _denied_as("content", content_id):
             self.ensure_space_allowed(space_key)
@@ -163,7 +167,8 @@ class ScopeMixin(ConfluenceClient):
         try:
             space_key = self._v2_space_key(space_id)
         except Exception as e:  # noqa: BLE001 - any failure denies
-            logger.warning(f"Could not resolve Confluence space {space_id!r}: {e}")
+            detail = privacy_safe_exception_detail(e)
+            logger.warning(f"Could not resolve Confluence space {space_id!r}: {detail}")
             raise _denied("space", space_id) from e
         with _denied_as("space", space_id):
             self.ensure_space_allowed(space_key)
@@ -194,8 +199,9 @@ class ScopeMixin(ConfluenceClient):
             else:
                 raise ValueError("template space could not be read")
         except Exception as e:  # noqa: BLE001 - any failure denies
+            detail = privacy_safe_exception_detail(e)
             logger.warning(
-                f"Could not resolve Confluence template {template_id!r}: {e}"
+                f"Could not resolve Confluence template {template_id!r}: {detail}"
             )
             raise _denied("template", template_id) from e
         with _denied_as("template", template_id):

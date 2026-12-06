@@ -5,7 +5,10 @@ from typing import Any
 
 from requests.exceptions import HTTPError
 
-from ..privacy.runtime import is_identity_privacy_runtime_active
+from ..privacy.runtime import (
+    is_identity_privacy_runtime_active,
+    privacy_safe_exception_detail,
+)
 from ..utils.decorators import handle_auth_errors
 from ..utils.urls import path_segment, single_segment_ids
 from .client import ConfluenceClient
@@ -100,7 +103,8 @@ class RestrictionsMixin(ConfluenceClient):
         except HTTPError:
             raise
         except Exception as e:
-            logger.error(f"Error fetching restrictions for page {page_id}: {str(e)}")
+            detail = privacy_safe_exception_detail(e)
+            logger.error(f"Error fetching restrictions for page {page_id}: {detail}")
             raise Exception(
                 f"Failed to get restrictions for page {page_id}: {str(e)}"
             ) from e
@@ -198,7 +202,8 @@ class RestrictionsMixin(ConfluenceClient):
         except HTTPError:
             raise
         except Exception as e:
-            logger.error(f"Error setting restrictions for page {page_id}: {str(e)}")
+            detail = privacy_safe_exception_detail(e)
+            logger.error(f"Error setting restrictions for page {page_id}: {detail}")
             raise Exception(
                 f"Failed to set restrictions for page {page_id}: {str(e)}"
             ) from e
