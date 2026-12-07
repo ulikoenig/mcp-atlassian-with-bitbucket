@@ -255,7 +255,9 @@ def test_non_propagating_logger_with_its_own_handler_is_scrubbed() -> None:
     logger.addHandler(handler)
     try:
         try:
-            raise RuntimeError(f"proxy http://user:{_PROXY_PW}@proxy.example:8080 failed")
+            raise RuntimeError(
+                f"proxy http://user:{_PROXY_PW}@proxy.example:8080 failed"
+            )
         except RuntimeError:
             logger.exception(f"call to http://user:{_PROXY_PW}@proxy.example failed")
     finally:
