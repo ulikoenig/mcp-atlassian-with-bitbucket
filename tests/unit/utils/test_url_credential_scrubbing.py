@@ -130,7 +130,7 @@ def test_log_handler_scrubs_userinfo_in_messages_and_tracebacks() -> None:
 
 @pytest.mark.parametrize("redacted", [False, True])
 def test_exception_detail_scrubs_userinfo(
-    redacted: bool, monkeypatch: pytest.MonkeyPatch
+    monkeypatch: pytest.MonkeyPatch, *, redacted: bool
 ) -> None:
     monkeypatch.delenv("IDENTITY_PRIVACY_REDACT_ERRORS", raising=False)
     error = requests.exceptions.InvalidURL(_LEAKING_ERROR)
