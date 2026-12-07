@@ -702,7 +702,7 @@ Use `save_to_file: true` when calling `get_pull_request_diff` to write the diff 
 {
   "file_path": "/path/to/files/bitbucket-diffs/bitbucket-pr-42-diff-<random>.txt",
   "size_bytes": 125432,
-  "line_count": 2847,
+  "lines": 2847,
   "hint": "Use a file-read tool to view the diff content"
 }
 ```
