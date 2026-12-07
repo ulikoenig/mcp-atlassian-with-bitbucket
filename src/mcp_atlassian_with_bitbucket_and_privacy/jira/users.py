@@ -15,6 +15,7 @@ from mcp_atlassian_with_bitbucket_and_privacy.privacy.runtime import (
     error_details_redacted,
     is_identity_privacy_runtime_active,
     privacy_safe_exception_detail,
+    privacy_safe_http_error_body,
 )
 from mcp_atlassian_with_bitbucket_and_privacy.utils.decorators import handle_auth_errors
 
