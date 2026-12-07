@@ -340,10 +340,15 @@ class JiraIdentityAdapter:
                 for item in value
             ]
         if isinstance(value, str):
+            # Imported here: the preprocessing package imports this package.
+            from ..preprocessing.jira import scrub_profile_references
+
             return mask_response_emails(
                 protect_mailto_links(
-                    protect_jira_mentions(
-                        neutralise_adf_json(value), self.alias_for_login
+                    scrub_profile_references(
+                        protect_jira_mentions(
+                            neutralise_adf_json(value), self.alias_for_login
+                        )
                     )
                 )
             )

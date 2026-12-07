@@ -738,6 +738,30 @@ class _DelimiterOccurrences:
         return best
 
 
+_PROFILE_SCRUBBERS: list["JiraPreprocessor"] = []
+
+
+def _profile_scrubber() -> "JiraPreprocessor":
+    if not _PROFILE_SCRUBBERS:
+        _PROFILE_SCRUBBERS.append(JiraPreprocessor())
+    return _PROFILE_SCRUBBERS[0]
+
+
+def scrub_profile_references(text: str) -> str:
+    """Replace profile links and rendered user anchors in any Jira string.
+
+    The final privacy guard runs this over every string of a Jira tool result,
+    so a field that never passed ``clean_jira_text`` (a search listing,
+    ``environment``, a text custom field, a URL field) is protected the same
+    way. Linear time; text without profile markers or rendered user markup is
+    returned unchanged.
+    """
+    if not text:
+        return text
+    text = _profile_scrubber()._neutralise_rendered_user_html(text)
+    return _sub_profile_links(text)
+
+
 class JiraPreprocessor(BasePreprocessor):
     """Handles text preprocessing for Jira content."""
 
