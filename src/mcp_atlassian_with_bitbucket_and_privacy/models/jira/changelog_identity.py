@@ -143,10 +143,17 @@ def mark_identity_changelogs(
             if name in _SYSTEM_USER_FIELDS or field_id in _SYSTEM_USER_FIELDS:
                 kind = KIND_USER
             else:
-                for key in (field_id, name):
-                    if key and key in known:
-                        kind = known[key]
-                        break
+                custom = _is_custom(item.field_id or "", item.fieldtype)
+                if field_id and field_id in known:
+                    kind = known[field_id]
+                elif name in known:
+                    kind = known[name]
+                    if custom and kind == KIND_OTHER:
+                        # The historical name of a custom field proves nothing:
+                        # the entry may come from a user field that was later
+                        # renamed or deleted, and a current text or select
+                        # field may carry that name now.
+                        kind = KIND_UNKNOWN
             if kind is None:
                 custom = _is_custom(item.field_id or "", item.fieldtype)
                 kind = KIND_UNKNOWN if custom else KIND_OTHER
