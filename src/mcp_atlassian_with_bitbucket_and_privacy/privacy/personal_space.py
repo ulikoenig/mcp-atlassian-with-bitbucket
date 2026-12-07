@@ -96,13 +96,39 @@ def title_names_space(title: Any, name: Any) -> bool:
     return name.strip().casefold() in title.casefold()
 
 
+#: What the Cloud v2 adapter puts where a page's space could not be read.
+_UNRESOLVED_SPACE_KEYS = frozenset({"unknown", "none", "null"})
+
+
+def is_resolved_space_key(value: Any) -> bool:
+    """Return whether a value is the key of a space that was positively read.
+
+    An empty key, ``unknown`` (a page without a space ID) and a purely numeric
+    value (the space ID the v2 adapter falls back to when the space lookup
+    fails) name no space. Privacy decisions must not read them as a global
+    space. A genuine all-digit space key is treated as unresolved too, which
+    errs on the side of hiding a title.
+    """
+    if not isinstance(value, str):
+        return False
+    text = value.strip()
+    return (
+        bool(text)
+        and not text.isdigit()
+        and text.casefold() not in (_UNRESOLVED_SPACE_KEYS)
+    )
+
+
 def hide_owner_title(title: str | None, space_key: Any) -> str | None:
-    """Return the placeholder instead of a page title inside a personal space.
+    """Return the placeholder instead of a page title that may name a person.
 
     For tools that return only a page title (diff, page views), where the
     space name is not at hand to compare against. A home page is titled after
-    its owner by default.
+    its owner by default. The title is kept only when the space is positively
+    known and not personal; a missing or unresolved key gives the placeholder.
     """
-    if title and is_personal_space_key(space_key):
+    if title and (
+        is_personal_space_key(space_key) or not is_resolved_space_key(space_key)
+    ):
         return PERSONAL_SPACE_NAME_PLACEHOLDER
     return title

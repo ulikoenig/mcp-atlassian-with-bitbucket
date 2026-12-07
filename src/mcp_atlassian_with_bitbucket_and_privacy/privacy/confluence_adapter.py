@@ -23,6 +23,7 @@ from .personal_space import (
     PERSONAL_SPACE_NAME_PLACEHOLDER,
     is_personal_space_key,
     is_personal_space_mapping,
+    is_resolved_space_key,
     protect_personal_space_mapping,
     scrub_personal_space_url,
     title_names_space,
@@ -411,6 +412,18 @@ class ConfluenceIdentityAdapter:
         page tree.
         """
         space = original.get("space")
+        if (
+            isinstance(space, dict)
+            and not is_personal_space_mapping(space)
+            and "key" in space
+            and not is_resolved_space_key(space.get("key"))
+            and isinstance(original.get("title"), str)
+            and "title" in result
+        ):
+            # The space lookup failed (the key is the numeric space ID or
+            # ``unknown``): the page may be a personal home page titled after
+            # its owner, so the title is not shown.
+            result["title"] = PERSONAL_SPACE_NAME_PLACEHOLDER
         if isinstance(space, dict) and is_personal_space_mapping(space):
             if (
                 original.get("type") == "space"
