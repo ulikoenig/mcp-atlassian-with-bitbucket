@@ -5971,3 +5971,167 @@ def test_operation_unavailable_reason_uses_lifespan_filters(monkeypatch):
     assert "jira_add_comment" in _operation_unavailable_reason(
         ctx, "jira_comments", "jira_add_comment"
     )
+
+
+# --- embedded worklog and comment/worklog arguments follow their toolsets ------
+
+
+def _result_with_worklog() -> Any:
+    from src.mcp_atlassian_with_bitbucket_and_privacy.models.jira.search import (
+        JiraSearchResult,
+    )
+
+    return JiraSearchResult(
+        total=1, start_at=0, max_results=1, issues=[_issue_with_worklog()]
+    )
+
+
+_ISSUE_RETURNING_READS = [
+    ("jira_search", "search_issues", {"jql": "project = TEST"}),
+    ("jira_get_project_issues", "get_project_issues", {"project_key": "TEST"}),
+    ("jira_get_board_issues", "get_board_issues", {"board_id": "1", "jql": "x=1"}),
+    ("jira_get_sprint_issues", "get_sprint_issues", {"sprint_id": "1"}),
+]
+
+
+@pytest.mark.anyio
+@pytest.mark.security_regression
+@pytest.mark.parametrize(("tool", "method", "args"), _ISSUE_RETURNING_READS)
+async def test_issue_lists_drop_worklog_without_worklog_toolset(
+    jira_client, mock_jira_fetcher, monkeypatch, tool, method, args
+):
+    monkeypatch.setenv("TOOLSETS", "jira_issues,jira_agile")
+    monkeypatch.delenv("ENABLED_TOOLS", raising=False)
+    fetch = getattr(mock_jira_fetcher, method)
+    fetch.side_effect = None
+    fetch.return_value = _result_with_worklog()
+
+    response = await jira_client.call_tool(
+        tool, {**args, "fields": "*all"} if tool == "jira_search" else args
+    )
+    text = response.content[0].text
+
+    assert '"worklog"' not in text
+    assert "timeSpent" not in text
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(("tool", "method", "args"), _ISSUE_RETURNING_READS)
+async def test_issue_lists_keep_worklog_with_worklog_toolset(
+    jira_client, mock_jira_fetcher, monkeypatch, tool, method, args
+):
+    monkeypatch.setenv("TOOLSETS", "all")
+    monkeypatch.delenv("ENABLED_TOOLS", raising=False)
+    fetch = getattr(mock_jira_fetcher, method)
+    fetch.side_effect = None
+    fetch.return_value = _result_with_worklog()
+
+    response = await jira_client.call_tool(
+        tool, {**args, "fields": "*all"} if tool == "jira_search" else args
+    )
+
+    assert "timeSpent" in response.content[0].text
+
+
+@pytest.mark.anyio
+@pytest.mark.security_regression
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"comment": "c"},
+        {"update_data": json.dumps({"comment": [{"add": {"body": "c"}}]})},
+        {"update_data": json.dumps({"worklog": [{"add": {"timeSpent": "1h"}}]})},
+    ],
+)
+async def test_transition_refuses_denied_comment_and_worklog(
+    jira_client, mock_jira_fetcher, monkeypatch, arguments
+):
+    monkeypatch.setenv("TOOLSETS", "jira_issues,jira_transitions")
+    monkeypatch.delenv("ENABLED_TOOLS", raising=False)
+
+    with pytest.raises(ToolError, match="cannot be added"):
+        await jira_client.call_tool(
+            "jira_transition_issue",
+            {"issue_key": "TEST-123", "transition_id": "31", **arguments},
+        )
+
+    mock_jira_fetcher.transition_issue.assert_not_called()
+
+
+@pytest.mark.anyio
+async def test_transition_without_comment_still_works_when_denied(
+    jira_client, mock_jira_fetcher, monkeypatch
+):
+    monkeypatch.setenv("TOOLSETS", "jira_issues,jira_transitions")
+    monkeypatch.delenv("ENABLED_TOOLS", raising=False)
+    mock_jira_fetcher.get_available_transitions.return_value = [
+        {"id": "31", "name": "Done"}
+    ]
+    mock_jira_fetcher.transition_issue.return_value = None
+
+    await jira_client.call_tool(
+        "jira_transition_issue", {"issue_key": "TEST-123", "transition_id": "31"}
+    )
+
+    mock_jira_fetcher.transition_issue.assert_called_once()
+
+
+@pytest.mark.anyio
+@pytest.mark.security_regression
+async def test_create_issue_link_refuses_denied_comment(
+    jira_client, mock_jira_fetcher, monkeypatch
+):
+    monkeypatch.setenv("TOOLSETS", "jira_issues,jira_links")
+    monkeypatch.delenv("ENABLED_TOOLS", raising=False)
+
+    with pytest.raises(ToolError, match="cannot be added"):
+        await jira_client.call_tool(
+            "jira_create_issue_link",
+            {
+                "link_type": "Blocks",
+                "inward_issue_key": "TEST-1",
+                "outward_issue_key": "TEST-2",
+                "comment": "c",
+            },
+        )
+
+    mock_jira_fetcher.create_issue_link.assert_not_called()
+
+
+@pytest.mark.anyio
+async def test_transition_comment_allowed_with_comments_toolset(
+    jira_client, mock_jira_fetcher, monkeypatch
+):
+    monkeypatch.setenv("TOOLSETS", "all")
+    monkeypatch.delenv("ENABLED_TOOLS", raising=False)
+    mock_jira_fetcher.get_available_transitions.return_value = [
+        {"id": "31", "name": "Done"}
+    ]
+    mock_jira_fetcher.transition_issue.return_value = None
+
+    await jira_client.call_tool(
+        "jira_transition_issue",
+        {"issue_key": "TEST-123", "transition_id": "31", "comment": "c"},
+    )
+
+    assert mock_jira_fetcher.transition_issue.call_args.kwargs["comment"] == "c"
+
+
+@pytest.mark.anyio
+async def test_every_write_tool_with_comment_or_worklog_arguments_is_gated():
+    """A new write tool that carries a comment or worklog must be added to the
+    gated set (and call ``_refuse_denied_writes`` or the update_issue checks)."""
+    from mcp_atlassian_with_bitbucket_and_privacy.servers.jira import jira_mcp
+
+    gated = {"update_issue", "create_issue_link", "transition_issue"}
+    owners = {"toolset:jira_comments", "toolset:jira_worklog"}
+    tools = await jira_mcp.list_tools()
+    found = set()
+    for tool in tools:
+        names = (tool.parameters or {}).get("properties", {})
+        carries = any(
+            n in {"comment", "worklog", "update_data", "worklog_started"} for n in names
+        )
+        if carries and "write" in tool.tags and not owners & set(tool.tags):
+            found.add(tool.name)
+    assert found == gated, found ^ gated
