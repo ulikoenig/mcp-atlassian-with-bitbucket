@@ -9,7 +9,7 @@ import logging
 import sys
 import traceback
 from collections.abc import Mapping
-from typing import TextIO
+from typing import Any, TextIO
 
 from .url_redaction import redact_url, scrub_url_userinfo
 
@@ -41,6 +41,32 @@ class UserinfoScrubFilter(logging.Filter):
         return True
 
 
+_SCRUBBING_FACTORY_MARK = "_userinfo_scrubbing"
+
+
+def install_userinfo_scrub_record_factory() -> None:
+    """Scrub URL userinfo from every record at creation, for all loggers.
+
+    The handler filter only protects the root handler. A logger that does not
+    propagate (the FastMCP and server loggers keep their own handlers) would
+    still print an unhandled exception with a proxy URL and its password. The
+    record factory runs for every logger and handler, so the message, the
+    formatted traceback and the stack text are cleaned before any handler sees
+    them. Calling it again has no further effect.
+    """
+    current = logging.getLogRecordFactory()
+    if getattr(current, _SCRUBBING_FACTORY_MARK, False):
+        return
+
+    def factory(*args: Any, **kwargs: Any) -> logging.LogRecord:
+        record = current(*args, **kwargs)
+        UserinfoScrubFilter().filter(record)
+        return record
+
+    setattr(factory, _SCRUBBING_FACTORY_MARK, True)
+    logging.setLogRecordFactory(factory)
+
+
 def setup_logging(
     level: int = logging.WARNING, stream: TextIO = sys.stderr
 ) -> logging.Logger:
@@ -54,6 +80,7 @@ def setup_logging(
     Returns:
         The configured logger instance
     """
+    install_userinfo_scrub_record_factory()
     # Configure root logger
     root_logger = logging.getLogger()
     root_logger.setLevel(level)
