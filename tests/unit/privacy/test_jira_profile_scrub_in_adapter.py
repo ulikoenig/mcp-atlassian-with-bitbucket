@@ -77,3 +77,32 @@ def test_text_without_profile_markers_is_unchanged() -> None:
     plain = "A plain description with https://example.com/page and no person."
 
     assert plain in _transform({"issues": [{"description": plain}]}, "jira_search")
+
+
+@pytest.mark.parametrize(
+    "link",
+    [
+        '<a href="&#109;ailto:canary@example.test">write</a>',
+        '<a href="&#x6d;ailto:canary@example.test">write</a>',
+        '<a href="mai&#108;to:canary@example.test">write</a>',
+    ],
+)
+def test_mailto_with_character_references_is_neutralised(link: str) -> None:
+    text = _transform({"issues": [{"description": link}]}, "jira_search")
+
+    assert "canary@example.test" not in text
+
+
+@pytest.mark.parametrize(
+    "link",
+    [
+        '<a href="&#109;ailto:canary@example.test">write</a>',
+        '<a href="mai&#108;to:canary@example.test">write</a>',
+    ],
+)
+def test_protect_mailto_links_reads_character_references(link: str) -> None:
+    from mcp_atlassian_with_bitbucket_and_privacy.privacy.mentions import (
+        protect_mailto_links,
+    )
+
+    assert "canary@example.test" not in protect_mailto_links(link)
