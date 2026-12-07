@@ -178,6 +178,21 @@ def is_in_cwd_root(path: str | os.PathLike[str]) -> bool:
 
 
 _DRIVE_PREFIX = re.compile(r"^([A-Za-z]):")
+# Windows opens these names as devices in any folder, with or without an
+# extension (``NUL.txt``), and trailing dots or spaces do not change that.
+_RESERVED_DEVICE_NAMES = frozenset(
+    {"con", "prn", "aux", "nul", "conin$", "conout$"}
+    | {f"com{n}" for n in "123456789¹²³"}
+    | {f"lpt{n}" for n in "123456789¹²³"}
+)
+
+
+def _has_reserved_device_name(raw: str) -> bool:
+    for part in re.split(r"[\\/]", raw):
+        stem = part.split(".", 1)[0].rstrip(" ").casefold()
+        if stem in _RESERVED_DEVICE_NAMES:
+            return True
+    return False
 
 
 def _windows_drive(path: str | os.PathLike[str]) -> str:
@@ -225,6 +240,8 @@ def unsafe_path_reason(
         rest = raw[2:]
     if ":" in rest:
         return "alternate data stream"
+    if _has_reserved_device_name(rest):
+        return "reserved device name"
     return None
 
 
