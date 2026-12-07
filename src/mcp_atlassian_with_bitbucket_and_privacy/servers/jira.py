@@ -200,6 +200,14 @@ _GET_ISSUE_SECTION_OWNERS: dict[str, tuple[str, str | None]] = {
     "watchers": ("jira_watchers", "jira_get_issue_watchers"),
     "worklogs": (_WORKLOG_TOOLSET, "jira_get_worklog"),
 }
+# Field names of jira_update_issue that perform the operation of another
+# toolset's write tool: field -> (owning toolset, standalone tool name).
+_UPDATE_FIELD_OPERATIONS: dict[str, tuple[str, str]] = {
+    "comment": ("jira_comments", "jira_add_comment"),
+    "worklog": (_WORKLOG_TOOLSET, "jira_add_worklog"),
+    "issuelinks": ("jira_links", "jira_create_issue_link"),
+    "sprint": ("jira_agile", "jira_add_issues_to_sprint"),
+}
 _GET_ISSUE_INCLUDE_ALIASES = {
     "comment": "comments",
     "worklog": "worklogs",
@@ -2946,6 +2954,13 @@ async def update_issue(
         if "status" in all_updates:
             all_updates.pop("status")
             operations_failed.append(f"status: {transition_denied}")
+    # A field that carries another tool's operation follows that tool's
+    # decision as well: a comment or worklog entry, an issue link, a sprint.
+    for field_name, (toolset, tool_name) in _UPDATE_FIELD_OPERATIONS.items():
+        for key in [k for k in all_updates if k.casefold() == field_name]:
+            if reason := _operation_unavailable_reason(ctx, toolset, tool_name):
+                all_updates.pop(key)
+                operations_failed.append(f"{key}: {reason}")
     if comment and comment_denied:
         operations_failed.append(f"comment: {comment_denied}")
         comment = None
