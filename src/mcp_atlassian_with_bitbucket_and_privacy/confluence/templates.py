@@ -1,9 +1,9 @@
 """Module for Confluence template operations."""
 
 from typing import Any, cast
-from urllib.parse import quote
 
 from ..utils.decorators import handle_auth_errors
+from ..utils.urls import path_segment, single_segment_ids
 from .client import ConfluenceClient
 from .pages import PagesMixin
 
@@ -116,12 +116,13 @@ class TemplatesMixin(ConfluenceClient):
             HTTPError: If the API request fails or the template is not found.
             ValueError: If the API response has an unexpected shape.
         """
-        encoded_template_id = quote(template_id, safe="")
+        encoded_template_id = path_segment(template_id)
         return self._get_template_api_response(
             f"/rest/api/template/{encoded_template_id}"
         )
 
     @handle_auth_errors("Confluence API")
+    @single_segment_ids("parent_id")
     def create_page_from_template(
         self,
         space_key: str,

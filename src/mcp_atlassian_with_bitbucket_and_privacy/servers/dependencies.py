@@ -11,6 +11,7 @@ import hashlib
 import logging
 import os
 import threading
+import traceback
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
@@ -40,6 +41,10 @@ from mcp_atlassian_with_bitbucket_and_privacy.servers.async_utils import (
     run_url_check,
 )
 from mcp_atlassian_with_bitbucket_and_privacy.servers.context import MainAppContext
+from mcp_atlassian_with_bitbucket_and_privacy.servers.oauth_proxy import (
+    UPSTREAM_INSTANCE_CLAIM,
+    shares_authorization_domain,
+)
 from mcp_atlassian_with_bitbucket_and_privacy.utils.credential_command import (
     get_resolver,
 )
@@ -57,7 +62,15 @@ from mcp_atlassian_with_bitbucket_and_privacy.utils.ssrf_adapter import (
     is_trusted_for_origins,
     url_origin,
 )
-from mcp_atlassian_with_bitbucket_and_privacy.utils.urls import validate_url_for_ssrf
+from mcp_atlassian_with_bitbucket_and_privacy.utils.url_redaction import (
+    redact_url,
+    scrub_url_userinfo,
+)
+from mcp_atlassian_with_bitbucket_and_privacy.utils.urls import (
+    URL_REFUSED_MESSAGE,
+    loggable_refusal,
+    validate_url_for_ssrf,
+)
 
 if TYPE_CHECKING:
     from mcp_atlassian_with_bitbucket_and_privacy.confluence.config import (
@@ -756,11 +769,20 @@ def _create_and_validate(
                         "failed validation",
                         exc_info=True,
                     )
+        # Library errors can echo a proxy URL with userinfo; scrub the text and
+        # the traceback before they reach the log or the MCP client.
+        detail = scrub_url_userinfo(str(e))
         logger.error(
-            f"{fn_name}: Failed to create/validate {auth_desc} {spec.name}Fetcher: {e}",
-            exc_info=True,
+            "%s: Failed to create/validate %s %sFetcher: %s\n%s",
+            fn_name,
+            auth_desc,
+            spec.name,
+            detail,
+            scrub_url_userinfo("".join(traceback.format_exception(e))),
         )
-        raise ValueError(f"Invalid {auth_desc} {spec.name} token or configuration: {e}")
+        raise ValueError(
+            f"Invalid {auth_desc} {spec.name} token or configuration: {detail}"
+        ) from None
 
 
 async def _validate_for_request(
@@ -822,6 +844,45 @@ def _resolve_oauth_access_token(fallback_token: str, service: str) -> str:
     return fallback_token
 
 
+_PROXY_CREDENTIAL_REFUSED_MESSAGE = (
+    "The OAuth proxy token for this session belongs to a different "
+    "authorization domain than the {service} service, so it is not sent there. "
+    "Use a credential issued by the {service} service."
+)
+
+
+def _oauth_proxy_upstream() -> tuple[bool, str | None]:
+    """Tell whether the request was authenticated by the OAuth proxy.
+
+    Returns:
+        ``(True, upstream_instance_url)`` when an OAuth provider authenticated
+        the request. The URL is None if the provider did not record which
+        instance issued the token. ``(False, None)`` when no provider is
+        attached or the request is not authenticated through one.
+    """
+    try:
+        access_token = get_access_token()
+    except (RuntimeError, LookupError):
+        return False, None
+    if not access_token or not getattr(access_token, "token", None):
+        return False, None
+    claims = getattr(access_token, "claims", None)
+    upstream = claims.get(UPSTREAM_INSTANCE_CLAIM) if isinstance(claims, dict) else None
+    return True, upstream if isinstance(upstream, str) and upstream else None
+
+
+def _oauth_destination_url(config: JiraConfig | ConfluenceConfig) -> str:
+    """Return the host that receives the OAuth bearer of ``config``.
+
+    Mirrors the clients: Data Center OAuth talks to the configured URL, Cloud
+    OAuth to the ``api.atlassian.com`` gateway whatever the configured URL.
+    """
+    oauth_cfg = getattr(config, "oauth_config", None)
+    if getattr(oauth_cfg, "is_data_center", False) is True:
+        return str(config.url)
+    return "https://api.atlassian.com"
+
+
 def _make_ssrf_safe_hook(
     validate_fn: Callable[[str], str | None],
 ) -> Callable[..., Any]:
@@ -844,7 +905,8 @@ def _make_ssrf_safe_hook(
             error = validate_fn(redirect_url)
             if error:
                 response.close()
-                raise ValueError(f"Redirect blocked (SSRF): {error}")
+                logger.warning("Redirect blocked (SSRF): %s", loggable_refusal(error))
+                raise ValueError(f"Redirect blocked (SSRF): {URL_REFUSED_MESSAGE}")
         return response
 
     return hook
@@ -1100,7 +1162,7 @@ async def _get_fetcher(ctx: Context, spec: _ServiceSpec) -> Any:
         ):
             logger.info(
                 f"Creating header-based {spec.name}Fetcher "
-                f"with URL: {url_header_val} and PAT token"
+                f"with URL: {redact_url(url_header_val)} and PAT token"
             )
             header_config = spec.config_class(
                 url=url_header_val,
@@ -1164,10 +1226,22 @@ async def _get_fetcher(ctx: Context, spec: _ServiceSpec) -> Any:
 
             global_config = _get_global_config(ctx, spec)
 
+            # With an OAuth provider attached, the bearer is the proxy's own
+            # token and the upstream token comes from the auth context. Neither
+            # may leave for a host outside the upstream's authorization domain.
+            proxied, proxy_upstream = (
+                _oauth_proxy_upstream() if user_auth_type == "oauth" else (False, None)
+            )
+
             # Disambiguate Bearer tokens: OAuth vs PAT (#892)
             resolved_auth_type = _resolve_bearer_auth_type(
                 global_config, user_auth_type, user_cloud_id
             )
+            if proxied and resolved_auth_type != "oauth":
+                # Reclassifying the proxy's JWT as a PAT would send it as-is.
+                raise ValueError(
+                    _PROXY_CREDENTIAL_REFUSED_MESSAGE.format(service=spec.name)
+                )
 
             credentials = {
                 "user_email_context": user_email,
@@ -1191,6 +1265,17 @@ async def _get_fetcher(ctx: Context, spec: _ServiceSpec) -> Any:
                 credentials=credentials,
                 cloud_id=user_cloud_id,
             )
+            if proxied and not shares_authorization_domain(
+                proxy_upstream, _oauth_destination_url(user_config)
+            ):
+                logger.warning(
+                    "Refusing to send the OAuth proxy token to the %s service: "
+                    "it is outside the proxy upstream's authorization domain.",
+                    spec.name,
+                )
+                raise ValueError(
+                    _PROXY_CREDENTIAL_REFUSED_MESSAGE.format(service=spec.name)
+                )
             return await _validate_for_request(
                 request,
                 spec,
@@ -1300,11 +1385,21 @@ async def _get_fetcher(ctx: Context, spec: _ServiceSpec) -> Any:
                         # 503; the tool error carries the same retry text.
                         raise ValueError(URL_CHECK_BUSY_MESSAGE) from exc
                     if ssrf_error:
-                        error_msg = f"Forbidden: Invalid {spec.name} URL - {ssrf_error}"
+                        logger.warning(
+                            "Refused %s URL from %s header: %s",
+                            spec.name,
+                            spec.url_header,
+                            loggable_refusal(ssrf_error),
+                        )
+                        error_msg = (
+                            f"Forbidden: Invalid {spec.name} URL - "
+                            f"{URL_REFUSED_MESSAGE}"
+                        )
                         raise ValueError(error_msg)
                     logger.debug(
                         f"{fn_name}: Using per-request {spec.name} URL "
-                        f"from {spec.url_header} header: {url_from_header}"
+                        f"from {spec.url_header} header: "
+                        f"{redact_url(url_from_header)}"
                     )
                     global_config_fallback = dataclasses.replace(
                         global_config_fallback, url=url_from_header
@@ -1406,7 +1501,8 @@ async def get_bitbucket_fetcher(ctx: Context) -> BitbucketClient:
 
         if bb_url and bb_token:
             logger.info(
-                f"{fn_name}: Creating header-based BitbucketClient with URL: {bb_url}"
+                f"{fn_name}: Creating header-based BitbucketClient with URL: "
+                f"{redact_url(bb_url)}"
             )
             header_config = BitbucketConfig(
                 url=bb_url,

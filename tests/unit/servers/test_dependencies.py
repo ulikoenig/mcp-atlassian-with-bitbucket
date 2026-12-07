@@ -5,7 +5,7 @@ from __future__ import annotations
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from starlette.datastructures import Headers
@@ -34,6 +34,9 @@ from mcp_atlassian_with_bitbucket_and_privacy.servers.dependencies import (
     get_bitbucket_fetcher,
     get_confluence_fetcher,
     get_jira_fetcher,
+)
+from mcp_atlassian_with_bitbucket_and_privacy.servers.oauth_proxy import (
+    UPSTREAM_INSTANCE_CLAIM,
 )
 from mcp_atlassian_with_bitbucket_and_privacy.utils.oauth import (
     BYOAccessTokenOAuthConfig,
@@ -180,6 +183,12 @@ def auth_scenarios():
             "credential_key": "personal_access_token",
         },
     }
+
+
+def _proxy_access_token(token, upstream="https://test.atlassian.net"):
+    """Access token as the OAuth proxy provider returns it for a request."""
+    claims = {UPSTREAM_INSTANCE_CLAIM: upstream} if upstream else {}
+    return SimpleNamespace(token=token, claims=claims)
 
 
 def _create_user_credentials(auth_type, token, email="user@example.com"):
@@ -1031,7 +1040,7 @@ class TestGetJiraFetcher:
         scenario["token"] = "state-token"
         _setup_mock_request_state(mock_request, scenario)
         mock_get_http_request.return_value = mock_request
-        mock_get_access_token.return_value = SimpleNamespace(token="upstream-token")
+        mock_get_access_token.return_value = _proxy_access_token("upstream-token")
 
         app_context = config_factory.create_app_context(
             jira_config=config_factory.create_jira_config(auth_type="oauth")
@@ -1881,7 +1890,7 @@ class TestGetConfluenceFetcher:
         scenario["token"] = "state-token"
         _setup_mock_request_state(mock_request, scenario)
         mock_get_http_request.return_value = mock_request
-        mock_get_access_token.return_value = SimpleNamespace(token="upstream-token")
+        mock_get_access_token.return_value = _proxy_access_token("upstream-token")
 
         app_context = config_factory.create_app_context(
             confluence_config=config_factory.create_confluence_config(auth_type="oauth")
@@ -3369,6 +3378,66 @@ class TestUnauthenticatedGlobalFallbackRegression:
         fetcher_class.assert_not_called()
 
     @pytest.mark.security_regression
+    @pytest.mark.parametrize(
+        ("service", "getter"),
+        [("Jira", get_jira_fetcher), ("Confluence", get_confluence_fetcher)],
+    )
+    @pytest.mark.parametrize("resolver", ["internal", "missing"])
+    async def test_external_auth_refused_url_reveals_no_dns_answer(
+        self,
+        service,
+        getter,
+        resolver,
+        mock_context,
+        mock_request,
+        config_factory,
+        monkeypatch,
+    ) -> None:
+        """A refused external-auth URL gets one message, whatever DNS says."""
+        import socket
+
+        from mcp_atlassian_with_bitbucket_and_privacy.utils import urls
+
+        def fake_getaddrinfo(host, *args, **kwargs):
+            if resolver == "missing":
+                raise socket.gaierror(-2, "Name or service not known")
+            return [(2, 1, 6, "", ("127.0.0.1", 0))]
+
+        monkeypatch.setattr(urls.socket, "getaddrinfo", fake_getaddrinfo)
+        monkeypatch.setenv("MCP_ALLOWED_URL_DOMAINS", "corp.example.com")
+        _setup_mock_request_state(mock_request)
+        # "internal": allowlisted name that resolves to loopback (refused after
+        # the lookup). "missing": a name outside the allowlist (refused before).
+        host = "dc.corp.example.com" if resolver == "internal" else "gone.other.test"
+        mock_request.headers = Headers(
+            {f"x-atlassian-{service.lower()}-url": f"https://{host}"}
+        )
+        if service == "Jira":
+            config = config_factory.create_jira_config(auth_type="external", url="")
+            app_context = config_factory.create_app_context(jira_config=config)
+        else:
+            config = config_factory.create_confluence_config(
+                auth_type="external", url=""
+            )
+            app_context = config_factory.create_app_context(confluence_config=config)
+        _setup_mock_context(mock_context, app_context)
+
+        with (
+            patch(
+                "mcp_atlassian_with_bitbucket_and_privacy.servers.dependencies.get_http_request",
+                return_value=mock_request,
+            ),
+            pytest.raises(ValueError) as excinfo,
+        ):
+            await getter(mock_context)
+
+        assert str(excinfo.value) == (
+            f"Forbidden: Invalid {service} URL - the URL is not allowed"
+        )
+        assert "127.0.0.1" not in str(excinfo.value)
+        assert host not in str(excinfo.value)
+
+    @pytest.mark.security_regression
     @patch(
         "mcp_atlassian_with_bitbucket_and_privacy.servers.dependencies.get_http_request"
     )
@@ -3746,3 +3815,361 @@ def test_operator_policy_from_env_matches_from_env(config_class, monkeypatch):
     assert set(fallback) == set(config_class.OPERATOR_POLICY_FIELDS)
     for name, value in fallback.items():
         assert getattr(from_env, name) == value, name
+
+
+_FETCHER_MODULE = "mcp_atlassian_with_bitbucket_and_privacy.servers.dependencies"
+
+
+def _dc_oauth_config(base_url):
+    return OAuthConfig(
+        client_id="",
+        client_secret="",
+        redirect_uri="",
+        scope="",
+        access_token="",
+        cloud_id=None,
+        base_url=base_url,
+    )
+
+
+class TestOAuthProxyTokenStaysWithUpstream:
+    """The proxy's tokens only go to a host that shares the upstream's domain."""
+
+    @pytest.fixture
+    def run(self, mock_context, mock_request, config_factory):
+        """Call a real fetcher dependency under an OAuth proxy session."""
+
+        async def _run(
+            service,
+            service_config,
+            upstream,
+            *,
+            token_present=True,
+            cloud_id=None,
+        ):
+            scenario = {
+                "auth_type": "oauth",
+                "token": "proxy-jwt",
+                "email": "user@example.com",
+            }
+            _setup_mock_request_state(mock_request, scenario)
+            mock_request.state.user_atlassian_cloud_id = cloud_id
+            kwargs = {f"{service}_config": service_config}
+            _setup_mock_context(
+                mock_context, config_factory.create_app_context(**kwargs)
+            )
+            fetcher_class = JiraFetcher if service == "jira" else ConfluenceFetcher
+            getter = get_jira_fetcher if service == "jira" else get_confluence_fetcher
+            token = (
+                _proxy_access_token("upstream-token", upstream)
+                if token_present
+                else None
+            )
+            with (
+                patch(f"{_FETCHER_MODULE}.get_http_request") as http_request,
+                patch(f"{_FETCHER_MODULE}.get_access_token") as access_token,
+                patch(f"{_FETCHER_MODULE}.{fetcher_class.__name__}") as built,
+            ):
+                http_request.return_value = mock_request
+                access_token.return_value = token
+                built.return_value = _create_mock_fetcher(fetcher_class)
+                try:
+                    await getter(mock_context)
+                except ValueError as exc:
+                    return built, str(exc)
+                return built, None
+
+        return _run
+
+    @pytest.mark.parametrize(
+        ("service", "config_name", "upstream"),
+        [
+            # Jira DC issued the token; Confluence DC is another application.
+            ("confluence", "dc_confluence", "https://jira.example.com"),
+            ("jira", "dc_jira", "https://confluence.example.com"),
+            # Same host, other context path: another application.
+            ("confluence", "dc_confluence_path", "https://jira.example.com/jira"),
+            # Atlassian Cloud token for an on-premises host.
+            ("confluence", "dc_confluence", "https://acme.atlassian.net"),
+            # A Data Center token for the Cloud gateway.
+            ("jira", "cloud_jira", "https://jira.example.com"),
+            # A Bitbucket Cloud token for Atlassian Cloud.
+            ("jira", "cloud_jira", "https://bitbucket.org"),
+        ],
+    )
+    async def test_token_is_not_sent_to_another_domain(
+        self, run, config_factory, service, config_name, upstream
+    ):
+        configs = {
+            "dc_confluence": config_factory.create_confluence_config(
+                auth_type="oauth",
+                url="https://confluence.example.com",
+                oauth_config=_dc_oauth_config("https://confluence.example.com"),
+            ),
+            "dc_confluence_path": config_factory.create_confluence_config(
+                auth_type="oauth",
+                url="https://jira.example.com/confluence",
+                oauth_config=_dc_oauth_config("https://jira.example.com/confluence"),
+            ),
+            "dc_jira": config_factory.create_jira_config(
+                auth_type="oauth",
+                url="https://jira.example.com",
+                oauth_config=_dc_oauth_config("https://jira.example.com"),
+            ),
+            "cloud_jira": config_factory.create_jira_config(auth_type="oauth"),
+        }
+
+        built, error = await run(service, configs[config_name], upstream)
+
+        assert error is not None
+        assert "authorization domain" in error
+        assert "proxy-jwt" not in error
+        assert "upstream-token" not in error
+        built.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("service", "config_name", "upstream"),
+        [
+            ("jira", "dc_jira", "https://jira.example.com"),
+            ("jira", "dc_jira", "https://JIRA.example.com:443/"),
+            ("confluence", "dc_confluence", "https://confluence.example.com"),
+            ("jira", "cloud_jira", "https://test.atlassian.net"),
+            # Atlassian Cloud sites share one authorization domain.
+            ("jira", "cloud_jira", "https://other.atlassian.net"),
+            ("confluence", "cloud_confluence", "https://test.atlassian.net"),
+        ],
+    )
+    async def test_token_is_sent_to_the_upstream_domain(
+        self, run, config_factory, service, config_name, upstream
+    ):
+        configs = {
+            "dc_confluence": config_factory.create_confluence_config(
+                auth_type="oauth",
+                url="https://confluence.example.com",
+                oauth_config=_dc_oauth_config("https://confluence.example.com"),
+            ),
+            "dc_jira": config_factory.create_jira_config(
+                auth_type="oauth",
+                url="https://jira.example.com",
+                oauth_config=_dc_oauth_config("https://jira.example.com"),
+            ),
+            "cloud_jira": config_factory.create_jira_config(auth_type="oauth"),
+            "cloud_confluence": config_factory.create_confluence_config(
+                auth_type="oauth"
+            ),
+        }
+
+        built, error = await run(service, configs[config_name], upstream)
+
+        assert error is None
+        built.assert_called_once()
+        sent = built.call_args[1]["config"].oauth_config.access_token
+        assert sent == "upstream-token"
+
+    @pytest.mark.parametrize("service", ["jira", "confluence"])
+    async def test_proxy_jwt_is_never_sent_as_a_pat(self, run, config_factory, service):
+        """A service without OAuth config must not receive the proxy's JWT."""
+        if service == "jira":
+            config = config_factory.create_jira_config(auth_type="pat")
+        else:
+            config = config_factory.create_confluence_config(auth_type="pat")
+
+        built, error = await run(service, config, "https://test.atlassian.net")
+
+        assert error is not None
+        assert "authorization domain" in error
+        assert "proxy-jwt" not in error
+        built.assert_not_called()
+
+    async def test_session_without_a_recorded_upstream_is_refused(
+        self, run, config_factory
+    ):
+        built, error = await run(
+            "jira", config_factory.create_jira_config(auth_type="oauth"), None
+        )
+
+        assert error is not None
+        assert "authorization domain" in error
+        built.assert_not_called()
+
+    async def test_cloud_id_header_cannot_send_a_dc_upstream_token_to_the_cloud(
+        self, run, config_factory
+    ):
+        """A per-request Cloud ID sends a Cloud service's token to the gateway."""
+        config = config_factory.create_jira_config(auth_type="oauth")
+
+        built, error = await run(
+            "jira", config, "https://jira.example.com", cloud_id="some-cloud-id"
+        )
+
+        assert error is not None
+        assert "authorization domain" in error
+        built.assert_not_called()
+
+    async def test_without_a_proxy_session_the_bearer_is_used_as_before(
+        self, run, config_factory
+    ):
+        """Without an OAuth provider the caller's own bearer is not restricted."""
+        built, error = await run(
+            "confluence",
+            config_factory.create_confluence_config(
+                auth_type="oauth",
+                url="https://confluence.example.com",
+                oauth_config=_dc_oauth_config("https://confluence.example.com"),
+            ),
+            None,
+            token_present=False,
+        )
+
+        assert error is None
+        sent = built.call_args[1]["config"].oauth_config.access_token
+        assert sent == "proxy-jwt"
+
+
+_PACKAGE_LOGGER = "mcp-atlassian-with-bitbucket-and-privacy"
+
+
+class TestHeaderUrlLogsCarryNoSecrets:
+    """Logs of a request-supplied URL hold no userinfo, address or token."""
+
+    _URL = "https://urluser:" + "urlpass@victim-dc.example:8443/jira"
+    _SECRETS = ("urluser", "urlpass", "127.0.0.1", "tok-secret-value")
+
+    def _assert_clean(self, caplog) -> None:
+        for secret in self._SECRETS:
+            assert secret not in caplog.text, secret
+        for record in caplog.records:
+            for secret in self._SECRETS:
+                assert secret not in record.getMessage(), secret
+
+    @pytest.mark.parametrize("service", ["Jira", "Confluence"])
+    async def test_header_pat_creation_log(
+        self, service, mock_context, mock_request, config_factory, monkeypatch, caplog
+    ):
+        import logging
+
+        monkeypatch.delenv("MCP_ALLOWED_URL_DOMAINS", raising=False)
+        mock_request.state = _HeaderPatState(
+            {
+                f"X-Atlassian-{service}-Url": self._URL,
+                f"X-Atlassian-{service}-Personal-Token": "tok-secret-value",
+            }
+        )
+        mock_context.request_context.lifespan_context = {}
+        fetcher_cls = JiraFetcher if service == "Jira" else ConfluenceFetcher
+        getter = get_jira_fetcher if service == "Jira" else get_confluence_fetcher
+        with (
+            caplog.at_level(logging.DEBUG, logger=_PACKAGE_LOGGER),
+            patch(
+                "mcp_atlassian_with_bitbucket_and_privacy.servers.dependencies.get_http_request",
+                return_value=mock_request,
+            ),
+            patch(
+                f"mcp_atlassian_with_bitbucket_and_privacy.servers.dependencies.{fetcher_cls.__name__}",
+                return_value=_create_mock_fetcher(fetcher_cls),
+            ),
+        ):
+            await getter(mock_context)
+
+        assert "victim-dc.example" in caplog.text
+        self._assert_clean(caplog)
+
+    async def test_bitbucket_header_creation_log(
+        self, mock_context, monkeypatch, caplog
+    ):
+        import logging
+
+        from mcp_atlassian_with_bitbucket_and_privacy.servers import dependencies
+
+        request = Request({"type": "http", "state": {}})
+        request.state.atlassian_service_headers = {
+            "X-Atlassian-Bitbucket-Url": "https://urluser:" + "urlpass@bb.example:7990",
+            "X-Atlassian-Bitbucket-Personal-Token": "tok-secret-value",
+        }
+        monkeypatch.setattr(dependencies, "get_http_request", lambda: request)
+        client = MagicMock()
+        monkeypatch.setattr(
+            dependencies, "BitbucketClient", MagicMock(return_value=client)
+        )
+        mock_context.request_context.lifespan_context = {}
+
+        with caplog.at_level(logging.DEBUG, logger=_PACKAGE_LOGGER):
+            assert await get_bitbucket_fetcher(mock_context) is client
+
+        assert "bb.example" in caplog.text
+        self._assert_clean(caplog)
+
+    @pytest.mark.security_regression
+    @pytest.mark.parametrize(
+        ("service", "getter"),
+        [("Jira", get_jira_fetcher), ("Confluence", get_confluence_fetcher)],
+    )
+    @pytest.mark.parametrize("accepted", [False, True])
+    async def test_external_auth_url_logs(
+        self,
+        service,
+        getter,
+        accepted,
+        mock_context,
+        mock_request,
+        config_factory,
+        monkeypatch,
+        caplog,
+    ):
+        import logging
+        import socket
+
+        from mcp_atlassian_with_bitbucket_and_privacy.utils import urls
+
+        def fake_getaddrinfo(host, *args, **kwargs):
+            return [(2, 1, 6, "", ("127.0.0.1", 0))]
+
+        monkeypatch.setattr(urls.socket, "getaddrinfo", fake_getaddrinfo)
+        monkeypatch.setenv("MCP_ALLOWED_URL_DOMAINS", "corp.example.com")
+        _setup_mock_request_state(mock_request)
+        host = "dc.corp.example.com"
+        mock_request.headers = Headers(
+            {
+                f"x-atlassian-{service.lower()}-url": (
+                    "https://urluser:" + f"urlpass@{host}/x"
+                ),
+                "authorization": "Bearer tok-secret-value",
+            }
+        )
+        if service == "Jira":
+            config = config_factory.create_jira_config(auth_type="external", url="")
+            app_context = config_factory.create_app_context(jira_config=config)
+        else:
+            config = config_factory.create_confluence_config(
+                auth_type="external", url=""
+            )
+            app_context = config_factory.create_app_context(confluence_config=config)
+        _setup_mock_context(mock_context, app_context)
+        dependencies_path = (
+            "mcp_atlassian_with_bitbucket_and_privacy.servers.dependencies"
+        )
+        patches = [
+            patch(f"{dependencies_path}.get_http_request", return_value=mock_request)
+        ]
+        if accepted:
+            patches += [
+                patch(
+                    f"{dependencies_path}.run_url_check", AsyncMock(return_value=None)
+                ),
+                patch(f"{dependencies_path}._global_fetcher", AsyncMock()),
+            ]
+        with caplog.at_level(logging.DEBUG, logger=_PACKAGE_LOGGER):
+            for item in patches:
+                item.start()
+            try:
+                if accepted:
+                    await getter(mock_context)
+                else:
+                    with pytest.raises(ValueError):
+                        await getter(mock_context)
+            finally:
+                for item in patches:
+                    item.stop()
+
+        assert socket is not None
+        self._assert_clean(caplog)

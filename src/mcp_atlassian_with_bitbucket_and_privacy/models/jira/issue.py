@@ -26,6 +26,7 @@ from ..constants import (
     JIRA_DEFAULT_KEY,
 )
 from .adf import adf_to_text
+from .changelog_identity import mark_identity_changelogs
 from .comment import JiraComment
 from .common import (
     JiraAttachment,
@@ -133,6 +134,23 @@ def normalize_field_name(name: str) -> str:
     return " ".join(name.lower().split())
 
 
+_USER_OBJECT_KEYS = frozenset(
+    {"accountId", "accountType", "emailAddress", "displayName", "avatarUrls"}
+)
+
+
+def _holds_user_object(value: Any) -> bool:
+    """Return True if a custom field value is, or lists, a Jira user object."""
+    if isinstance(value, list):
+        return any(_holds_user_object(item) for item in value)
+    if not isinstance(value, dict):
+        return False
+    if _USER_OBJECT_KEYS.intersection(value):
+        return True
+    link = value.get("self")
+    return isinstance(link, str) and "/user?" in link
+
+
 def field_metadata_kinds(fields: Iterable[Any]) -> dict[str, FieldKind]:
     """Map custom field ids and names to their changelog check, from field metadata.
 
@@ -141,7 +159,7 @@ def field_metadata_kinds(fields: Iterable[Any]) -> dict[str, FieldKind]:
 
     Returns:
         Lower-cased field id and name to "issue", "drop" or "plain"; fields of
-        app types that are not known are left out.
+        app types that are not known (and not of the number type) are left out.
     """
     kinds: dict[str, FieldKind] = {}
     for field in fields:
@@ -153,6 +171,9 @@ def field_metadata_kinds(fields: Iterable[Any]) -> dict[str, FieldKind]:
         if kind is None and schema.get("type") == "issuelinks":
             kind = "issue"
         if kind is None and _custom_type_is_plain(custom):
+            kind = "plain"
+        if kind is None and schema.get("type") == "number":
+            # A number field, of an app too, holds a number and no issue.
             kind = "plain"
         if kind is None:
             continue
@@ -1081,6 +1102,14 @@ class JiraIssue(ApiModel, TimestampMixin):
             issue.restrict_references(
                 allowed_projects, kwargs.get("changelog_field_kinds")
             )
+        if changelogs and is_identity_privacy_runtime_active():
+            # The privacy guard needs to know which changed fields hold a
+            # person; the simplified item no longer carries the field id.
+            identity_kinds = kwargs.get("changelog_identity_kinds")
+            mark_identity_changelogs(
+                changelogs,
+                identity_kinds() if callable(identity_kinds) else None,
+            )
         return issue
 
     def restrict_references(
@@ -1437,10 +1466,16 @@ class JiraIssue(ApiModel, TimestampMixin):
             if is_identity_privacy_runtime_active()
             else None
         )
+        raw_value = field_data.get("value")
+        # Without a schema a user object must not be flattened to its login: the
+        # adapter could not tell that string from text. Keep it for detection.
+        preserve_identity = identity_schema is not None or (
+            is_identity_privacy_runtime_active() and _holds_user_object(raw_value)
+        )
         output: dict[str, Any] = {
             "value": self._process_custom_field_value(
-                field_data.get("value"),
-                preserve_identity=identity_schema is not None,
+                raw_value,
+                preserve_identity=preserve_identity,
             )
         }
         if "name" in field_data:

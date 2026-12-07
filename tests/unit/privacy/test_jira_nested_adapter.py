@@ -92,7 +92,7 @@ def test_service_desk_participants_and_on_behalf_user() -> None:
 
     assert result["on_behalf_user"].startswith("pid:v1:")
     assert result["request_participants"][0].startswith("pid:v1:")
-    assert result["request_participants"][1] == "service-account"
+    assert result["request_participants"][1].startswith("pid:v1:")
     assert result["requestParticipants"][0]["name"].startswith("pid:v1:")
 
 
@@ -113,7 +113,7 @@ def test_development_authors_reviewers_and_approved_by() -> None:
     pull_request = result["pullRequests"][0]
     assert pull_request["author"].startswith("pid:v1:")
     assert pull_request["reviewers"][0].startswith("pid:v1:")
-    assert pull_request["reviewers"][1] == "service-account"
+    assert pull_request["reviewers"][1].startswith("pid:v1:")
     assert pull_request["approved_by"][0].startswith("pid:v1:")
     assert result["commits"][0]["author"].startswith("pid:v1:")
     assert "CANARY" not in str(result)

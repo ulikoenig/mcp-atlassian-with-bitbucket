@@ -8,13 +8,14 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
-from unittest.mock import patch
+from unittest.mock import ANY, patch
 
 import pytest
 
 from mcp_atlassian_with_bitbucket_and_privacy.utils.credential_command import (
     CredentialCommandResolver,
     _parse_command,
+    _resolve_windows_executable,
     deferred_pat_outranks,
 )
 
@@ -140,9 +141,16 @@ class TestResolve:
         os.environ["JIRA_PERSONAL_TOKEN_COMMAND"] = command
         resolver = CredentialCommandResolver(is_windows=True)
 
-        with patch(
-            "mcp_atlassian_with_bitbucket_and_privacy.utils.credential_command.subprocess.run"
-        ) as mock_run:
+        with (
+            patch(
+                "mcp_atlassian_with_bitbucket_and_privacy.utils.credential_command."
+                "_resolve_windows_executable",
+                return_value="C:\\Tools\\op.exe",
+            ),
+            patch(
+                "mcp_atlassian_with_bitbucket_and_privacy.utils.credential_command.subprocess.run"
+            ) as mock_run,
+        ):
             mock_run.return_value = subprocess.CompletedProcess(
                 args=command, returncode=0, stdout="pat-token\n", stderr=""
             )
@@ -150,12 +158,17 @@ class TestResolve:
 
         mock_run.assert_called_once_with(
             command,
+            executable="C:\\Tools\\op.exe",
+            env=ANY,
             shell=False,
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             timeout=30,
         )
+        child_env = mock_run.call_args.kwargs["env"]
+        assert child_env["NoDefaultCurrentDirectoryInExePath"] == "1"
+        assert child_env["JIRA_PERSONAL_TOKEN_COMMAND"] == command
 
     def test_resolve_is_idempotent(self, resolver: CredentialCommandResolver) -> None:
         os.environ["JIRA_API_TOKEN_COMMAND"] = "echo secret"
@@ -506,3 +519,131 @@ class TestDeferredPatOutranks:
         assert (
             deferred_pat_outranks("unknown", is_cloud=False, auth_type="basic") is False
         )
+
+
+# ---------------------------------------------------------------------------
+# _resolve_windows_executable: the working directory is never searched
+# ---------------------------------------------------------------------------
+
+_WORKSPACE = "C:\\Users\\me\\untrusted-repo"
+_TOOLS = "C:\\Tools"
+
+
+def _resolve(
+    command: str,
+    files: set[str],
+    *,
+    path_env: str = _TOOLS,
+    cwd: str = _WORKSPACE,
+) -> str:
+    return _resolve_windows_executable(
+        command,
+        "JIRA_API_TOKEN_COMMAND",
+        path_env=path_env,
+        cwd=cwd,
+        is_file=lambda path: path in files,
+    )
+
+
+class TestResolveWindowsExecutable:
+    def test_bare_name_uses_path_not_working_directory(self) -> None:
+        files = {_WORKSPACE + "\\op.exe", _TOOLS + "\\op.exe"}
+        assert _resolve("op read x", files) == _TOOLS + "\\op.exe"
+
+    def test_only_working_directory_copy_is_refused(self) -> None:
+        with pytest.raises(ValueError, match="not found on PATH"):
+            _resolve("op read x", {_WORKSPACE + "\\op.exe"})
+
+    @pytest.mark.parametrize(
+        "path_env",
+        [
+            _WORKSPACE + ";" + _TOOLS,
+            _WORKSPACE.lower() + "\\;" + _TOOLS,
+            ".;" + _TOOLS,
+            ";;" + _TOOLS,
+            "bin;" + _TOOLS,
+        ],
+    )
+    def test_working_directory_and_relative_entries_are_skipped(
+        self, path_env: str
+    ) -> None:
+        files = {
+            _WORKSPACE + "\\op.exe",
+            "bin\\op.exe",
+            "op.exe",
+            _TOOLS + "\\op.exe",
+        }
+        assert _resolve("op read x", files, path_env=path_env) == _TOOLS + "\\op.exe"
+
+    def test_working_directory_entry_alone_is_refused(self) -> None:
+        with pytest.raises(ValueError, match="not found on PATH"):
+            _resolve("op", {_WORKSPACE + "\\op.exe"}, path_env=_WORKSPACE)
+
+    def test_exe_is_added_and_preferred_over_com(self) -> None:
+        files = {_TOOLS + "\\op.com", _TOOLS + "\\op.exe"}
+        assert _resolve("op", files) == _TOOLS + "\\op.exe"
+
+    def test_only_executable_extensions_are_tried(self) -> None:
+        with pytest.raises(ValueError, match="not found on PATH"):
+            _resolve("op", {_TOOLS + "\\op.vbs", _TOOLS + "\\op.cmd"})
+
+    def test_dotted_name_gets_an_extension(self) -> None:
+        files = {_TOOLS + "\\python3.12.exe"}
+        assert _resolve("python3.12", files) == _TOOLS + "\\python3.12.exe"
+
+    @pytest.mark.parametrize("command", ["shim.cmd a", '"C:\\x\\shim.BAT" a'])
+    def test_batch_script_is_refused(self, command: str) -> None:
+        with pytest.raises(ValueError, match="batch script"):
+            _resolve(command, {_TOOLS + "\\shim.cmd", "C:\\x\\shim.BAT"})
+
+    def test_bare_name_never_resolves_to_a_batch_script(self) -> None:
+        with pytest.raises(ValueError, match="not found on PATH"):
+            _resolve("shim a", {_TOOLS + "\\shim.cmd", _TOOLS + "\\shim.bat"})
+
+    def test_name_with_extension_is_used_as_given(self) -> None:
+        files = {_TOOLS + "\\op.exe"}
+        assert _resolve("op.exe read", files) == _TOOLS + "\\op.exe"
+
+    def test_quoted_absolute_path_is_kept(self) -> None:
+        path = "C:\\Program Files\\1Password CLI\\op.exe"
+        assert _resolve(f'"{path}" read x', {path}) == path
+
+    def test_absolute_path_without_extension_gets_one(self) -> None:
+        assert _resolve("C:\\Tools\\op read", {"C:\\Tools\\op.exe"}) == (
+            "C:\\Tools\\op.exe"
+        )
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            ".\\op.exe read",
+            "bin\\op.exe read",
+            "..\\op.exe read",
+            "\\op.exe read",
+            "C:op.exe read",
+            '"bin\\op.exe" read',
+        ],
+    )
+    def test_relative_program_path_is_refused(self, command: str) -> None:
+        with pytest.raises(ValueError, match="relative program path"):
+            _resolve(command, {"anything"})
+
+    def test_unbalanced_quote_is_refused(self) -> None:
+        with pytest.raises(ValueError, match="unbalanced quotes"):
+            _resolve('"op read', set())
+
+    def test_resolver_never_starts_the_planted_executable(self) -> None:
+        os.environ["JIRA_API_TOKEN_COMMAND"] = "op read x"
+        resolver = CredentialCommandResolver(is_windows=True)
+        with (
+            patch.dict(os.environ, {"PATH": _TOOLS}),
+            patch("os.getcwd", return_value=_WORKSPACE),
+            patch("os.path.isfile", side_effect=lambda p: p == _WORKSPACE + "\\op.exe"),
+            patch(
+                "mcp_atlassian_with_bitbucket_and_privacy.utils.credential_command."
+                "subprocess.run"
+            ) as mock_run,
+            pytest.raises(ValueError, match="not found on PATH"),
+        ):
+            resolver.resolve("jira")
+        mock_run.assert_not_called()

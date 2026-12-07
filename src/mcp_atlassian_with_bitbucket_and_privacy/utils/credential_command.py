@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import logging
+import ntpath
 import os
 import shlex
 import subprocess
 import threading
+from collections.abc import Callable
+from typing import Any
 
 from mcp_atlassian_with_bitbucket_and_privacy.utils.urls import is_atlassian_cloud_url
 
@@ -72,6 +75,107 @@ def _parse_command(
     if not arguments:
         raise ValueError(empty_message)
     return arguments
+
+
+_EXECUTABLE_EXTENSIONS = (".exe", ".com")
+_SCRIPT_EXTENSIONS = (".bat", ".cmd")
+
+
+def _is_windows_absolute(path: str) -> bool:
+    """Check for a drive-qualified or UNC path that does not depend on the cwd."""
+    drive, rest = ntpath.splitdrive(path)
+    return bool(drive) and rest.startswith(("\\", "/"))
+
+
+def _windows_program(command: str, command_var: str) -> str:
+    """Return the program token that ``CreateProcess`` takes from *command*."""
+    stripped = command.lstrip()
+    if stripped.startswith('"'):
+        end = stripped.find('"', 1)
+        if end == -1:
+            message = f"Credential command in {command_var} has unbalanced quotes"
+            raise ValueError(message)
+        return stripped[1:end]
+    return stripped.split(None, 1)[0]
+
+
+def _resolve_windows_executable(
+    command: str,
+    command_var: str,
+    *,
+    path_env: str,
+    cwd: str,
+    is_file: Callable[[str], bool],
+) -> str:
+    """Resolve the program of a Windows credential command without the cwd.
+
+    ``CreateProcess`` looks for a program name without a directory in the
+    current directory first. For a stdio server that directory is chosen by the
+    MCP client and can be an untrusted repository, so a planted executable
+    would run instead of the configured helper. The program is therefore
+    resolved here and passed as an absolute path.
+
+    A bare name is searched only in the absolute ``PATH`` entries other than the
+    current directory. A name with a directory part must be absolute.
+
+    Args:
+        command: Configured command line.
+        command_var: Name of the environment variable holding *command*, used
+            in error messages.
+        path_env: Value of the ``PATH`` variable.
+        cwd: Current working directory, excluded from the search.
+        is_file: Predicate telling whether a candidate exists as a file.
+
+    Returns:
+        Absolute path of the executable.
+
+    Raises:
+        ValueError: If the program is relative or cannot be found.
+    """
+    program = _windows_program(command, command_var)
+    if ntpath.splitext(program)[1].lower() in _SCRIPT_EXTENSIONS:
+        # Windows starts a script through ``cmd.exe``, which looks the program
+        # up again with the current directory first.
+        message = (
+            f"Credential command in {command_var} starts a batch script; "
+            "start it explicitly with an absolute `cmd /c` path or use an "
+            "executable"
+        )
+        raise ValueError(message)
+
+    def candidates(path: str) -> list[str]:
+        if ntpath.splitext(path)[1].lower() in _EXECUTABLE_EXTENSIONS:
+            return [path]
+        return [path + ext for ext in _EXECUTABLE_EXTENSIONS]
+
+    if any(char in program for char in "\\/:"):
+        if not _is_windows_absolute(program):
+            message = (
+                f"Credential command in {command_var} uses a relative program "
+                "path; use an absolute path or a program name found on PATH"
+            )
+            raise ValueError(message)
+        search = candidates(program)
+    else:
+        working_directory = ntpath.normcase(ntpath.normpath(cwd))
+        search = []
+        for entry in path_env.split(";"):
+            entry = entry.strip().strip('"')
+            if not entry or not _is_windows_absolute(entry):
+                continue
+            if ntpath.normcase(ntpath.normpath(entry)) == working_directory:
+                continue
+            search.extend(ntpath.join(entry, name) for name in candidates(program))
+
+    for path in search:
+        if is_file(path):
+            return path
+    message = (
+        f"Credential command in {command_var} could not be started: the program "
+        "was not found on PATH (the current directory is not searched); "
+        "use an absolute path"
+    )
+    raise ValueError(message)
 
 
 def deferred_pat_outranks(
@@ -186,10 +290,27 @@ class CredentialCommandResolver:
                     command, command_var, is_windows=self._is_windows
                 )
 
+                extra: dict[str, Any] = {}
+                if os.name == "nt" if self._is_windows is None else self._is_windows:
+                    extra["executable"] = _resolve_windows_executable(
+                        command,
+                        command_var,
+                        path_env=os.environ.get("PATH", ""),
+                        cwd=os.getcwd(),
+                        is_file=os.path.isfile,
+                    )
+                    # Also stops the helper and the programs it starts (for
+                    # example behind ``cmd /c``) from searching the cwd first.
+                    extra["env"] = {
+                        **os.environ,
+                        "NoDefaultCurrentDirectoryInExePath": "1",
+                    }
+
                 logger.debug("Resolving %s via %s", target_var, command_var)
                 try:
                     result = subprocess.run(  # noqa: S603
                         arguments,
+                        **extra,
                         shell=False,
                         # Never let a helper read the MCP stdio transport.
                         stdin=subprocess.DEVNULL,

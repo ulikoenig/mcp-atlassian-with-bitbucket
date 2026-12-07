@@ -5,6 +5,7 @@ from typing import Any
 
 from ..models.jira.common import JiraUser
 from ..privacy.runtime import privacy_safe_value
+from ..utils.urls import single_segment_ids
 from .client import JiraClient
 
 logger = logging.getLogger("mcp-jira")
@@ -13,6 +14,7 @@ logger = logging.getLogger("mcp-jira")
 class WatchersMixin(JiraClient):
     """Mixin for Jira issue watcher operations."""
 
+    @single_segment_ids("issue_key")
     def get_issue_watchers(self, issue_key: str) -> dict[str, Any]:
         """Get watchers for a specific issue.
 
@@ -49,6 +51,7 @@ class WatchersMixin(JiraClient):
             "watchers": watchers,
         }
 
+    @single_segment_ids("issue_key")
     def add_watcher(self, issue_key: str, user_identifier: str) -> dict[str, Any]:
         """Add a user as a watcher to an issue.
 
@@ -68,6 +71,7 @@ class WatchersMixin(JiraClient):
             "user": user_identifier,
         }
 
+    @single_segment_ids("issue_key")
     def remove_watcher(
         self,
         issue_key: str,

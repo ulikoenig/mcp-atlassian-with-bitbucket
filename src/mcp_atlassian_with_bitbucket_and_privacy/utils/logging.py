@@ -7,8 +7,38 @@ output stream based on their level.
 
 import logging
 import sys
+import traceback
 from collections.abc import Mapping
 from typing import TextIO
+
+from .url_redaction import redact_url, scrub_url_userinfo
+
+
+class UserinfoScrubFilter(logging.Filter):
+    """Remove URL userinfo (``user:password@``) from every log record.
+
+    Library messages and tracebacks echo proxy and PAC URLs verbatim, so this
+    runs once on the handler instead of at each of the many log calls.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            message = record.getMessage()
+        except (TypeError, ValueError):
+            return True  # the formatter reports the broken record itself
+        scrubbed = scrub_url_userinfo(message)
+        if scrubbed != message:
+            record.msg = scrubbed
+            record.args = None
+        if record.exc_info and not record.exc_text:
+            record.exc_text = "".join(
+                traceback.format_exception(*record.exc_info)
+            ).rstrip("\n")
+        if record.exc_text:
+            record.exc_text = scrub_url_userinfo(record.exc_text)
+        if record.stack_info:
+            record.stack_info = scrub_url_userinfo(record.stack_info)
+        return True
 
 
 def setup_logging(
@@ -36,6 +66,7 @@ def setup_logging(
     handler = logging.StreamHandler(stream)
     formatter = logging.Formatter("%(levelname)s - %(name)s - %(message)s")
     handler.setFormatter(formatter)
+    handler.addFilter(UserinfoScrubFilter())
     root_logger.addHandler(handler)
 
     # Configure specific loggers
@@ -140,7 +171,14 @@ def log_config_param(
         service: The service name (Jira or Confluence)
         param: The parameter name
         value: The parameter value
-        sensitive: Whether the value should be masked
+        sensitive: Whether the value should be masked. A URL keeps only its
+            scheme, host, port and path (never its userinfo); any other
+            value keeps its first and last characters.
     """
-    display_value = mask_sensitive(value) if sensitive else (value or "Not Provided")
+    if sensitive and value and "://" in value:
+        display_value = redact_url(value)
+    elif sensitive:
+        display_value = mask_sensitive(value)
+    else:
+        display_value = value or "Not Provided"
     logger.info(f"{service} {param}: {display_value}")

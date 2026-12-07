@@ -86,6 +86,121 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- The JQL scope check under `JIRA_PROJECTS_FILTER` now reads the `FROM` and `TO`
+  operands of `CHANGED` (`parent CHANGED FROM SECRET-1`) as values of the changed
+  field and checks the arguments of functions nested in function arguments
+  (`linkedIssues(parentEpic("SECRET-1"))`, also inside a parenthesised group) by
+  their own issue positions; both were passed to Jira unchecked, so a query could
+  select in-scope issues by their relation to an out-of-scope one. The nesting is
+  tracked iteratively, so a very deep query cannot exhaust the recursion limit.
+  A value in a known issue position that holds a control character (from the
+  escapes `\b` or `\f`, whose decoding by Jira is not confirmed) is refused. A numeric
+  operand of a number field of an app (`schema.type` `number`) is no longer
+  refused as a possible issue ID.
+- Jira write guard under `JIRA_PROJECTS_FILTER`: a bare number (an issue or
+  sprint ID) in a custom field of an app type that the field list does not
+  describe is now refused even when the field list is readable, not only when it
+  is not; this includes a `{"id": ...}` option object in such a field (number
+  fields, `schema.type` `number`, are plain and unaffected, which trusts the
+  app's declared field type). The
+  Epic Link lookup no longer turns a failure into "no Epic Link field": the
+  scope check raises internally and falls back to the field list and the shape
+  of the value, and a returned issue drops custom field values that name an
+  issue of another project when the field cannot be determined, instead of
+  returning them unfiltered (a number in an issue reference field counts as
+  such a value). `get_field_ids_to_epic` picks the Epic Link by its field type
+  (`gh-epic-link`) before any name, no longer by the substring "epic link" in a
+  field name, so an app field called "My Epic Link Notes" cannot take its
+  place; a field named exactly "Epic Link" or "Epic" is taken only when no field
+  has that type, and the well-known `customfield_10014` counts only while it
+  has no other type. `create_issue` no longer wraps a `{"key": ...}`
+  parent object a second time and refuses a parent of another shape.
+- A `JIRA_ISSUE_KEY_PATTERN` or `JIRA_PROJECT_KEY_PATTERN` override is no longer
+  accepted just because it compiles. It is run, by the engine that enforces it
+  on the tool arguments, against values that could change a REST path (`..`,
+  `A-1/x`, `A-1?x`, `A-1%2Fx`, whitespace, a comma, ...) and against each
+  unsafe character in each position of a key; a pattern such as `.+`, an
+  unanchored pattern, or one that allows any such character is refused with an
+  error log and the default is kept. A pattern is tested against those samples
+  only, the library methods check every ID again. Overrides that only widen the key format,
+  such as `^[A-Z0-9][A-Z0-9_]*-\d+(?:-\d+)*$`, are unaffected.
+- The Jira library methods that hand an issue key, board ID, sprint ID or
+  project key to `atlassian-python-api` (which places it in the URL path
+  unencoded) now refuse a value that is not one plain path segment before any
+  request is made, as the Confluence library methods already did. Until now only
+  the tool schemas limited those values, so a loosened
+  `JIRA_ISSUE_KEY_PATTERN` or a direct library call could reach another
+  endpoint through `get_issue`, the watcher, attachment, sprint and board
+  calls. A key with surrounding whitespace is refused by these methods too. The
+  comment path checks the key after the internal-only guard, which keeps
+  reporting odd spellings itself, and only on the ordinary comment path (the
+  Service Desk calls encode the key).
+- A failed connection to a request-supplied or allowlisted host (refused,
+  reset, timed out) no longer shows the socket error (`[Errno 111] ...`), which
+  allowed probing ports of the server's network. The pinned connection of the
+  requests adapter and of the Bitbucket backend answers with the constant
+  `SSRF blocked: connection to <host> refused` and logs only the host and the
+  error type; the operator's own services keep the real error, and a stopped
+  call still raises its own error (without the socket error as its context).
+  The refusal log of the URL validator no longer carries the address a name
+  resolved to, and header URLs are no longer logged with their user info.
+- Proxy URL credentials no longer reach logs or tool errors through code paths
+  other than the PAC loader. The sensitive-config log line (`HTTP_PROXY` and
+  friends) shows only scheme, host, port and path instead of the first and last
+  four characters, which exposed the password of short URLs. The log handler
+  removes `user:password@` from every record (message, traceback and stack),
+  and the tool error boundary (`handle_tool_errors`, the Atlassian API error
+  decorator and the privacy exception detail) scrubs it from the error text and
+  the traceback it logs; `requests` echoes a malformed proxy URL verbatim in
+  `InvalidURL`. The userinfo scrubber runs in linear time and also removes a
+  password that contains an unencoded `/` or `@`.
+- Very deeply nested JSON in a tool result (thousands of levels) no longer
+  raises `RecursionError` inside the identity privacy guard for Confluence and
+  Bitbucket results or for JSON text that does not parse any more. The Jira
+  depth guard moved to a shared helper (`privacy/depth.py`) that all three
+  adapters and the response guard use: subtrees below 100 levels are replaced
+  by `[withheld: nested too deeply]`; JSON text too deep for the parser, and a
+  structured channel nested too deeply, are withheld as a whole in both the
+  text and the structured channel. The raw content is never returned.
+- A body with thousands of user mentions no longer takes minutes to convert
+  while identity privacy is active with the alias roundtrip enabled. Every
+  alias registration scanned all stored records for expiry, which made one
+  body quadratic (10,000 records are kept at most); the registry now scans only
+  once a record is due. The preprocessor also looks up each mentioned login
+  once per pass instead of once per mention. The output is unchanged.
+- Bitbucket Cloud annotated tags (`bitbucket_list_tags`, `bitbucket_create_tag`)
+  no longer return the real name and e-mail address of the tagger in
+  `tagger.raw`. The `{type: author, raw, user?}` git-identity wrapper is now
+  protected under `tagger` and under any other key (also in lists), whenever it
+  has `type: author`, a `user` object beside `raw`, or a `raw` of the form
+  `Name <user@host>`. A `raw` inside a user object is protected as well. A
+  `{raw, markup, html}` text object (comment, summary) under another key is not
+  an identity and stays unchanged.
+- Server-side file paths (attachment uploads and downloads, `content_file`)
+  that name a UNC, WebDAV or device location (`\\host\share`, `//host/share`,
+  `\\?\`, `\\.\`, `\??\`) are refused from the path text alone, before the
+  path is resolved. Resolving such a path on Windows made the server connect
+  to the named host and send the service account's credentials. On Windows,
+  drive-relative paths (`C:name`), paths on a drive other than the file root's
+  and alternate data streams (`file:stream`) are refused the same way.
+  `content_file` no longer expands `~name` (another user's home).
+- With the OAuth proxy enabled (`ATLASSIAN_OAUTH_PROXY_ENABLE=true`), the
+  upstream access token is only sent to the Jira or Confluence service that
+  shares the proxy upstream's authorization domain (one Data Center application,
+  or Atlassian Cloud). A tool call for any other service is refused before a
+  network call, and the proxy's own session token is no longer forwarded as a
+  PAT to a service without OAuth configuration. The proxy's upstream URL and
+  client credentials must come from the same source (explicit
+  `ATLASSIAN_OAUTH_*` settings or one service); a mix is refused at start-up,
+  and configured services outside the upstream's domain are logged as errors.
+- `jira_update_issue` no longer transitions (including through a `status`
+  field), comments or logs work when the `jira_transitions`, `jira_comments` or
+  `jira_worklog` toolset is disabled or `jira_transition_issue`,
+  `jira_add_comment` or `jira_add_worklog` is missing from `ENABLED_TOOLS`; the
+  result lists the skipped operation under `operations_failed`. `jira_get_issue`
+  applies the same check to the `remote_links`, `transitions`, `watchers` and
+  `worklogs` include sections and drops the embedded `worklog` field without
+  `jira_worklog`; `jira_update_issue` drops it from the returned issue.
 - Synced Jira and Confluence fixes through upstream `29518e3`, including Cloud
   OAuth API compatibility, attachment size limits and project/space filtering.
 - Converting Markdown with many paragraphs to Confluence storage no longer
@@ -105,8 +220,213 @@ All notable changes to this project will be documented in this file.
   and committer identities are pseudonymized instead of passing through as text
 - Identity privacy: Confluence page mentions, profile macros, and Jira mentions use
   the pseudonymous alias or a neutral placeholder; no REST name lookup in privacy mode
+- Identity privacy: ADF smart links and link texts that point at a profile page,
+  and ADF documents carried as JSON text in a string field, no longer pass a
+  person's name, account ID or profile URL; ADF mention nodes were already neutral
+- Identity privacy: the title of a Confluence comment (`Re: <page title>`, or the
+  container title as fallback) showed the owner's real name for a comment on the
+  home page of a personal space, and `ConfluenceUserSearchResult.title` copied the
+  display name of a user hit. Under privacy a comment title is kept only when the
+  space is known and global; for a personal space, or when the response carries
+  no space information (Cloud v2 add, reply and inline responses), it becomes
+  `Personal space` (fail closed). The user search hit title is no longer copied
+  from the display name; the adapter derives it from the protected user. Output
+  without privacy is unchanged
+- Identity privacy: Jira text cleaning (descriptions, comments, worklogs, rendered
+  fields) replaced only `[~...]` mentions; rendered user anchors and links to
+  profile pages (`ViewProfile.jspa` with `name`, `key` or `userkey`, Cloud
+  `/people/<account ID>`, `/jira/people/...`), as HTML, Markdown or wiki link or as
+  bare URL, kept the display name and identifier. They now become the alias or
+  `@Nutzer`; output without privacy is unchanged
+- Identity privacy: the compact `children[].assignee` of the epic summary was
+  pseudonymized as a login while its bucket in `by_assignee` used the account ID
+  (or display name), so the two aliases of one person differed. Each child row now
+  carries `assignee_key` (the bucket key; new field in the plain output), and under
+  privacy the assignee becomes the alias of that key, equal to the bucket
+- Identity privacy: `{name, avatar}` objects (also `gravatar`, `photo`, `picture`,
+  `portrait`) under a field name that is not a standard user field (`committer`, ...)
+  were not recognised as users and kept their name. They are protected as users now
+  (fail closed; project, status-like and dev-info repository entries are excluded by
+  field name). The URL lists of the development-info tools (`url`, `repositoryUrl`,
+  `avatar`, `createPullRequestUrl`, `repository`) lose the login of personal
+  repositories: authors and reviewers of the response everywhere, and any login behind
+  `/users/<login>`, `~<login>` or `%7E<login>`
+- Identity privacy: a Person smart link with only `data.name` (or a declared
+  `@type` of person) was rendered by name in the plain text; ADF JSON that follows
+  prose in a string was not inspected (now tried at every ADF-looking start, at most
+  64 failed tries per string, then the rest of the text is replaced); responses nested deeper than 100 levels failed with
+  `RecursionError` and now have the deeper subtrees withheld. `jira_add_comment`
+  returning the author's display name was verified as protected (regression test only)
+- Identity privacy: `mailto:` links and addresses of known identities stayed in
+  comment and description text. Under privacy the target of a `mailto:` link
+  (rendered HTML anchor in Jira and Confluence text, Markdown or wiki link,
+  autolink, bare URL, ADF link mark or smart link) becomes `[E-Mail-Adresse]`,
+  and so does an address that the same Jira or Confluence response gives as the
+  `email`/`emailAddress` of a user, wherever it occurs in a string. A bare
+  address in prose that no identity of the response owns stays (free text, see
+  docs/identity-privacy.md); output without privacy is unchanged
+- Identity privacy: `jira_get_board_issues` and `jira_get_sprint_issues` (and every
+  other caller of the shared issue search) now request the field schema, so
+  user-picker and multi-user-picker custom fields are protected; a custom field
+  that holds a user object but has no schema is no longer flattened to the login
+- Identity privacy: `bitbucket_get_pull_request_diff` and `bitbucket_search_code`
+  return serialised Server/DC JSON, which is now parsed and protected instead of
+  passing as opaque text (comment authors, repository owners, `save_to_file`
+  path); plain-text diffs stay unchanged. The Server/DC diff request no longer
+  asks for embedded comments (`withComments=false`)
 - Identity privacy: Jira component lead and real assignee logins are pseudonymized
 - Identity privacy: /healthz reports identity_privacy (off, anonymize or pseudonymize); the startup log shows mode, correlation scope and rotation without key material
+- Confluence tools only accept numeric content, comment and space IDs (an `att`
+  prefix is allowed for attachments). An ID with `/`, `?`, `#`, a dot segment or
+  its percent-encoded form is rejected before any request, so it can no longer
+  reach other REST endpoints; `get_page` applies the same check after resolving
+  a URL or tiny link. Optional parent IDs may still be empty. Attachment IDs
+  are limited to 32 ASCII digits, template IDs to one plain path segment. Library
+  code encodes every ID as one path segment as well, and a lone `.` or `..` is
+  refused instead of kept literal.
+- Identity privacy: Confluence tools that answer a failed upstream call with a
+  normal result (`get_page`, `get_page_children`, `delete_page`, `add_comment`,
+  `reply_to_comment`, `get_inline_comments`, `add_inline_comment`,
+  `get_page_history`, `get_page_diff`, `get_page_views`, `download_attachment`,
+  and the failure and comment-warning texts of the attachment upload, list and
+  delete tools) now reduce the `error`/`details`/`warning` text to the
+  exception type, like raised tool errors, unless
+  `IDENTITY_PRIVACY_REDACT_ERRORS=false`; the log lines of these paths follow
+  the same setting. A non-JSON upstream answer to `get_page` or
+  `get_page_history` is no longer quoted (first 500 characters) in the error;
+  only its length is reported, with or without privacy.
+- `get_space_permissions` and `check_content_permissions` return only the
+  documented fields (`hasPermission`; assignment `id`, `principal`, `operation`
+  and the pagination link) and fail with an error on an unexpected answer.
+- Jira tools accept only plain IDs for board, sprint and service desk IDs
+  (digits), form IDs, project keys of `get_project_fields` and `get_field_options`,
+  attachment IDs, and the issue keys of the ProForma and development tools.
+  Several unencoded Jira REST paths (service desk requests, remote links,
+  sprint issues, worklogs, transitions, attachment upload) now encode each ID as
+  one path segment, and the keys in a list argument (`issue_keys`) are checked
+  for being one plain segment before the scope guard or the development lookup
+  puts them into a request path.
+- With `JIRA_PROJECTS_FILTER` set, an issue reference in `parent`, the Epic Link
+  field or `issuelinks` is checked for every identifier it carries (`key` and
+  `id`), and a reference with any other member is refused. `jira_update_issue`
+  refuses the field names `fields`, `issue_key`, `return_fields`, `attachments`
+  and `attachments_base64` inside `fields` or `additional_fields`, and other
+  spellings of `parent` are handled like `parent` (only the key is sent).
+  Spellings of `parent` such as `Parent` are checked in transitions too.
+- With `JIRA_PROJECTS_FILTER` set, the write guard finds reference fields by
+  field metadata instead of one Epic Link id: every custom field of the Epic
+  Link or Parent Link type must name an allowed issue, and every Sprint field
+  value must be a sprint of an allowed board, in create, batch create, update,
+  transition and the post-creation Epic update. A custom field of an unknown
+  type is checked when its value is a key-shaped string. When the field
+  metadata cannot be read, a custom field holding a number or an issue key is
+  refused instead of the check being skipped.
+- With `JIRA_PROJECTS_FILTER` set, the JQL issue-reference check reads a query
+  as Jira does: backslash escapes (unicode escapes, `\-`) are decoded in unquoted words as well
+  as in quoted strings, a quoted function name (`"linkedIssues"(...)`) is a call,
+  and whitespace in `cf [N]` is accepted, so none of them hides a reference to
+  an out-of-allowlist issue. `issueLink` is an issue field, and a key-shaped or
+  numeric operand of any field that is not known to hold no issue (such as an
+  issue-link alias or a custom field of an unknown type) is refused.
+- Identity privacy: the Jira clear-text service-account exception
+  (`expose_service_display_name_and_login`) applies only to a structured user
+  object with a real login key. A bare string (assignee, reviewers, watcher
+  `user`, custom-field or text-rule values) is of unknown type, so a display
+  name or account ID is always protected whatever its length. A `name` that only
+  repeats the display name (the user model's fallback) or that sits beside an
+  account ID is not a login.
+- Identity privacy: the Bitbucket clear-text service-account exception now
+  applies only to the login of a real account: a Cloud workspace `username`, or
+  a Server/DC `name` that sits beside an account `slug` or `id`. An unmapped DC
+  git identity (`{name, emailAddress}`, as in commit `author`/`committer`) and
+  the user-editable Cloud `nickname` no longer count as logins, so a long
+  personal name is pseudonymised and not labelled a service account. Bare
+  strings (`author`, `reviewers`, ...) never use the exception.
+- Identity privacy: Confluence Cloud account IDs no longer pass through
+  `confluence_get_space_permissions` and `confluence_get_attachments`. A user
+  `principal` (`{type, id}`) is pseudonymised (group and role principals stay),
+  and the v2 scalars `authorId`, `ownerId`, `lastOwnerId`, `creatorId` and
+  `resolutionLastModifierId` on any Confluence response are replaced by the
+  same alias a user object gets. A raw user object also loses `publicName`,
+  `nickname` and `_links`, and its nested objects (such as `personalSpace`) are
+  protected. The Confluence clear-text service-account exception now needs a
+  real login (`username`, or a `name` without account ID that differs from the
+  display name); bare strings, such as restriction `users` entries and long
+  Cloud account IDs, are always pseudonymised.
+- Identity privacy: Bitbucket personal projects and workspaces no longer name
+  their owner. On Server/DC a personal project (`type` PERSONAL, key `~LOGIN`)
+  has its key (any letter case, also percent-encoded), its name (the owner's
+  display name) and the login, slug and display name in the `links` of the
+  project and of every enclosing repository or pull request (clone, browse and
+  self URLs) replaced by the owner's protected identifier or a neutral
+  `Personal project`; a personal project without an owner object is handled
+  by its key. On Cloud the account UUID and account ID of every user object
+  are removed from URL-shaped values too (workspace-membership `links`), the
+  `workspace` of a repository owned by a protected person (name, slug, uuid)
+  and `full_name` are protected, and a workspace whose slug equals the login of
+  a user in the same response becomes `Personal workspace`. A standalone Cloud
+  workspace that is not tied to a user in the response cannot be recognised as
+  personal and is returned unchanged.
+- Identity privacy: a Jira user object no longer keeps links or pictures under
+  keys the adapter did not list. A key naming an avatar, link, href, URL,
+  profile, photo, picture, icon, image or thumbnail (dev-status `avatar`, JSM `_links`) and any other
+  value that is a bare absolute URL is nulled, for human and service accounts.
+  `jira_get_issue_development_info` and `jira_get_issues_development_info`
+  omit the raw dev-status `detail` objects when privacy is on; the extracted
+  `pullRequests`, `branches`, `commits` and `repositories` remain.
+
+- `bitbucket_get_pull_request_diff` with `save_to_file=true` no longer writes to
+  the shared system temp directory under a name that depends only on the pull
+  request ID. The diff goes to a `bitbucket-diffs` directory under the
+  configured file root (`MCP_ATLASSIAN_FILES_DIR`, so confined on HTTP/SSE
+  transports too), is created exclusively with a random name (owner-only
+  `0700`/`0600` on POSIX, inherited access rules on Windows), is never written
+  through an existing file or link, and files older than 24 hours are removed on
+  the next save. A symlinked, junctioned or (POSIX) foreign-owned
+  `bitbucket-diffs` directory is refused.
+- Identity privacy: the remaining Confluence log lines of failure paths (the
+  mixins, the v2 adapter, the template tools, the siteSearch fallback and the
+  content preprocessing) no
+  longer write the raw exception, the upstream answer (`e.response.text`) or a
+  full traceback into the log while error redaction is active; they follow
+  `IDENTITY_PRIVACY_REDACT_ERRORS` like the tool wrappers. A test over the
+  source rejects a new log line in an `except` block that does otherwise.
+- `delete_attachment` no longer answers "Attachment deleted successfully" when
+  the deletion failed; it returns `success: false` with the (privacy-reduced)
+  error.
+- Identity privacy: the Confluence adapter protects more person keys (`userId`,
+  `assigneeId`, `reporterId`, `createdBy`/`lastModifiedBy`/`modifiedBy`/
+  `updatedBy`/`resolvedBy` as strings, `creator`/`owner`/`lastOwner`/`assignee`
+  as strings or objects, the lists `accountIds`, `userKeys`, `userIds`,
+  `usernames`, `watchers`, `contributors`, `principals`), matches key names
+  without case, underscores and hyphens, and also protects a number or nested
+  object under an ID key such as `authorId`. A service user object no longer
+  keeps a further person scalar under an unlisted key. A bare string gets no
+  human or service verdict from its length any more; in anonymize mode it is
+  `anon:confluence:user:<affiliation>:unknown`.
+- Identity privacy: Bitbucket Cloud repository objects without `owner` (fork
+  source of a pull request, pipeline or webhook repository) no longer show a
+  workspace that the response ties to a person (another object's login,
+  nickname or slug) or that the policy lists as a person's login, in
+  `full_name` and in their links. A list of identity strings under `tagger`,
+  `author` or another identity key is protected like `reviewers`. A bare
+  identity string gets no human or service label from its length any more (in
+  anonymize mode it is `anon:bitbucket:user:<affiliation>:unknown`); the
+  service-account exception never applied to it.
+- `get_page` under a space allowlist also checks the page that a URL or tiny
+  link resolves to (the scope guard only saw the reference as given). The
+  `check_content_permissions` reduction to `hasPermission` is kept on purpose:
+  Atlassian documents `errors` (`translation`, `args`) and `_links` as well, and
+  the error reasons can quote user, group and space names.
+- Identity privacy: the comment tools on Confluence Cloud v2 paths
+  (`add_comment`, `reply_to_comment`, `add_inline_comment`,
+  `get_inline_comments`) show the comment title (`Re: <page title>`) again for
+  pages in global spaces. They read the page's space (one extra read, only
+  while privacy is active) instead of masking every title; a personal space or
+  an unreadable page, or a space lookup that falls back to the numeric space
+  ID, still gives the placeholder. Under a space allowlist the
+  comment ID is resolved to its space before the tool runs, so a title always
+  belongs to an allowed space.
 
 ### Changed
 

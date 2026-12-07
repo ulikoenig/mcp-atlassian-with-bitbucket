@@ -2,9 +2,10 @@
 
 import logging
 import os
+from collections.abc import Iterable
 from typing import Annotated
 
-from pydantic import Field, TypeAdapter
+from pydantic import Field, TypeAdapter, ValidationError
 from pydantic_core import SchemaError
 
 logger = logging.getLogger("mcp-atlassian-with-bitbucket-and-privacy.env")
@@ -108,7 +109,9 @@ def get_float_env(env_var_name: str, default: float) -> float:
         return default
 
 
-def get_regex_env(env_var_name: str, default: str) -> str:
+def get_regex_env(
+    env_var_name: str, default: str, *, must_reject: Iterable[str] = ()
+) -> str:
     """Read an environment variable as a regex pattern, falling back to `default`.
 
     Logs a warning and falls back to `default` if the variable is set to a
@@ -116,9 +119,17 @@ def get_regex_env(env_var_name: str, default: str) -> str:
     time by Pydantic field validators, so an uncompilable value would otherwise
     take the whole server down over a typo in one setting.
 
+    A pattern that compiles can still be too loose for what it guards. With
+    ``must_reject`` the pattern is also run, by the engine that will enforce
+    it, against samples it must not accept; a pattern that accepts any of them
+    is refused with an error log and replaced by `default`, so a setting such as
+    ``.+`` cannot switch off the check it overrides.
+
     Args:
         env_var_name: Name of the environment variable to read
-        default: Value to return when the variable is unset or uncompilable
+        default: Value to return when the variable is unset, uncompilable or
+            too loose
+        must_reject: Samples that a usable pattern must not match
 
     Returns:
         The configured pattern, or `default`
@@ -127,13 +138,26 @@ def get_regex_env(env_var_name: str, default: str) -> str:
     if not raw:
         return default
     try:
-        TypeAdapter(Annotated[str, Field(pattern=raw)])
+        adapter: TypeAdapter[str] = TypeAdapter(Annotated[str, Field(pattern=raw)])
     except SchemaError as exc:
         logger.warning(
             "Invalid regex for %s=%r (%s); using default %r",
             env_var_name,
             raw,
             exc,
+            default,
+        )
+        return default
+    for sample in must_reject:
+        try:
+            adapter.validate_python(sample)
+        except ValidationError:
+            continue
+        logger.error(
+            "Regex for %s=%r accepts %r, which it must reject; using default %r",
+            env_var_name,
+            raw,
+            sample,
             default,
         )
         return default

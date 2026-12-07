@@ -696,11 +696,11 @@ Use `compact: true` when calling `get_pull_request` to return only essential fie
 
 ### Save Diff to File
 
-Use `save_to_file: true` when calling `get_pull_request_diff` to write the diff to a file in the system temp directory instead of returning the raw text (e.g. `/tmp/bitbucket.diff` on Linux/macOS, `%TEMP%\bitbucket.diff` on Windows). Returns a metadata object with:
+Use `save_to_file: true` when calling `get_pull_request_diff` to write the diff to a file instead of returning the raw text. The file is created exclusively with a random name in a `bitbucket-diffs` directory under the configured file root (`MCP_ATLASSIAN_FILES_DIR`; the working directory on stdio, the dedicated files directory on HTTP/SSE), never in the shared system temp directory. On POSIX the directory and file are owner-only (`0700`/`0600`) and a directory owned by another account is refused; on Windows they inherit the access rules of the file root. On stdio set `MCP_ATLASSIAN_FILES_DIR` to a dedicated directory so diffs do not land in a repository checkout. Saved diffs older than 24 hours are removed on the next save. Returns a metadata object with:
 
 ```json
 {
-  "file_path": "/tmp/bitbucket.diff",
+  "file_path": "/path/to/files/bitbucket-diffs/bitbucket-pr-42-diff-<random>.txt",
   "size_bytes": 125432,
   "line_count": 2847,
   "hint": "Use a file-read tool to view the diff content"

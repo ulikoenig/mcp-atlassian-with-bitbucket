@@ -1176,6 +1176,59 @@ async def test_update_page_accepts_empty_content(client, mock_confluence_fetcher
     assert call_kwargs["body"] == ""
 
 
+@pytest.mark.parametrize(
+    "content_file",
+    [r"\\attacker\share\page.md", r"\\?\UNC\attacker\share\page.md"],
+)
+def test_content_file_unc_path_is_refused_before_any_filesystem_access(
+    content_file, tmp_path, monkeypatch
+):
+    """A UNC content_file must not be resolved, probed or opened."""
+    from pathlib import Path
+
+    from src.mcp_atlassian_with_bitbucket_and_privacy.servers import (
+        confluence as confluence_server,
+    )
+
+    monkeypatch.chdir(tmp_path)
+    original_resolve = Path.resolve
+
+    def guarded_resolve(self, strict=False):
+        assert not str(self).startswith("\\\\"), f"resolved {self}"
+        return original_resolve(self, strict)
+
+    original_is_file = Path.is_file
+
+    def guarded_is_file(self):
+        assert not str(self).startswith("\\\\"), f"probed {self}"
+        return original_is_file(self)
+
+    monkeypatch.setattr(Path, "resolve", guarded_resolve)
+    monkeypatch.setattr(Path, "is_file", guarded_is_file)
+
+    with pytest.raises(ValueError, match="Path traversal detected"):
+        confluence_server._resolve_page_content(None, content_file)
+
+
+def test_content_file_does_not_expand_other_users_home(tmp_path, monkeypatch):
+    """``~name/...`` is not looked up in the account database."""
+    from pathlib import Path
+
+    from src.mcp_atlassian_with_bitbucket_and_privacy.servers import (
+        confluence as confluence_server,
+    )
+
+    monkeypatch.chdir(tmp_path)
+
+    def forbidden(self):
+        raise AssertionError("expanduser on a ~user path")
+
+    monkeypatch.setattr(Path, "expanduser", forbidden)
+
+    with pytest.raises(ValueError, match="does not exist"):
+        confluence_server._resolve_page_content(None, "~someone/page.md")
+
+
 def test_page_content_file_parameters_preserve_positional_order():
     """content_file should not shift existing positional parameters."""
     create_params = list(
@@ -2132,3 +2185,23 @@ async def test_comment_tools_declare_content_format():
         assert prop["default"] == "markdown"
         assert "'storage'" in prop["description"]
         assert "content_format" not in schema.get("required", [])
+
+
+@pytest.mark.anyio
+async def test_search_user_refused_while_identity_privacy_is_active(
+    client, mock_confluence_fetcher, monkeypatch
+):
+    """No fragment query may reach Confluence while aliases are in force."""
+    monkeypatch.setattr(
+        "src.mcp_atlassian_with_bitbucket_and_privacy.servers.confluence."
+        "is_identity_privacy_runtime_active",
+        lambda: True,
+    )
+    response = await client.call_tool(
+        "confluence_search_user", {"query": "First", "limit": 10}
+    )
+
+    mock_confluence_fetcher.search_user.assert_not_called()
+    result_data = json.loads(response.content[0].text)
+    assert "error" in result_data
+    assert not isinstance(result_data, list)

@@ -348,3 +348,130 @@ def test_compact_and_full_pr_use_same_aliases_and_classes() -> None:
         protected_compact["reviewers"][0]["name"]
         == protected_full["reviewers"][0]["user"]["name"]
     )
+
+
+def _unmapped_dc_identity() -> dict[str, Any]:
+    return {"name": "Jane Margaret Doe", "emailAddress": "jane@example.test"}
+
+
+def test_unmapped_dc_git_identity_is_not_a_service_login() -> None:
+    result = _transform(
+        {
+            "id": "abc123",
+            "author": _unmapped_dc_identity(),
+            "committer": _unmapped_dc_identity(),
+        }
+    )
+
+    for field in ("author", "committer"):
+        assert result[field]["name"].startswith("pid:v1:")
+        assert result[field]["emailAddress"] is None
+        assert result[field]["identity_class"]["actor_type"] != "service"
+    assert "Jane" not in str(result)
+    assert "example.test" not in str(result)
+
+
+def test_unmapped_dc_identity_in_participant_and_list_is_protected() -> None:
+    result = _transform(
+        {
+            "values": [{"author": _unmapped_dc_identity()}],
+            "reviewers": [_unmapped_dc_identity()],
+            "participants": [{"user": _unmapped_dc_identity()}],
+        }
+    )
+
+    assert "Jane" not in str(result)
+
+
+def test_cloud_long_nickname_is_not_a_service_login() -> None:
+    user = _cloud_user("Jane Margaret Doe the Third")
+
+    result = _transform({"author": user, "reviewers": [user]})
+
+    assert "Jane" not in str(result)
+    assert "CANARY" not in str(result)
+    assert result["author"]["nickname"].startswith("pid:v1:")
+
+
+def test_cloud_workspace_username_still_shows_long_service_login() -> None:
+    result = _transform(
+        {
+            "username": "ci-service-bot",
+            "display_name": "CI Service Bot",
+            "uuid": "{workspace-uuid}",
+        }
+    )
+
+    assert result["username"] == "ci-service-bot"
+    assert result["display_name"] == "CI Service Bot"
+    assert result["uuid"] is None
+    assert result["identity_class"]["actor_type"] == "service"
+
+
+def test_cloud_workspace_free_text_name_is_not_a_service_login() -> None:
+    result = _transform(
+        {
+            "full_name": "jane-personal/repo",
+            "owner": {
+                "type": "workspace",
+                "uuid": "{workspace-uuid}",
+                "name": "Jane Margaret Doe Workspace",
+                "slug": "jane-personal",
+            },
+            "links": {},
+        }
+    )
+
+    assert "Jane" not in str(result)
+    assert result["owner"]["identity_class"]["actor_type"] != "service"
+
+
+def test_service_user_does_not_keep_other_free_text_login_keys() -> None:
+    result = _transform(
+        {
+            "author": {
+                "username": "ci-service-bot",
+                "nickname": "Jane Margaret Doe",
+                "display_name": "CI Service Bot",
+                "account_id": "x",
+            }
+        }
+    )["author"]
+
+    assert result["username"] == "ci-service-bot"
+    assert "Jane" not in str(result)
+
+
+def test_mapped_dc_long_login_service_account_is_still_shown() -> None:
+    result = _transform({"author": _dc_user("ci-service-bot")})["author"]
+
+    assert result["name"] == "ci-service-bot"
+    assert result["displayName"] == "CANARY DC Person"
+    assert result["emailAddress"] is None
+
+
+def test_bare_string_identities_never_use_service_exemption() -> None:
+    result = _transform(
+        {
+            "author": "Jane Margaret Doe",
+            "reviewers": ["ci-service-bot"],
+            "participants": ["Jane Margaret Doe"],
+        }
+    )
+
+    assert "Jane" not in str(result)
+    assert "ci-service-bot" not in str(result)
+
+
+def test_commit_wrapper_with_unmapped_user_object_is_protected() -> None:
+    result = _transform(
+        {
+            "author": {
+                "raw": "Jane Margaret Doe <jane@example.test>",
+                "user": _unmapped_dc_identity(),
+            }
+        }
+    )
+
+    assert "Jane" not in str(result)
+    assert "example.test" not in str(result)

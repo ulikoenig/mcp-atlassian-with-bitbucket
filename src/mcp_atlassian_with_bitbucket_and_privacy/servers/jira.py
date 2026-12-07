@@ -53,10 +53,17 @@ from mcp_atlassian_with_bitbucket_and_privacy.utils.media import (
     fetch_and_encode_attachment,
     is_image_attachment,
 )
+from mcp_atlassian_with_bitbucket_and_privacy.utils.tools import (
+    get_enabled_tools,
+    should_include_tool,
+)
 from mcp_atlassian_with_bitbucket_and_privacy.utils.toolsets import (
     get_enabled_toolsets,
 )
 from mcp_atlassian_with_bitbucket_and_privacy.utils.truncation import is_truncated
+from mcp_atlassian_with_bitbucket_and_privacy.utils.urls import (
+    PATH_UNSAFE_KEY_SAMPLES,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -133,13 +140,23 @@ def _resolve_jira_batch_assignees(issues: list[Any], jira: Any) -> list[Any]:
 # deployment overrides these with JIRA_ISSUE_KEY_PATTERN /
 # JIRA_PROJECT_KEY_PATTERN; both are read once at import time, so they must be
 # set in the environment (or .env) before the server starts.
+# An override that accepts anything that could change a REST path (for example
+# ``.+``) is refused and the default is kept, so it cannot remove the path
+# protection these patterns give every tool argument.
 ISSUE_KEY_PATTERN = get_regex_env(
-    "JIRA_ISSUE_KEY_PATTERN", r"^[A-Z][A-Z0-9_]+-\d+(?:-\d+)*$"
+    "JIRA_ISSUE_KEY_PATTERN",
+    r"^[A-Z][A-Z0-9_]+-\d+(?:-\d+)*$",
+    must_reject=PATH_UNSAFE_KEY_SAMPLES,
 )
-PROJECT_KEY_PATTERN = get_regex_env("JIRA_PROJECT_KEY_PATTERN", r"^[A-Z][A-Z0-9_]+$")
+PROJECT_KEY_PATTERN = get_regex_env(
+    "JIRA_PROJECT_KEY_PATTERN",
+    r"^[A-Z][A-Z0-9_]+$",
+    must_reject=PATH_UNSAFE_KEY_SAMPLES,
+)
 # Sub-object IDs are placed in REST paths after the parent the scope guard
 # checked, so each must stay one segment of the expected shape.
-NUMERIC_ID_PATTERN = r"^\d+$"
+NUMERIC_ID_PATTERN = r"^[0-9]+$"
+FORM_ID_PATTERN = r"^[A-Za-z0-9_-]{1,64}$"
 FIELD_ID_PATTERN = r"^[A-Za-z0-9_]+$"
 
 
@@ -175,10 +192,62 @@ _GET_ISSUE_INCLUDE_OUTPUT_KEYS: dict[str, str] = {
     "epic_summary": "epic_summary",
 }
 _WORKLOG_TOOLSET = "jira_worklog"
+# Sections of jira_get_issue that reproduce another toolset's read tool:
+# section -> (owning toolset, standalone tool name or None when it has none).
+_GET_ISSUE_SECTION_OWNERS: dict[str, tuple[str, str | None]] = {
+    "remote_links": ("jira_links", None),
+    "transitions": ("jira_transitions", "jira_get_transitions"),
+    "watchers": ("jira_watchers", "jira_get_issue_watchers"),
+    "worklogs": (_WORKLOG_TOOLSET, "jira_get_worklog"),
+}
 _GET_ISSUE_INCLUDE_ALIASES = {
     "comment": "comments",
     "worklog": "worklogs",
 }
+
+
+def _drop_worklog_data(issue: Any) -> None:
+    """Remove the embedded worklog (field and rendered HTML) from an issue."""
+    issue.worklog = None
+    rendered = getattr(issue, "rendered_fields", None)
+    if isinstance(rendered, dict):
+        rendered.pop("worklog", None)
+
+
+def _operation_unavailable_reason(
+    ctx: Context, toolset: str, tool_name: str | None = None
+) -> str | None:
+    """Explain why a composite tool may not perform another tool's operation.
+
+    The tag filter in the server only authorizes the outer tool. A composite
+    tool that performs the operation of another tool must apply the same
+    toolset and ``ENABLED_TOOLS`` decision as that tool. The filters come from
+    the server lifespan state and fall back to the environment when absent.
+
+    Args:
+        ctx: The FastMCP context.
+        toolset: Toolset owning the operation.
+        tool_name: Registered name of the standalone tool, when there is one.
+
+    Returns:
+        A message when the operation is not allowed, None when it is.
+    """
+    lifespan = ctx.request_context.lifespan_context  # type: ignore[union-attr]
+    app_ctx = (
+        lifespan.get("app_lifespan_context") if isinstance(lifespan, dict) else None
+    )
+    enabled_toolsets = getattr(app_ctx, "enabled_toolsets", None)
+    if enabled_toolsets is None:
+        enabled_toolsets = get_enabled_toolsets()
+    if toolset not in enabled_toolsets:
+        return f"Toolset '{toolset}' is disabled on this server."
+    if tool_name is not None:
+        enabled_tools = getattr(app_ctx, "enabled_tools", None)
+        if enabled_tools is None:
+            enabled_tools = get_enabled_tools()
+        if not should_include_tool(tool_name, enabled_tools):
+            return f"Tool '{tool_name}' is not enabled on this server."
+    return None
 
 
 def _parse_get_issue_include(include: str | None) -> set[str]:
@@ -261,6 +330,11 @@ def _parse_visibility(
             f"{field_name} must be a valid JSON object, e.g. "
             f'{{"type":"group","value":"jira-users"}}; got error: {e}'
         ) from e
+
+
+_UPDATE_RESERVED_FIELD_NAMES = frozenset(
+    {"fields", "issue_key", "return_fields", "attachments", "attachments_base64"}
+)
 
 
 def _merge_named_create_fields(
@@ -656,7 +730,24 @@ async def search_assignable_users(
     Returns:
         JSON string: {"success": true, "count": N, "users": [...]} on success,
         or an error object on failure.
+
+    While identity privacy is active the search is refused: matching a text
+    fragment against real names and returning stable aliases would reveal
+    which alias belongs to which person.
     """
+    if is_identity_privacy_runtime_active():
+        return json.dumps(
+            {
+                "success": False,
+                "error": (
+                    "User search by name, login or email is not available while "
+                    "identity privacy is active. Use the pseudonymous identifiers "
+                    "returned by other tools."
+                ),
+            },
+            indent=2,
+            ensure_ascii=False,
+        )
     jira = await get_jira_fetcher(ctx)
     if bool(project_key) == bool(issue_key):
         return json.dumps(
@@ -1042,6 +1133,15 @@ async def get_issue(
         properties=properties.split(",") if properties else None,
         update_history=update_history,
     )
+    # Sections and fields that reproduce another toolset's read tool are only
+    # returned when that tool is enabled; otherwise they would bypass it.
+    unavailable = {
+        section: reason
+        for section, (toolset, tool_name) in _GET_ISSUE_SECTION_OWNERS.items()
+        if (reason := _operation_unavailable_reason(ctx, toolset, tool_name))
+    }
+    if "worklogs" in unavailable:
+        _drop_worklog_data(issue)
     if use_display_names:
         include_output_keys = {
             _GET_ISSUE_INCLUDE_OUTPUT_KEYS[s]
@@ -1058,7 +1158,17 @@ async def get_issue(
         result.setdefault("changelogs", [])
 
     # Enrichments that require separate API calls
-    if "remote_links" in include_sections:
+    empty_sections: dict[str, Any] = {
+        "remote_links": [],
+        "transitions": [],
+        "watchers": {},
+        "worklogs": [],
+    }
+    for section in include_sections & unavailable.keys():
+        result[section] = empty_sections[section]
+        result[f"{section}_unavailable"] = unavailable[section]
+
+    if "remote_links" in include_sections and "remote_links" not in unavailable:
         try:
             result["remote_links"] = await run_fetcher_call(
                 jira.get_remote_issue_links, issue_key
@@ -1066,7 +1176,7 @@ async def get_issue(
         except Exception:  # noqa: BLE001
             result["remote_links"] = []
 
-    if "transitions" in include_sections:
+    if "transitions" in include_sections and "transitions" not in unavailable:
         try:
             result["transitions"] = await run_fetcher_call(
                 jira.get_available_transitions, issue_key
@@ -1074,7 +1184,7 @@ async def get_issue(
         except Exception:  # noqa: BLE001
             result["transitions"] = []
 
-    if "watchers" in include_sections:
+    if "watchers" in include_sections and "watchers" not in unavailable:
         try:
             result["watchers"] = await run_fetcher_call(
                 jira.get_issue_watchers, issue_key
@@ -1082,24 +1192,14 @@ async def get_issue(
         except Exception:  # noqa: BLE001
             result["watchers"] = {}
 
-    if "worklogs" in include_sections:
-        # Worklogs are only reachable when the jira_worklog toolset is enabled;
-        # otherwise include=worklogs would bypass a disabled toolset.
-        if _WORKLOG_TOOLSET not in get_enabled_toolsets():
+    if "worklogs" in include_sections and "worklogs" not in unavailable:
+        try:
+            result["worklogs"] = await run_fetcher_call(jira.get_worklogs, issue_key)
+        except Exception:  # noqa: BLE001
             result["worklogs"] = []
-            result["worklogs_unavailable"] = (
-                f"Toolset '{_WORKLOG_TOOLSET}' is disabled on this server."
-            )
-        else:
-            try:
-                result["worklogs"] = await run_fetcher_call(
-                    jira.get_worklogs, issue_key
-                )
-            except Exception:  # noqa: BLE001
-                result["worklogs"] = []
-            if is_truncated(result["worklogs"]):
-                result["truncated"] = True
-                result["hint"] = WORKLOGS_TRUNCATED_MESSAGE
+        if is_truncated(result["worklogs"]):
+            result["truncated"] = True
+            result["hint"] = WORKLOGS_TRUNCATED_MESSAGE
 
     if "epic_summary" in include_sections:
         # Gate on the already-fetched issue type: a non-Epic makes ZERO
@@ -1392,6 +1492,7 @@ async def get_field_options(
     project_key: Annotated[
         str | None,
         Field(
+            pattern=PROJECT_KEY_PATTERN,
             description="Project key (required for Server/DC). Example: 'PROJ'",
             default=None,
         ),
@@ -1602,7 +1703,8 @@ async def download_attachments(
     attachment_id: Annotated[
         str | None,
         Field(
-            description="Optional Jira attachment ID to download exactly one attachment."
+            pattern=NUMERIC_ID_PATTERN,
+            description="Optional Jira attachment ID to download exactly one attachment.",
         ),
     ] = None,
     as_base64: Annotated[
@@ -1930,7 +2032,12 @@ async def get_agile_boards(
 )
 async def get_board_issues(
     ctx: Context,
-    board_id: Annotated[str, Field(description="The id of the board (e.g., '1001')")],
+    board_id: Annotated[
+        str,
+        Field(
+            pattern=NUMERIC_ID_PATTERN, description="The id of the board (e.g., '1001')"
+        ),
+    ],
     jql: Annotated[
         str,
         Field(
@@ -2011,7 +2118,10 @@ async def get_board_issues(
 )
 async def get_sprints_from_board(
     ctx: Context,
-    board_id: Annotated[str, Field(description="The id of board (e.g., '1000')")],
+    board_id: Annotated[
+        str,
+        Field(pattern=NUMERIC_ID_PATTERN, description="The id of board (e.g., '1000')"),
+    ],
     state: Annotated[
         str | None,
         Field(description="Sprint state (e.g., 'active', 'future', 'closed')"),
@@ -2055,7 +2165,12 @@ async def get_sprints_from_board(
 )
 async def get_sprint_issues(
     ctx: Context,
-    sprint_id: Annotated[str, Field(description="The id of sprint (e.g., '10001')")],
+    sprint_id: Annotated[
+        str,
+        Field(
+            pattern=NUMERIC_ID_PATTERN, description="The id of sprint (e.g., '10001')"
+        ),
+    ],
     fields: Annotated[
         str,
         Field(
@@ -2663,6 +2778,18 @@ async def update_issue(
 
     inline_attachments = _parse_base64_attachments(attachments_base64)
 
+    # Caller field names become keyword arguments of the update call. A name
+    # equal to one of its parameters would bind that parameter instead of
+    # being a field, so it is refused. Attachments come only from the
+    # dedicated tool arguments.
+    for name in (*update_fields, *extra_fields):
+        if name in _UPDATE_RESERVED_FIELD_NAMES:
+            msg = (
+                f"'{name}' is not a field name. Use the dedicated tool "
+                "argument instead."
+            )
+            raise ValueError(msg)
+
     # Combine fields and additional_fields
     all_updates = {**update_fields, **extra_fields}
     if components_list:
@@ -2678,9 +2805,35 @@ async def update_issue(
     if transition:
         all_updates.pop("status", None)
 
-    visibility = _parse_visibility(comment_visibility) if comment else None
+    # Transition, comment and worklog are operations of other tools. They run
+    # here only when the same toolset and ENABLED_TOOLS decision allows them.
+    # A status field is a workflow transition as well.
     operations_performed: list[str] = []
     operations_failed: list[str] = []
+    transition_denied = _operation_unavailable_reason(
+        ctx, "jira_transitions", "jira_transition_issue"
+    )
+    comment_denied = _operation_unavailable_reason(
+        ctx, "jira_comments", "jira_add_comment"
+    )
+    worklog_denied = _operation_unavailable_reason(
+        ctx, "jira_worklog", "jira_add_worklog"
+    )
+    if transition_denied:
+        if transition:
+            operations_failed.append(f"transition: {transition_denied}")
+            transition = None
+        if "status" in all_updates:
+            all_updates.pop("status")
+            operations_failed.append(f"status: {transition_denied}")
+    if comment and comment_denied:
+        operations_failed.append(f"comment: {comment_denied}")
+        comment = None
+    if worklog and worklog_denied:
+        operations_failed.append(f"worklog: {worklog_denied}")
+        worklog = None
+
+    visibility = _parse_visibility(comment_visibility) if comment else None
     issue = None
     attachment_results = None
 
@@ -2789,6 +2942,10 @@ async def update_issue(
         )
         operations_failed.append(f"refetch: {detail}")
 
+    if issue is not None and _operation_unavailable_reason(
+        ctx, _WORKLOG_TOOLSET, "jira_get_worklog"
+    ):
+        _drop_worklog_data(issue)
     result = issue.to_simplified_dict() if issue is not None else {"key": issue_key}
     if attachment_results is not None:
         result["attachment_results"] = attachment_results
@@ -3612,7 +3769,10 @@ async def transition_issue(
 @check_write_access
 async def create_sprint(
     ctx: Context,
-    board_id: Annotated[str, Field(description="The id of board (e.g., '1000')")],
+    board_id: Annotated[
+        str,
+        Field(pattern=NUMERIC_ID_PATTERN, description="The id of board (e.g., '1000')"),
+    ],
     name: Annotated[str, Field(description="Name of the sprint (e.g., 'Sprint 1')")],
     start_date: Annotated[
         str, Field(description="Start time for sprint (ISO 8601 format)")
@@ -3659,7 +3819,12 @@ async def create_sprint(
 @check_write_access
 async def update_sprint(
     ctx: Context,
-    sprint_id: Annotated[str, Field(description="The id of sprint (e.g., '10001')")],
+    sprint_id: Annotated[
+        str,
+        Field(
+            pattern=NUMERIC_ID_PATTERN, description="The id of sprint (e.g., '10001')"
+        ),
+    ],
     name: Annotated[
         str | None, Field(description="(Optional) New name for the sprint")
     ] = None,
@@ -3721,7 +3886,9 @@ async def update_sprint(
 @check_write_access
 async def add_issues_to_sprint(
     ctx: Context,
-    sprint_id: Annotated[str, Field(description="Sprint ID to add issues to")],
+    sprint_id: Annotated[
+        str, Field(pattern=NUMERIC_ID_PATTERN, description="Sprint ID to add issues to")
+    ],
     issue_keys: Annotated[
         str,
         Field(description="Comma-separated issue keys (e.g., 'PROJ-1,PROJ-2')"),
@@ -4089,7 +4256,7 @@ async def get_project_fields(
     ctx: Context,
     project_key: Annotated[
         str,
-        Field(description="The project key, e.g. 'PROJ'."),
+        Field(pattern=PROJECT_KEY_PATTERN, description="The project key, e.g. 'PROJ'."),
     ],
 ) -> str:
     """Get the fields available on issues of a project (the create schema),
@@ -4181,7 +4348,7 @@ async def get_service_desk_queues(
     ctx: Context,
     service_desk_id: Annotated[
         str,
-        Field(description="Service desk ID (e.g., '4')"),
+        Field(pattern=NUMERIC_ID_PATTERN, description="Service desk ID (e.g., '4')"),
     ],
     start_at: Annotated[
         int,
@@ -4228,7 +4395,7 @@ async def get_queue_issues(
     ctx: Context,
     service_desk_id: Annotated[
         str,
-        Field(description="Service desk ID (e.g., '4')"),
+        Field(pattern=NUMERIC_ID_PATTERN, description="Service desk ID (e.g., '4')"),
     ],
     queue_id: Annotated[
         str,
@@ -4280,7 +4447,7 @@ async def get_request_types(
     ctx: Context,
     service_desk_id: Annotated[
         str,
-        Field(description="Service desk ID (e.g., '4')"),
+        Field(pattern=NUMERIC_ID_PATTERN, description="Service desk ID (e.g., '4')"),
     ],
     start_at: Annotated[
         int,
@@ -4320,7 +4487,7 @@ async def get_request_type_fields(
     ctx: Context,
     service_desk_id: Annotated[
         str,
-        Field(description="Service desk ID (e.g., '4')"),
+        Field(pattern=NUMERIC_ID_PATTERN, description="Service desk ID (e.g., '4')"),
     ],
     request_type_id: Annotated[
         str,
@@ -4355,7 +4522,7 @@ async def create_customer_request(
     ctx: Context,
     service_desk_id: Annotated[
         str,
-        Field(description="Service desk ID (e.g., '4')"),
+        Field(pattern=NUMERIC_ID_PATTERN, description="Service desk ID (e.g., '4')"),
     ],
     request_type_id: Annotated[
         str,
@@ -4672,7 +4839,12 @@ async def update_version(
 )
 async def get_issue_proforma_forms(
     ctx: Context,
-    issue_key: Annotated[str, Field(description="Jira issue key (e.g., 'PROJ-123')")],
+    issue_key: Annotated[
+        str,
+        Field(
+            pattern=ISSUE_KEY_PATTERN, description="Jira issue key (e.g., 'PROJ-123')"
+        ),
+    ],
 ) -> str:
     """
     Get all ProForma forms associated with a Jira issue.
@@ -4727,11 +4899,17 @@ async def get_issue_proforma_forms(
 )
 async def get_proforma_form_details(
     ctx: Context,
-    issue_key: Annotated[str, Field(description="Jira issue key (e.g., 'PROJ-123')")],
+    issue_key: Annotated[
+        str,
+        Field(
+            pattern=ISSUE_KEY_PATTERN, description="Jira issue key (e.g., 'PROJ-123')"
+        ),
+    ],
     form_id: Annotated[
         str,
         Field(
-            description="ProForma form UUID (e.g., '1946b8b7-8f03-4dc0-ac2d-5fac0d960c6a')"
+            pattern=FORM_ID_PATTERN,
+            description="ProForma form UUID (e.g., '1946b8b7-8f03-4dc0-ac2d-5fac0d960c6a')",
         ),
     ],
 ) -> str:
@@ -4798,11 +4976,17 @@ async def get_proforma_form_details(
 @check_write_access
 async def update_proforma_form_answers(
     ctx: Context,
-    issue_key: Annotated[str, Field(description="Jira issue key (e.g., 'PROJ-123')")],
+    issue_key: Annotated[
+        str,
+        Field(
+            pattern=ISSUE_KEY_PATTERN, description="Jira issue key (e.g., 'PROJ-123')"
+        ),
+    ],
     form_id: Annotated[
         str,
         Field(
-            description="ProForma form UUID (e.g., '1946b8b7-8f03-4dc0-ac2d-5fac0d960c6a')"
+            pattern=FORM_ID_PATTERN,
+            description="ProForma form UUID (e.g., '1946b8b7-8f03-4dc0-ac2d-5fac0d960c6a')",
         ),
     ],
     answers: Annotated[
@@ -5069,7 +5253,12 @@ async def get_issue_sla(
 )
 async def get_issue_development_info(
     ctx: Context,
-    issue_key: Annotated[str, Field(description="Jira issue key (e.g., 'PROJ-123')")],
+    issue_key: Annotated[
+        str,
+        Field(
+            pattern=ISSUE_KEY_PATTERN, description="Jira issue key (e.g., 'PROJ-123')"
+        ),
+    ],
     application_type: Annotated[
         str | None,
         Field(

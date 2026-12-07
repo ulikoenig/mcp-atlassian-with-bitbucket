@@ -15,8 +15,9 @@ from contextlib import contextmanager
 from typing import Any
 
 from ..exceptions import ScopeViolationError
+from ..models.jira.changelog_identity import field_metadata_identity_kinds
 from ..models.jira.issue import field_metadata_kinds, normalize_field_name
-from ..utils.urls import path_segment
+from ..utils.urls import ensure_single_segment_id, path_segment
 from .client import JiraClient
 
 logger = logging.getLogger("mcp-jira")
@@ -53,24 +54,87 @@ def _denied_as(kind: str, value: object) -> Iterator[None]:
         raise _denied(kind, value) from None
 
 
-def _issue_reference(value: object) -> object:
-    """Return the issue key or ID a parent/epic value points at.
+def _issue_references(value: object) -> list[object]:
+    """Return every issue key or ID a parent/epic value points at.
 
-    ``None`` and ``""`` clear a reference and are returned as None. A dict
-    yields its ``key`` or ``id``; any other dict is returned unchanged so the
-    check denies it.
+    ``None`` and ``""`` clear a reference and yield nothing. A dict yields
+    both its ``key`` and its ``id``, because Jira may act on either, so each
+    must be checked. A dict with any other member, or without an identifier,
+    is returned unchanged so the check denies it.
     """
     if value is None or value == "":
-        return None
+        return []
     if isinstance(value, dict):
-        ref = value.get("key") or value.get("id")
-        return ref if ref is not None else value
+        if not value or set(value) - {"key", "id"}:
+            return [value]
+        refs: list[object] = []
+        for name in ("key", "id"):
+            member = value.get(name)
+            if member is None or member == "":
+                continue
+            is_int = isinstance(member, int) and not isinstance(member, bool)
+            refs.append(str(member) if is_int else member)
+        return refs or [value]
     if isinstance(value, int) and not isinstance(value, bool):
-        return str(value)
-    return value
+        return [str(value)]
+    return [value]
 
 
 _REFERENCE_VERBS = ("set", "add", "edit")
+
+# What the field metadata says a custom field holds, for a write payload.
+# "issue" and "plain" are the labels of ``field_metadata_kinds``; its "drop"
+# label is a sprint field, "unknown" is a field the metadata does not classify.
+_SPRINT_KIND = "drop"
+_KEY_SHAPED = re.compile(r"\b[A-Za-z][A-Za-z0-9_]*-\d+\b")
+# Jira Software field types that are neither Epic Link nor Sprint (Epic Name,
+# Epic Status, Epic Color, Rank...) hold no reference.
+_PLAIN_VENDOR = "com.pyxis.greenhopper.jira:"
+
+
+def _sprint_references(value: object) -> list[object]:
+    """Return every sprint id a Sprint field value points at.
+
+    ``None``, ``""`` and an empty list clear the field and yield nothing. An
+    int or a ``{"id": ...}`` object yields its id, a list yields each item.
+    Anything else is returned unchanged so the check denies it.
+    """
+    if value is None or value == "" or value == []:
+        return []
+    refs: list[object] = []
+    for item in value if isinstance(value, list) else [value]:
+        if isinstance(item, dict) and set(item) == {"id"}:
+            item = item["id"]
+        is_int = isinstance(item, int) and not isinstance(item, bool)
+        refs.append(str(item) if is_int else item)
+    return refs
+
+
+def _shape_references(value: object) -> tuple[list[str], bool]:
+    """Find what looks like an issue reference in a value of unknown type.
+
+    Returns the issue keys found in the strings of ``value`` (nested lists and
+    objects are searched) and whether it holds a number or digit string, which
+    could be an issue or sprint id.
+    """
+    keys: list[str] = []
+    numeric = False
+    stack: list[object] = [value]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, dict):
+            stack.extend(node.values())
+        elif isinstance(node, list | tuple):
+            stack.extend(node)
+        elif isinstance(node, str):
+            text = node.strip()
+            found = _KEY_SHAPED.findall(text)
+            keys.extend(found)
+            if not found and text.isdigit():
+                numeric = True
+        elif isinstance(node, int | float) and not isinstance(node, bool):
+            numeric = True
+    return keys, numeric
 
 
 _BOARD_PROJECT_PAGES = 20
@@ -142,7 +206,7 @@ def board_in_scope(jira: Any, board: dict[str, Any], allowed: frozenset[str]) ->
 # issue arguments of issue functions. Values of other fields (labels, versions,
 # sprints, users, text) are left alone however they look.
 
-_JQL_ISSUE_FIELDS = frozenset({"key", "issuekey", "issue", "id", "parent"})
+_JQL_ISSUE_FIELDS = frozenset({"key", "issuekey", "issue", "id", "parent", "issuelink"})
 # Without field metadata these names are still taken as issue references.
 _JQL_ISSUE_FIELD_NAMES = frozenset({"epic link", "parent link"})
 # Jira system fields whose values are not issues.
@@ -160,6 +224,10 @@ _JQL_STANDARD_FIELDS = frozenset(
         "votes", "watcher", "watchers", "worklogauthor", "worklogcomment",
         "worklogdate", "workratio", "development", "team", "request",
         "requesttype", "requestchannel", "epic name", "story points",
+        "story point estimate", "rank", "flagged", "start date", "progress",
+        "aggregateprogress", "aggregatetimespent", "aggregatetimeestimate",
+        "aggregatetimeoriginalestimate", "fixversions", "components",
+        "affectedversions", "time tracking",
     }
 )  # fmt: skip
 # Issue functions and the positions of their issue arguments.
@@ -177,15 +245,65 @@ _JQL_RESERVED = frozenset(
      "on"}
 )  # fmt: skip
 _JQL_OPERATOR_CHARS = "=!<>~"
-_ISSUE_KEY_FULL_RE = re.compile(r"([A-Za-z][A-Za-z0-9_]*)-(\d+)")
-_CF_RE = re.compile(r"cf\[(\d+)\]", re.IGNORECASE)
-_JQL_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", " ": " "}
+# Unicode-aware on purpose: a project part such as "ſECRET" upper-cases to an
+# ASCII key, so a lookalike must reach the allowlist test instead of passing as
+# "not an issue key".
+_ISSUE_KEY_FULL_RE = re.compile(r"([^\W\d]\w*)-(\d+)")
+# Entity properties (``issue.property[x].y``) hold no issue.
+_JQL_PROPERTY_PREFIXES = ("issue.property[", "project.property[")
+_CF_RE = re.compile(r"cf\s*\[\s*(\d+)\s*\]", re.IGNORECASE)
+# What ``cf[N]`` can look like while its pieces are still being joined, and
+# when it is complete. JQL lets whitespace stand between the pieces.
+_CF_PARTIAL_RE = re.compile(r"cf(\[(\d+\]?)?)?", re.IGNORECASE)
+_CF_FULL_RE = re.compile(r"cf\[\d+\]", re.IGNORECASE)
+_CF_MAX_PIECES = 4
+_JQL_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "b": "\b", "f": "\f", " ": " "}
+_HEX4_RE = re.compile(r"[0-9A-Fa-f]{4}")
+
+
+def _jql_escape(jql: str, j: int) -> tuple[str, int]:
+    """Decode the escape at ``jql[j]`` (a backslash that is not the last char).
+
+    Returns the character it stands for and the index after the escape.
+    """
+    nxt = jql[j + 1]
+    if nxt == "u" and _HEX4_RE.fullmatch(jql[j + 2 : j + 6]):
+        return chr(int(jql[j + 2 : j + 6], 16)), j + 6
+    return _JQL_ESCAPES.get(nxt, nxt), j + 2
+
+
+def _join_cf_references(tokens: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """Join the words of a spaced ``cf [N]`` or ``cf[ N ]`` into ``cf[N]``."""
+    joined: list[tuple[str, str]] = []
+    i, n = 0, len(tokens)
+    while i < n:
+        kind, text = tokens[i]
+        if kind == "word" and _CF_PARTIAL_RE.fullmatch(text):
+            piece, j = text, i
+            while (
+                not _CF_FULL_RE.fullmatch(piece)
+                and j + 1 < n
+                and j - i + 1 < _CF_MAX_PIECES
+                and tokens[j + 1][0] == "word"
+                and _CF_PARTIAL_RE.fullmatch(piece + tokens[j + 1][1])
+            ):
+                piece += tokens[j + 1][1]
+                j += 1
+            if _CF_FULL_RE.fullmatch(piece):
+                joined.append(("word", piece))
+                i = j + 1
+                continue
+        joined.append(tokens[i])
+        i += 1
+    return joined
 
 
 def _jql_tokens(jql: str) -> list[tuple[str, str]]:
     """Split JQL into ("str"|"word"|"op"|"punct", text) tokens, in one pass.
 
-    Quoted strings are unescaped as JQL does (``\\"``, ``\\uXXXX``, ...).
+    Quoted strings and unquoted words are unescaped as JQL does (``\\"``,
+    ``\\uXXXX``, ...), so a token holds the value Jira evaluates. A spaced
+    ``cf [N]`` becomes one ``cf[N]`` word.
     """
     tokens: list[tuple[str, str]] = []
     i, n = 0, len(jql)
@@ -198,15 +316,8 @@ def _jql_tokens(jql: str) -> list[tuple[str, str]]:
             buf: list[str] = []
             while j < n and jql[j] != c:
                 if jql[j] == "\\" and j + 1 < n:
-                    nxt = jql[j + 1]
-                    if nxt == "u" and re.fullmatch(
-                        r"[0-9A-Fa-f]{4}", jql[j + 2 : j + 6]
-                    ):
-                        buf.append(chr(int(jql[j + 2 : j + 6], 16)))
-                        j += 6
-                        continue
-                    buf.append(_JQL_ESCAPES.get(nxt, nxt))
-                    j += 2
+                    char, j = _jql_escape(jql, j)
+                    buf.append(char)
                     continue
                 buf.append(jql[j])
                 j += 1
@@ -223,16 +334,23 @@ def _jql_tokens(jql: str) -> list[tuple[str, str]]:
             i = j
         else:
             j = i
-            while (
-                j < n
-                and not jql[j].isspace()
-                and jql[j] not in "(),\"'"
-                and jql[j] not in _JQL_OPERATOR_CHARS
-            ):
+            word: list[str] = []
+            while j < n:
+                if jql[j] == "\\" and j + 1 < n:
+                    char, j = _jql_escape(jql, j)
+                    word.append(char)
+                    continue
+                if (
+                    jql[j].isspace()
+                    or jql[j] in "(),\"'"
+                    or jql[j] in _JQL_OPERATOR_CHARS
+                ):
+                    break
+                word.append(jql[j])
                 j += 1
-            tokens.append(("word", jql[i:j]))
+            tokens.append(("word", "".join(word)))
             i = j
-    return tokens
+    return _join_cf_references(tokens)
 
 
 def _normalize_field(name: str) -> str:
@@ -258,13 +376,21 @@ def refuse_out_of_scope_jql_references(
     """Refuse JQL whose issue positions name an issue outside the allowlist.
 
     Issue positions are operands of ``key``, ``issuekey``, ``issue``, ``id``,
-    ``parent`` and of custom fields that the field metadata types as issue
-    references (Epic Link, Parent Link), by name or ``cf[N]``; and the issue
-    arguments of issue functions such as ``linkedIssues``, also inside a list.
-    An issue ID there is refused, since its project is not known without a
-    lookup. Without field metadata, a key-shaped or numeric operand of a
-    custom or unknown field is refused. Saved filters, app functions,
-    ``CHANGED FROM/TO`` operands and nested function arguments are not checked.
+    ``parent``, ``issueLink`` and of custom fields that the field metadata types
+    as issue references (Epic Link, Parent Link), by name or ``cf[N]``; and the
+    issue arguments of issue functions such as ``linkedIssues``, also inside a
+    list. Escapes (``\\u0053``, ``\\-``) are decoded in unquoted words as in
+    quoted strings, a function name may be quoted, and ``cf [N]`` may contain
+    whitespace, as in Jira. An issue ID there is refused, since its project is
+    not known without a lookup. A key-shaped or numeric operand of a field that
+    is neither a known issue field nor known to hold no issue (a custom field
+    the metadata does not describe, or any field when the metadata cannot be
+    read) is refused. The ``FROM`` and ``TO`` operands of ``CHANGED`` are
+    operands of that field, and the arguments of functions nested in function
+    arguments are checked by their own positions. A value that holds a control
+    character (an escape such as ``\\b`` or ``\\f``, which this reader cannot
+    confirm Jira decodes alike) is refused where an issue is expected. Saved
+    filters and app functions are not checked.
 
     Args:
         jql: Caller JQL.
@@ -285,24 +411,41 @@ def refuse_out_of_scope_jql_references(
         return kinds_cache[0]
 
     def field_role(name: str) -> str:
-        """Return "issue", "unverified" or "other" for a field name."""
+        """Return "issue", "unverified", "unknown" or "other" for a field name."""
         field = _normalize_field(name)
         if field in _JQL_ISSUE_FIELDS:
             return "issue"
-        if field in _JQL_STANDARD_FIELDS:
+        if field in _JQL_STANDARD_FIELDS or field.startswith(_JQL_PROPERTY_PREFIXES):
             return "other"
         known = kinds()
         if known is None:
             return "issue" if field in _JQL_ISSUE_FIELD_NAMES else "unverified"
-        return "issue" if known.get(field) == "issue" else "other"
+        kind = known.get(field)
+        if kind is None:
+            # Not a field known to hold no issue (for example ``issueLink`` or
+            # an app field type), so a key-shaped value is checked.
+            return "unknown"
+        return "issue" if kind == "issue" else "other"
 
     def check(value: str, role: str) -> None:
+        if role == "issue" and any(ord(char) < 32 for char in value.strip()):
+            # A control character comes from an escape (backspace, form feed)
+            # that Jira may read differently from this reader; no key has one.
+            raise ScopeViolationError(
+                "JQL issue value holds a control character and cannot be checked "
+                f"against the configured {_FILTER_NAME}."
+            )
         if role == "other" or not _out_of_scope_issue_value(value, allowed):
             return
         if role == "unverified":
             raise ScopeViolationError(
                 f"JQL value '{value}' could not be checked against the configured "
                 f"{_FILTER_NAME}: the field metadata is not available."
+            )
+        if role == "unknown":
+            raise ScopeViolationError(
+                f"JQL value '{value}' could not be checked against the configured "
+                f"{_FILTER_NAME}: the field is not known to hold no issue."
             )
         if value.strip().isdigit():
             raise ScopeViolationError(
@@ -317,26 +460,39 @@ def refuse_out_of_scope_jql_references(
     def is_call(i: int) -> bool:
         return (
             i + 1 < n
-            and tokens[i][0] == "word"
+            and tokens[i][0] in ("word", "str")
             and tokens[i][1].lower() not in _JQL_RESERVED
             and tokens[i + 1] == ("punct", "(")
         )
 
     def skip_call(i: int) -> int:
-        """Check the issue arguments of the call at ``i``; return its end."""
-        positions = _JQL_ISSUE_FUNCTIONS.get(tokens[i][1].lower(), ())
-        depth, arg, j = 0, 0, i + 1
-        while j < n:
+        """Check the issue arguments of the call at ``i``; return its end.
+
+        Calls nested in the arguments are checked by their own positions. A
+        parenthesised group inside an argument counts as that argument. The
+        nesting is tracked on a stack, so a deeply nested query cannot exhaust
+        the interpreter's recursion limit.
+        """
+        # Each level: (issue argument positions or None for a group, whether a
+        # group's enclosing argument is an issue argument, current argument).
+        stack: list[list[Any]] = [
+            [_JQL_ISSUE_FUNCTIONS.get(tokens[i][1].lower(), ()), False, 0]
+        ]
+        j = i + 2
+        while j < n and stack:
             kind, text = tokens[j]
+            top = stack[-1]
+            checked = top[1] if top[0] is None else top[2] in top[0]
             if (kind, text) == ("punct", "("):
-                depth += 1
+                stack.append([None, checked, 0])
             elif (kind, text) == ("punct", ")"):
-                depth -= 1
-                if depth == 0:
-                    return j + 1
-            elif (kind, text) == ("punct", ",") and depth == 1:
-                arg += 1
-            elif depth == 1 and arg in positions and kind in ("str", "word"):
+                stack.pop()
+            elif (kind, text) == ("punct", ",") and top[0] is not None:
+                top[2] += 1
+            elif is_call(j):
+                stack.append([_JQL_ISSUE_FUNCTIONS.get(text.lower(), ()), False, 0])
+                j += 1
+            elif checked and kind in ("str", "word"):
                 check(text, "issue")
             j += 1
         return j
@@ -358,6 +514,41 @@ def refuse_out_of_scope_jql_references(
             return j
         return None
 
+    def changed_clause(i: int, role: str) -> int:
+        """Check the operands of ``CHANGED [FROM x] [TO y] [BY ...]`` at ``i``.
+
+        ``FROM`` and ``TO`` take values of the changed field; ``BY``, ``AFTER``,
+        ``BEFORE``, ``ON`` and ``DURING`` take users and dates. Returns where
+        the clause ends.
+        """
+        while i < n:
+            word = tokens[i][1].lower() if tokens[i][0] == "word" else ""
+            if word not in ("from", "to", "by", "after", "before", "on", "during"):
+                return i
+            operand_role = role if word in ("from", "to") else "other"
+            i += 1
+            if i >= n:
+                return i
+            if is_call(i):
+                i = skip_call(i)
+            elif tokens[i] == ("punct", "("):
+                i += 1
+                while i < n and tokens[i] != ("punct", ")"):
+                    if is_call(i):
+                        i = skip_call(i)
+                        continue
+                    if tokens[i][0] in ("str", "word"):
+                        check(tokens[i][1], operand_role)
+                    i += 1
+                i += 1
+            else:
+                if tokens[i][0] == "str" or (
+                    tokens[i][0] == "word" and tokens[i][1].lower() not in _JQL_RESERVED
+                ):
+                    check(tokens[i][1], operand_role)
+                i += 1
+        return i
+
     i = 0
     field: tuple[str, str] | None = None
     while i < n:
@@ -368,6 +559,15 @@ def refuse_out_of_scope_jql_references(
         start = operator_end(i)
         if start is None:
             kind, text = tokens[i]
+            if kind == "word" and text.lower() == "changed":
+                role = (
+                    field_role(field[1])
+                    if field is not None and field[1].lower() not in _JQL_RESERVED
+                    else "other"
+                )
+                field = None
+                i = changed_clause(i + 1, role)
+                continue
             field = (kind, text) if kind in ("str", "word") else None
             i += 1
             continue
@@ -405,6 +605,8 @@ def output_scope_kwargs(fetcher: Any) -> dict[str, Any]:
 
     ``changelog_field_kinds`` reads the field metadata only when a model has
     changelogs to filter, and returns None when the metadata cannot be read.
+    ``changelog_identity_kinds`` does the same for the identity privacy guard,
+    which needs to know which changed fields hold a person.
 
     Args:
         fetcher: A Jira fetcher (``config`` and, when available, ``get_fields``).
@@ -428,9 +630,27 @@ def output_scope_kwargs(fetcher: Any) -> dict[str, Any]:
         memo.append(result)
         return result
 
+    identity_memo: list[dict[str, str] | None] = []
+
+    def identity_kinds() -> dict[str, str] | None:
+        # None means the metadata could not be read; custom fields are then
+        # treated as holding a person.
+        if identity_memo:
+            return identity_memo[0]
+        get_fields = getattr(fetcher, "get_fields", None)
+        identity: dict[str, str] | None = None
+        if callable(get_fields):
+            try:
+                identity = field_metadata_identity_kinds(get_fields(raise_errors=True))
+            except Exception:  # noqa: BLE001 - any failure means "unknown"
+                identity = None
+        identity_memo.append(identity)
+        return identity
+
     return {
         "allowed_projects": allowed_project_keys(fetcher.config),
         "changelog_field_kinds": field_kinds,
+        "changelog_identity_kinds": identity_kinds,
     }
 
 
@@ -481,6 +701,8 @@ class ScopeMixin(JiraClient):
         if not isinstance(issue_key, str) or not issue_key.strip():
             raise _denied("issue", issue_key)
         try:
+            # The key goes into a REST path; anything but one plain segment denies.
+            ensure_single_segment_id(issue_key.strip(), "issue_key")
             issue = self.jira.issue(issue_key.strip(), fields="project")
             project = ((issue or {}).get("fields") or {}).get("project") or {}
             project_key = project.get("key")
@@ -491,26 +713,75 @@ class ScopeMixin(JiraClient):
             raise _denied("issue", issue_key)
 
     def _epic_link_field_id(self) -> str | None:
+        """Return the ID of the Epic Link field, or None if the instance has none.
+
+        Raises:
+            ScopeViolationError: When the field metadata could not be read, so
+                "no Epic Link field" cannot be told from "unknown". Callers
+                must not treat that as "nothing to check".
+        """
         try:
-            field_ids = self.get_field_ids_to_epic()  # type: ignore[attr-defined]
-        except Exception as e:  # noqa: BLE001 - no epic link field known
-            logger.debug(f"Could not discover the Epic Link field: {e}")
-            return None
+            field_ids = self.get_field_ids_to_epic(  # type: ignore[attr-defined]
+                raise_errors=True
+            )
+        except Exception as e:  # noqa: BLE001 - any failure is "unknown"
+            logger.warning(f"Could not discover the Epic Link field: {e}")
+            raise _denied("custom field", "Epic Link") from e
         field_id = field_ids.get("epic_link") if isinstance(field_ids, dict) else None
         return field_id if isinstance(field_id, str) and field_id else None
+
+    def _drop_unverified_reference_values(self, fields: dict[str, Any]) -> None:
+        """Remove custom field values that may name an out-of-scope issue.
+
+        For a returned issue whose Epic Link field could not be discovered. The
+        custom fields the metadata classifies as issue references are checked
+        by the keys in their values; without metadata every custom field is, so
+        that an Epic Link value cannot be returned just because the lookup
+        failed.
+
+        Args:
+            fields: The ``fields`` of the issue returned by Jira (mutated).
+        """
+        allowed = self.allowed_projects()
+        if allowed is None:
+            return
+        kinds = self._write_field_kinds()
+        for name, value in list(fields.items()):
+            if not str(name).startswith("customfield_"):
+                continue
+            kind = (kinds or {}).get(normalize_field_name(str(name)))
+            if kind is not None and kind != "issue":
+                continue
+            keys, numeric = _shape_references(value)
+            # A number in an issue reference field is an issue ID, whose
+            # project is not known here.
+            out = numeric and kind == "issue"
+            for key in keys:
+                match = _ISSUE_KEY_FULL_RE.fullmatch(key)
+                out = out or match is None or match.group(1).upper() not in allowed
+            if out:
+                logger.info("Dropping a custom field value outside the filter")
+                fields.pop(name, None)
 
     def ensure_issue_relations_allowed(
         self,
         fields: dict[str, Any] | None,
         update: dict[str, Any] | None = None,
     ) -> None:
-        """Check the issues a create, update or transition payload points at.
+        """Check the issues and sprints a create, update or transition payload names.
 
-        ``fields.parent``, the Epic Link custom field, and the ``parent``,
-        Epic Link and ``issuelinks`` operations of an ``update`` payload each
-        name another issue. Writing them would attach the issue to an issue
-        outside the allowlist, so every named issue must be allowed. Clearing
-        a parent or epic link (``None``) is allowed.
+        ``parent``, the ``issuelinks`` operations of an ``update`` payload and
+        every custom field the field metadata classifies as an issue reference
+        (Epic Link, Parent Link) each name another issue. Sprint custom fields
+        name a sprint. Writing them would attach the issue to an object
+        outside the allowlist, so every named issue must be allowed and every
+        named sprint must come from an allowed board. Clearing a reference
+        (``None``) is allowed.
+
+        A custom field the metadata does not classify is checked by the shape
+        of its value: a key-shaped string must name an allowed issue. When the
+        metadata cannot be read, a custom field holding a number or digit
+        string is refused too, because it could be an issue or sprint id.
 
         Args:
             fields: The ``fields`` payload sent to Jira.
@@ -520,14 +791,43 @@ class ScopeMixin(JiraClient):
             return
         fields = fields or {}
         update = update or {}
+        kinds: dict[str, str] | None = {}
         epic_link = None
-        if any(k.startswith("customfield_") for k in (*fields, *update)):
-            epic_link = self._epic_link_field_id()
+        names = {normalize_field_name(str(k)) for k in (*fields, *update)}
+        if names - {"parent", "issuelinks"}:
+            try:
+                epic_link = self._epic_link_field_id()
+            except ScopeViolationError:
+                # Without the Epic Link ID its value is found only by what the
+                # field metadata says or by the shape of the value, and a
+                # failed lookup must not look like an instance without one.
+                epic_link = None
+            kinds = self._write_field_kinds()
 
         refs: list[object] = []
-        for name in ("parent", epic_link):
-            if name and name in fields:
-                refs.append(_issue_reference(fields[name]))
+        sprints: list[object] = []
+
+        def collect(name: object, value: object) -> None:
+            label = normalize_field_name(str(name))
+            # Any spelling of "parent" is checked, not only the exact key.
+            if name == epic_link or label == "parent":
+                refs.extend(_issue_references(value))
+                return
+            kind = (kinds or {}).get(label)
+            if kind == "issue":
+                refs.extend(_issue_references(value))
+            elif kind == _SPRINT_KIND:
+                sprints.extend(_sprint_references(value))
+            elif kind is None and label.startswith("customfield_"):
+                keys, numeric = _shape_references(value)
+                refs.extend(keys)
+                # A bare number could be an issue or sprint id of an app field
+                # the metadata does not describe, however well it is readable.
+                if numeric:
+                    raise _denied("custom field", name)
+
+        for name, value in fields.items():
+            collect(name, value)
         for name, operations in update.items():
             ops = operations if isinstance(operations, list) else [operations]
             for op in ops:
@@ -537,17 +837,44 @@ class ScopeMixin(JiraClient):
                     if verb not in op:
                         continue
                     value = op[verb]
-                    if name in ("parent", epic_link):
-                        refs.append(_issue_reference(value))
-                    elif name == "issuelinks" and isinstance(value, dict):
-                        refs.extend(
-                            _issue_reference(value.get(side))
-                            for side in ("inwardIssue", "outwardIssue")
-                            if side in value
-                        )
+                    if name == "issuelinks":
+                        if isinstance(value, dict):
+                            for side in ("inwardIssue", "outwardIssue"):
+                                if side in value:
+                                    refs.extend(_issue_references(value[side]))
+                    else:
+                        collect(name, value)
         for ref in refs:
             if ref is not None:
                 self.ensure_issue_allowed(ref)
+        for sprint in sprints:
+            self.ensure_sprint_allowed(sprint)
+
+    def _write_field_kinds(self) -> dict[str, str] | None:
+        """Classify the custom fields of the instance from its field metadata.
+
+        Same classification as the read-side filter (``field_metadata_kinds``),
+        keyed by normalised field id and name; the other Jira Software field
+        types (Epic Name, Story Points...) hold no reference and count as
+        plain. None means the metadata could not be read or is empty.
+        """
+        get_fields = getattr(self, "get_fields", None)
+        if not callable(get_fields):
+            return None
+        try:
+            fields = get_fields(raise_errors=True)
+            if not fields:
+                return None
+            kinds: dict[str, str] = dict(field_metadata_kinds(fields))
+            for field in fields:
+                custom = str((field.get("schema") or {}).get("custom") or "")
+                key = normalize_field_name(str(field.get("id") or ""))
+                if key and key not in kinds and custom.startswith(_PLAIN_VENDOR):
+                    kinds[key] = "plain"
+            return kinds
+        except Exception as e:  # noqa: BLE001 - any failure means "unknown"
+            logger.warning(f"Could not read the Jira field metadata: {e}")
+            return None
 
     def ensure_issues_allowed(self, issue_keys: object) -> None:
         """Check every issue in a list or comma-separated string."""

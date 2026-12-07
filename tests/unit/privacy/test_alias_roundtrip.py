@@ -1,6 +1,7 @@
 """Tests for caller- and tenant-isolated identity alias resolution."""
 
 import asyncio
+from collections import OrderedDict
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any
@@ -442,3 +443,63 @@ def test_bitbucket_write_helper_preserves_plain_and_resolves_alias() -> None:
     finally:
         reset_alias_caller_scope(caller_scope)
         reset_alias_roundtrip_registry_scope(registry_scope)
+
+
+class _CountingRecords(OrderedDict[Any, Any]):
+    """Registry records that count how many entries the registry visits."""
+
+    visited = 0
+
+    def items(self) -> Any:  # type: ignore[override]
+        for entry in super().items():
+            self.visited += 1
+            yield entry
+
+    def values(self) -> Any:  # type: ignore[override]
+        for value in super().values():
+            self.visited += 1
+            yield value
+
+
+def test_registering_many_aliases_does_not_rescan_the_records() -> None:
+    registry = AliasRoundtripRegistry(_config())
+    records = _CountingRecords()
+    registry._records = records
+    count = 2000
+    caller_scope = begin_alias_caller_scope()
+    try:
+        record_alias_caller(ToolService.JIRA, "https://jira.example", "token")
+        for number in range(count):
+            registry.register(
+                service=ToolService.JIRA,
+                instance="https://jira.example",
+                alias=f"pid:v1:alias{number}",
+                login=f"user{number}",
+                local_id=None,
+            )
+    finally:
+        reset_alias_caller_scope(caller_scope)
+
+    assert len(records) == count
+    # Scanning every record on every call visits about count * count / 2 entries.
+    assert records.visited < count * 5
+
+
+def test_records_expire_after_the_skipped_scans() -> None:
+    boundary = datetime(2026, 10, 6, tzinfo=timezone.utc)
+    clock = MutableClock(boundary - timedelta(hours=1))
+    registry = AliasRoundtripRegistry(_config(), clock=clock, max_entries=3)
+    for number in range(5):
+        _register(registry, alias=f"pid:v1:early{number}", login=f"early{number}")
+    # The oldest records were evicted; the survivors still expire on time.
+    assert _resolve(registry, alias="pid:v1:early4") == "early4"
+    clock.current = boundary + timedelta(hours=1)
+    _register(registry, alias="pid:v1:late", login="late")
+
+    assert _resolve(registry, alias="pid:v1:late") == "late"
+    for number in (2, 3, 4):
+        with pytest.raises(AliasResolutionError, match="expired"):
+            _resolve(registry, alias=f"pid:v1:early{number}")
+    clock.current = boundary + timedelta(days=1, hours=1)
+    with pytest.raises(AliasResolutionError, match="expired"):
+        _resolve(registry, alias="pid:v1:late")

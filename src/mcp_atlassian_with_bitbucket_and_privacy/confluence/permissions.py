@@ -1,13 +1,83 @@
 """Module for Confluence permission operations."""
 
 import logging
-from typing import Any, cast
+from typing import Any
 
 from requests.exceptions import HTTPError
 
+from ..privacy.runtime import privacy_safe_exception_detail
+from ..utils.urls import path_segment, single_segment_ids
 from .client import ConfluenceClient
 
 logger = logging.getLogger("mcp-atlassian-with-bitbucket-and-privacy")
+
+
+_SCALAR_TYPES = (str, int)
+
+
+def _scalar_fields(source: object, keys: tuple[str, ...]) -> dict[str, Any]:
+    """Copy the listed keys of ``source`` that hold a string or an integer."""
+    if not isinstance(source, dict):
+        return {}
+    return {
+        key: source[key]
+        for key in keys
+        if isinstance(source.get(key), _SCALAR_TYPES)
+        and not isinstance(source[key], bool)
+    }
+
+
+def _permission_check_result(payload: object) -> dict[str, bool]:
+    """Reduce a permission-check answer to its documented ``hasPermission``.
+
+    Raises:
+        ValueError: If the answer does not carry a boolean ``hasPermission``.
+    """
+    if not isinstance(payload, dict) or not isinstance(
+        payload.get("hasPermission"), bool
+    ):
+        msg = "Unexpected response shape from the permission check"
+        raise ValueError(msg)
+    return {"hasPermission": payload["hasPermission"]}
+
+
+def _space_permissions_result(payload: object) -> dict[str, Any]:
+    """Reduce a space-permissions answer to the documented fields.
+
+    Only the assignment ``id``, the ``principal`` (``type`` and ``id``), the
+    ``operation`` (``key``, ``targetType``, ``target``) and the pagination link
+    are kept, so an unexpected upstream answer cannot carry page content or
+    other identifiers to the client.
+
+    Raises:
+        ValueError: If the answer has no ``results`` list of objects.
+    """
+    results = payload.get("results") if isinstance(payload, dict) else None
+    if not isinstance(results, list) or not all(isinstance(r, dict) for r in results):
+        msg = "Unexpected response shape from the space permissions endpoint"
+        raise ValueError(msg)
+    entries: list[dict[str, Any]] = []
+    for item in results:
+        entry = _scalar_fields(item, ("id",))
+        principal = _scalar_fields(item.get("principal"), ("type", "id"))
+        if principal:
+            entry["principal"] = principal
+        operation = _scalar_fields(
+            item.get("operation"), ("key", "targetType", "target")
+        )
+        if operation:
+            entry["operation"] = operation
+        entries.append(entry)
+    shaped: dict[str, Any] = {"results": entries}
+    links = payload.get("_links") if isinstance(payload, dict) else None
+    next_link = links.get("next") if isinstance(links, dict) else None
+    if (
+        isinstance(next_link, str)
+        and next_link.startswith("/")
+        and not next_link.startswith("//")
+    ):
+        shaped["_links"] = {"next": next_link}
+    return shaped
 
 
 class PermissionsMixin(ConfluenceClient):
@@ -33,6 +103,7 @@ class PermissionsMixin(ConfluenceClient):
             base_url = f"{base_url}/wiki"
         return base_url
 
+    @single_segment_ids("content_id")
     def check_content_permissions(
         self,
         content_id: str,
@@ -61,7 +132,7 @@ class PermissionsMixin(ConfluenceClient):
         self._require_cloud_permissions_api()
         url = (
             f"{self._permissions_rest_base_url()}"
-            f"/rest/api/content/{content_id}/permission/check"
+            f"/rest/api/content/{path_segment(content_id)}/permission/check"
         )
         body = {
             "operation": operation,
@@ -73,20 +144,25 @@ class PermissionsMixin(ConfluenceClient):
         try:
             response = self.confluence._session.post(url, json=body)
             response.raise_for_status()
-            return cast(dict[str, Any], response.json())
+            return _permission_check_result(response.json())
         except HTTPError as e:
+            detail = privacy_safe_exception_detail(e)
             if e.response is not None and e.response.status_code in (401, 403):
                 raise
             logger.error(
-                f"HTTP error checking content permissions for '{content_id}': {e}"
+                f"HTTP error checking content permissions for '{content_id}': {detail}"
             )
             msg = f"Failed to check permissions for content '{content_id}': {e}"
             raise ValueError(msg) from e
         except Exception as e:
-            logger.error(f"Error checking content permissions for '{content_id}': {e}")
+            detail = privacy_safe_exception_detail(e)
+            logger.error(
+                f"Error checking content permissions for '{content_id}': {detail}"
+            )
             msg = f"Failed to check permissions for content '{content_id}': {e}"
             raise ValueError(msg) from e
 
+    @single_segment_ids("space_id")
     def get_space_permissions(
         self,
         space_id: str,
@@ -112,7 +188,8 @@ class PermissionsMixin(ConfluenceClient):
         """
         self._require_cloud_permissions_api()
         url = (
-            f"{self._permissions_rest_base_url()}/api/v2/spaces/{space_id}/permissions"
+            f"{self._permissions_rest_base_url()}"
+            f"/api/v2/spaces/{path_segment(space_id)}/permissions"
         )
         params: dict[str, Any] = {"limit": limit}
         if cursor is not None:
@@ -120,18 +197,21 @@ class PermissionsMixin(ConfluenceClient):
         try:
             response = self.confluence._session.get(url, params=params)
             response.raise_for_status()
-            return cast(dict[str, Any], response.json())
+            return _space_permissions_result(response.json())
         except HTTPError as e:
+            detail = privacy_safe_exception_detail(e)
             if e.response is not None and e.response.status_code in (401, 403):
                 raise
             logger.error(
-                f"HTTP error fetching space permissions for space '{space_id}': {e}"
+                f"HTTP error fetching space permissions for space '{space_id}': "
+                f"{detail}"
             )
             msg = f"Failed to get permissions for space '{space_id}': {e}"
             raise ValueError(msg) from e
         except Exception as e:
+            detail = privacy_safe_exception_detail(e)
             logger.error(
-                f"Error fetching space permissions for space '{space_id}': {e}"
+                f"Error fetching space permissions for space '{space_id}': {detail}"
             )
             msg = f"Failed to get permissions for space '{space_id}': {e}"
             raise ValueError(msg) from e

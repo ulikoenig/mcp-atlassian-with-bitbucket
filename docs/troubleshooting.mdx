@@ -227,6 +227,10 @@ Header values containing sensitive information are automatically masked in logs.
     JIRA_PROJECT_KEY_PATTERN=^[A-Z0-9][A-Z0-9_]*$
     ```
 
+    A pattern that would also accept path-changing values (`.+`, an unanchored
+    pattern, one that allows `/` or whitespace) is refused: the server logs an error
+    and keeps the default.
+
     See [Jira Key Validation](/docs/configuration#jira-key-validation).
   </Accordion>
 
@@ -308,6 +312,9 @@ Header values containing sensitive information are automatically masked in logs.
     ATLASSIAN_PROXY_WPAD_ENABLE=true
     ATLASSIAN_PROXY_WPAD_URL=http://wpad/wpad.dat
     ```
+    - PAC/WPAD errors and logs show the PAC URL without its credentials
+      (user, password), query and fragment. Check the operator-side
+      configuration if you need the full value.
   </Accordion>
 </AccordionGroup>
 

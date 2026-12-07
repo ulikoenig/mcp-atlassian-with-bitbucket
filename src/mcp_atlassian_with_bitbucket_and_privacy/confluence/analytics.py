@@ -14,6 +14,12 @@ from typing import Any
 from requests.exceptions import HTTPError
 
 from ..models.confluence.analytics import PageViews, PageViewsBatchResponse
+from ..privacy.personal_space import hide_owner_title
+from ..privacy.runtime import (
+    is_identity_privacy_runtime_active,
+    privacy_safe_exception_detail,
+)
+from ..utils.urls import path_segment, single_segment_ids
 
 logger = logging.getLogger("mcp-atlassian-with-bitbucket-and-privacy")
 
@@ -32,6 +38,7 @@ class AnalyticsMixin:
     config: Any
     v2_adapter: Any
 
+    @single_segment_ids("page_id")
     def get_page_views(
         self,
         page_id: str,
@@ -62,10 +69,19 @@ class AnalyticsMixin:
         page_title = None
         if include_title:
             try:
-                page_info = self.confluence.get_page_by_id(page_id, expand="title")
+                privacy = is_identity_privacy_runtime_active()
+                page_info = self.confluence.get_page_by_id(
+                    page_id, expand="space" if privacy else "title"
+                )
                 page_title = page_info.get("title")
+                if privacy:
+                    # A home page is titled after its personal-space owner.
+                    space = page_info.get("space")
+                    space_key = space.get("key") if isinstance(space, dict) else None
+                    page_title = hide_owner_title(page_title, space_key)
             except Exception as e:
-                logger.warning(f"Could not fetch title for page {page_id}: {e}")
+                detail = privacy_safe_exception_detail(e)
+                logger.warning(f"Could not fetch title for page {page_id}: {detail}")
 
         # Get view statistics using v2 adapter or direct API
         try:
@@ -98,9 +114,10 @@ class AnalyticsMixin:
 
         except HTTPError as e:
             # Propagate auth errors
+            detail = privacy_safe_exception_detail(e)
             if e.response is not None and e.response.status_code in [401, 403]:
                 raise
-            logger.warning(f"Failed to get views for page {page_id}: {e}")
+            logger.warning(f"Failed to get views for page {page_id}: {detail}")
             # Return zero views on error (non-auth)
             return PageViews(
                 page_id=page_id,
@@ -108,13 +125,17 @@ class AnalyticsMixin:
                 total_views=0,
             )
         except Exception as e:
-            logger.warning(f"Unexpected error getting views for page {page_id}: {e}")
+            detail = privacy_safe_exception_detail(e)
+            logger.warning(
+                f"Unexpected error getting views for page {page_id}: {detail}"
+            )
             return PageViews(
                 page_id=page_id,
                 page_title=page_title,
                 total_views=0,
             )
 
+    @single_segment_ids("page_id")
     def _get_page_views_direct(
         self,
         page_id: str,
@@ -130,11 +151,15 @@ class AnalyticsMixin:
         Raises:
             HTTPError: If the API request fails
         """
-        url = f"{self.confluence.url}/rest/api/analytics/content/{page_id}/views"
+        url = (
+            f"{self.confluence.url}/rest/api/analytics/content/"
+            f"{path_segment(page_id)}/views"
+        )
         response = self.confluence._session.get(url)
         response.raise_for_status()
         return response.json()
 
+    @single_segment_ids("page_ids")
     def batch_get_page_views(
         self,
         page_ids: list[str],

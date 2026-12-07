@@ -163,3 +163,35 @@ async def test_mixed_structured_metadata_is_protected_but_source_is_opaque() -> 
     blame = result.structured_content["blame"][0]
     assert blame["author"]["name"].startswith("pid:v1:")
     assert blame["lines"][0]["text"] == source
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "tool_name",
+    [
+        "bitbucket_list_commits",
+        "bitbucket_get_commit",
+        "bitbucket_get_pull_request_commits",
+        "bitbucket_get_file_history",
+    ],
+)
+async def test_unmapped_dc_commit_authors_stay_hidden_under_service_exemption(
+    tool_name: str,
+) -> None:
+    server = FastMCP(f"bitbucket-unmapped-{tool_name}")
+    install_identity_privacy(server, config=_config())
+    unmapped = {"name": "Jane Margaret Doe", "emailAddress": "jane@example.test"}
+
+    @server.tool(name=tool_name)
+    async def commits() -> dict[str, Any]:
+        return {
+            "values": [
+                {"id": "abc123", "author": dict(unmapped), "committer": dict(unmapped)}
+            ]
+        }
+
+    result = await server.call_tool(tool_name, {})
+
+    assert result.structured_content is not None
+    assert "Jane" not in json.dumps(result.structured_content)
+    assert "example.test" not in result.content[0].text

@@ -1094,6 +1094,149 @@ def test_search_keeps_in_scope_keys_and_non_issue_values(jql) -> None:
     )
 
 
+_DISGUISED_JQL = [
+    # Escapes in unquoted words: the key, a field name, a function name.
+    "key = SECRET\\-1",
+    "key = \\u0053ECRET-1",
+    "key in (ALLOWED-1, SECRET\\u002D2)",
+    "par\\u0065nt = SECRET-1",
+    "\\u0070arent = SECRET-1",
+    "issue in linkedIssues(SECRET\\u002D1)",
+    'issue in lin\\u006BedIssues("SECRET-1")',
+    "issue in (lin\\u006BedIssues(SECRET-1))",
+    # A quoted function name is still a call.
+    'issue in "linkedIssues"("SECRET-1")',
+    "issue in 'linkedIssues'(SECRET-1)",
+    'key in ("linkedIssues"(SECRET-1))',
+    # Whitespace inside cf[N], bare or quoted.
+    "cf [10014] = SECRET-3",
+    "cf[ 10014 ] = SECRET-3",
+    "CF [ 10014 ] = SECRET-3",
+    "cf[10014 ] in (SECRET-3)",
+    '"cf [10014]" = SECRET-3',
+    "cf [10600] in (SECRET-4)",
+    # issueLink and fields the metadata does not describe.
+    "issueLink = SECRET-1",
+    "issuelink in (SECRET-1)",
+    "issueLink = SECRET\\-1",
+    '"is blocked by" = SECRET-1',
+    '"blocks" in (SECRET-1)',
+    # A project part that upper-cases to the key of another project.
+    "key = \N{LATIN SMALL LETTER LONG S}ECRET-1",
+    "issueLink = \N{LATIN SMALL LETTER DOTLESS I}SSUE-1",
+    # Control-character escapes that Jira may decode.
+    "key = \\fSECRET-1",
+]
+
+
+@pytest.mark.security_regression
+@pytest.mark.parametrize("jql", _DISGUISED_JQL)
+def test_search_refuses_disguised_issue_references(jql) -> None:
+    fetcher = _jql_fetcher()
+
+    with pytest.raises(Exception, match="JIRA_PROJECTS_FILTER"):
+        fetcher.search_issues(jql)
+
+    fetcher.jira.post.assert_not_called()
+
+
+@pytest.mark.security_regression
+@pytest.mark.parametrize("jql", _DISGUISED_JQL)
+def test_jql_check_refuses_disguised_issue_references(jql) -> None:
+    from mcp_atlassian_with_bitbucket_and_privacy.jira.scope import (
+        output_scope_kwargs,
+        refuse_out_of_scope_jql_references,
+    )
+
+    fetcher = _jql_fetcher()
+
+    with pytest.raises(ScopeViolationError, match="JIRA_PROJECTS_FILTER"):
+        refuse_out_of_scope_jql_references(
+            jql,
+            frozenset({"ALLOWED"}),
+            output_scope_kwargs(fetcher)["changelog_field_kinds"],
+        )
+
+
+@pytest.mark.security_regression
+@pytest.mark.parametrize(
+    "jql",
+    [
+        "key = 10\\u0030\\u00301",
+        "issue in linkedIssues(1000\\u0031)",
+        "cf [10014] = 10001",
+        "issueLink = 10001",
+        'issue in "linkedIssues"(10001)',
+    ],
+)
+def test_search_refuses_disguised_issue_ids(jql) -> None:
+    fetcher = _jql_fetcher()
+
+    with pytest.raises(Exception, match="JIRA_PROJECTS_FILTER"):
+        fetcher.search_issues(jql)
+
+    fetcher.jira.post.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "jql",
+    [
+        "issueLink = ALLOWED-1",
+        '"is blocked by" in (ALLOWED-1, ALLOWED-2)',
+        "key = ALLOWED\\-1",
+        "par\\u0065nt = ALLOWED-1",
+        'issue in "linkedIssues"("ALLOWED-1")',
+        "issue in lin\\u006BedIssues(ALLOWED-1)",
+        "cf [ 10014 ] = ALLOWED-1",
+        "cf [10700] = SECRET-7",
+        "labels = release\\-2 AND fixVersion = v2\\u002D1",
+        'summary ~ "\\u0053ECRET-1" AND text ~ SECRET\\-1',
+        '"Release Notes" ~ SECRET\\-7',
+        "assignee = jsmith\\-2 AND status = \\u0044one",
+        '"Unknown Field" = "free text" AND "Other Field" = value',
+        "labels = x ORDER BY cf [10700] ASC",
+        "summary ~ foo\\",
+        "progress > 50 AND aggregatetimespent > 3600 AND votes = 3",
+        "fixVersions = 2024 AND components = 5 AND affectedVersions = 7",
+        "issue.property[x].y = 5 AND project.property[p] = 12",
+        '"Story Point Estimate" >= 3 AND "Time tracking" > 0',
+        'key in ("ALLOWED-1", ALLOWED\\u002D2)',
+    ],
+)
+def test_search_keeps_disguised_in_scope_and_non_issue_values(jql) -> None:
+    from mcp_atlassian_with_bitbucket_and_privacy.jira.scope import (
+        output_scope_kwargs,
+        refuse_out_of_scope_jql_references,
+    )
+
+    fetcher = _jql_fetcher()
+
+    refuse_out_of_scope_jql_references(
+        jql,
+        frozenset({"ALLOWED"}),
+        output_scope_kwargs(fetcher)["changelog_field_kinds"],
+    )
+
+
+def test_jql_tokens_decode_what_jira_decodes() -> None:
+    from mcp_atlassian_with_bitbucket_and_privacy.jira.scope import _jql_tokens
+
+    assert _jql_tokens("par\\u0065nt = SECRET\\-1") == [
+        ("word", "parent"),
+        ("op", "="),
+        ("word", "SECRET-1"),
+    ]
+    assert _jql_tokens("x\\") == [("word", "x\\")]
+    assert _jql_tokens("cf [ 10014 ]") == [("word", "cf[10014]")]
+    assert _jql_tokens("cf[1] cf [2 ] cf = x") == [
+        ("word", "cf[1]"),
+        ("word", "cf[2]"),
+        ("word", "cf"),
+        ("op", "="),
+        ("word", "x"),
+    ]
+
+
 def test_jql_check_without_metadata() -> None:
     """Standard fields are still checked; custom fields refuse key-shaped values."""
     from mcp_atlassian_with_bitbucket_and_privacy.jira.scope import (
@@ -1132,6 +1275,24 @@ def test_jql_check_is_linear() -> None:
 
     for shape in (lists, groups):
         assert _growth_ratio(check, shape(20000), shape(40000)) < 2.5
+
+
+def test_jql_check_is_linear_with_escapes_and_cf_pieces() -> None:
+    from mcp_atlassian_with_bitbucket_and_privacy.jira.scope import (
+        refuse_out_of_scope_jql_references,
+    )
+
+    def check(jql: str) -> None:
+        refuse_out_of_scope_jql_references(jql, frozenset({"ALLOWED"}))
+
+    def escapes(n: int) -> str:
+        return "labels in (" + ", ".join(f"v\\u0041\\-{i}" for i in range(n)) + ")"
+
+    def cf_pieces(n: int) -> str:
+        return "labels = x " + "cf [ 1 " * n
+
+    for shape in (escapes, cf_pieces):
+        assert _growth_ratio(check, shape(20000), shape(40000)) < 3.0
 
 
 _HTML_CASES = (
@@ -1438,3 +1599,509 @@ def test_integer_values_follow_the_field_type(field_id, kept) -> None:
 
     kinds = {"customfield_10600": "issue", "customfield_10900": "plain"}
     assert custom_value_allowed(field_id, "", 10001, kinds, {"ALLOWED"}) is kept
+
+
+def _epic_create_fetcher() -> JiraFetcher:
+    fetcher = _epic_fetcher()
+    _created(fetcher)
+    fetcher.jira.get_issue.return_value = _issue("ALLOWED", key="ALLOWED-2")
+    fetcher.get_issue = MagicMock(  # type: ignore[method-assign]
+        return_value=MagicMock()
+    )
+    return fetcher
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"__epic_link_field": "parent", "__epic_link_value": {"key": "SECRET-1"}},
+        {"__epic_x_field": "customfield_10014", "__epic_x_value": "SECRET-1"},
+        {"__EPIC_x_field": "parent", "__EPIC_x_value": "SECRET-1"},
+    ],
+)
+def test_create_epic_rejects_reserved_marker_keys(kwargs: dict[str, Any]) -> None:
+    fetcher = _epic_create_fetcher()
+
+    with pytest.raises(ValueError, match="reserved"):
+        fetcher.create_issue("ALLOWED", "s", "Epic", **kwargs)
+
+    fetcher.jira.create_issue.assert_not_called()
+    fetcher.jira.update_issue.assert_not_called()
+
+
+def test_create_epic_rejects_second_epic_link_alias() -> None:
+    fetcher = _epic_create_fetcher()
+
+    with pytest.raises(ValueError, match="only once"):
+        fetcher.create_issue(
+            "ALLOWED", "s", "Epic", epicKey="ALLOWED-1", epic_link="SECRET-1"
+        )
+
+    fetcher.jira.create_issue.assert_not_called()
+    fetcher.jira.update_issue.assert_not_called()
+
+
+def test_update_epic_fields_refuses_relation_outside_allowlist() -> None:
+    fetcher = _epic_create_fetcher()
+
+    with pytest.raises(ScopeViolationError, match="JIRA_PROJECTS_FILTER"):
+        fetcher.update_epic_fields(
+            "ALLOWED-2",
+            {"__epic_link_field": "parent", "__epic_link_value": {"key": "SECRET-1"}},
+        )
+
+    fetcher.jira.update_issue.assert_not_called()
+
+
+def test_create_epic_checks_post_creation_update_before_creating() -> None:
+    fetcher = _epic_create_fetcher()
+
+    def inject(
+        fields: dict[str, Any], summary: str, kwargs: dict[str, Any], *_: Any
+    ) -> None:
+        kwargs["__epic_link_field"] = "customfield_10014"
+        kwargs["__epic_link_value"] = "SECRET-1"
+
+    fetcher.prepare_epic_fields = inject  # type: ignore[method-assign]
+
+    with pytest.raises(ScopeViolationError):
+        fetcher.create_issue("ALLOWED", "s", "Epic")
+
+    fetcher.jira.create_issue.assert_not_called()
+    fetcher.jira.update_issue.assert_not_called()
+
+
+def test_create_epic_does_not_swallow_post_creation_scope_violation() -> None:
+    fetcher = _epic_create_fetcher()
+    fetcher.update_epic_fields = MagicMock(  # type: ignore[method-assign]
+        side_effect=ScopeViolationError("denied")
+    )
+
+    with pytest.raises(ScopeViolationError):
+        fetcher.create_issue("ALLOWED", "s", "Epic")
+
+
+def test_create_epic_still_applies_epic_name_after_creation() -> None:
+    fetcher = _epic_create_fetcher()
+
+    fetcher.create_issue("ALLOWED", "s", "Epic", epic_name="Roadmap")
+
+    fetcher.jira.update_issue.assert_called_once_with(
+        "ALLOWED-2", update={"fields": {"customfield_10011": "Roadmap"}}
+    )
+
+
+def test_create_task_rejects_reserved_marker_keys() -> None:
+    fetcher = _epic_create_fetcher()
+
+    with pytest.raises(ValueError, match="reserved"):
+        fetcher.create_issue("ALLOWED", "s", "Task", __epic_x_field="parent")
+
+    fetcher.jira.create_issue.assert_not_called()
+
+
+def test_create_epic_rejects_mixed_case_epic_link_aliases() -> None:
+    fetcher = _epic_create_fetcher()
+
+    with pytest.raises(ValueError, match="only once"):
+        fetcher.create_issue(
+            "ALLOWED", "s", "Epic", **{"Epic Link": "ALLOWED-1", "epicKey": "SECRET-1"}
+        )
+
+    fetcher.jira.create_issue.assert_not_called()
+
+
+# --- reference objects with several identifiers ---------------------------------
+
+_BY_ID = {"10001": "SECRET", "10002": "ALLOWED"}
+
+
+def _id_fetcher() -> JiraFetcher:
+    """A fetcher whose issue ids 10001 (SECRET) and 10002 (ALLOWED) resolve."""
+    fetcher = _epic_fetcher()
+    fetcher.jira.issue.side_effect = lambda key, fields=None: _issue(
+        _BY_ID.get(key) or key.rsplit("-", 1)[0], key=key
+    )
+    fetcher.jira.get_issue.return_value = _issue("ALLOWED")
+    fetcher.get_transitions_models = MagicMock(return_value=[])  # type: ignore[method-assign]
+    return fetcher
+
+
+_MIXED_REFS = [
+    {"key": "ALLOWED-1", "id": "10001"},
+    {"key": "SECRET-1", "id": "10002"},
+    {"key": "ALLOWED-1", "id": 10001},
+    {"key": "ALLOWED-1", "id": "10002", "self": "https://x/rest/api/2/issue/1"},
+    {"id": "10001"},
+    {"key": "ALLOWED-1", "id": {"key": "SECRET-1"}},
+    {},
+]
+
+
+@pytest.mark.parametrize("ref", _MIXED_REFS)
+def test_transition_refuses_reference_with_unchecked_identifier(
+    ref: dict[str, Any],
+) -> None:
+    for fields, update_data in (
+        ({"parent": ref}, None),
+        ({"customfield_10014": ref}, None),
+        (None, {"parent": [{"set": ref}]}),
+        (None, {"issuelinks": [{"add": {"inwardIssue": ref}}]}),
+        (None, {"issuelinks": [{"add": {"outwardIssue": ref}}]}),
+    ):
+        fetcher = _id_fetcher()
+        with pytest.raises(ScopeViolationError):
+            fetcher.transition_issue(
+                "ALLOWED-1", "31", fields=fields, update_data=update_data
+            )
+        fetcher.jira.set_issue_status.assert_not_called()
+        fetcher.jira.post.assert_not_called()
+
+
+@pytest.mark.parametrize("ref", _MIXED_REFS[:6])
+def test_update_issue_refuses_reference_with_unchecked_identifier(
+    ref: dict[str, Any],
+) -> None:
+    fetcher = _id_fetcher()
+
+    with pytest.raises(ScopeViolationError):
+        fetcher.update_issue("ALLOWED-1", fields={"parent": ref})
+
+    fetcher.jira.update_issue.assert_not_called()
+    fetcher.jira.put.assert_not_called()
+
+
+def test_create_issue_refuses_unchecked_identifier_in_epic_link() -> None:
+    fetcher = _id_fetcher()
+    _created(fetcher)
+
+    with pytest.raises(ScopeViolationError):
+        fetcher.create_issue(
+            "ALLOWED",
+            "s",
+            "Task",
+            customfield_10014={"key": "ALLOWED-1", "id": "10001"},
+        )
+
+    fetcher.jira.create_issue.assert_not_called()
+
+
+@pytest.mark.parametrize("name", ["Parent", "PARENT", " parent "])
+def test_transition_refuses_any_spelling_of_parent(name: str) -> None:
+    fetcher = _id_fetcher()
+
+    with pytest.raises(ScopeViolationError):
+        fetcher.transition_issue("ALLOWED-1", "31", fields={name: {"key": "SECRET-1"}})
+    with pytest.raises(ScopeViolationError):
+        fetcher.transition_issue(
+            "ALLOWED-1", "31", update_data={name: [{"set": {"key": "SECRET-1"}}]}
+        )
+
+    fetcher.jira.set_issue_status.assert_not_called()
+    fetcher.jira.post.assert_not_called()
+
+
+def test_reference_with_only_allowed_identifiers_passes() -> None:
+    fetcher = _id_fetcher()
+
+    fetcher.ensure_issue_relations_allowed(
+        {"parent": {"key": "ALLOWED-1", "id": "10002"}},
+        {"issuelinks": [{"add": {"inwardIssue": {"id": 10002}}}]},
+    )
+
+
+@pytest.mark.parametrize("name", ["Parent", "PARENT"])
+def test_parent_spelled_differently_is_normalised(name: str) -> None:
+    fetcher = _id_fetcher()
+    fetcher._generate_field_map = MagicMock(  # type: ignore[method-assign]
+        return_value={"parent": "parent", "summary": "summary"}
+    )
+
+    with pytest.raises(ScopeViolationError):
+        fetcher.update_issue("ALLOWED-1", **{name: {"key": "SECRET-1"}})
+    fetcher.jira.update_issue.assert_not_called()
+
+    # Only the checked key is sent, never the unchecked id.
+    fetcher.update_issue("ALLOWED-1", **{name: {"key": "ALLOWED-1", "id": "10001"}})
+    sent = fetcher.jira.update_issue.call_args.kwargs["update"]["fields"]
+    assert sent["parent"] == {"key": "ALLOWED-1"}
+
+
+# --- reference custom fields found by field metadata ----------------------------
+
+_EPIC_LINK = "com.pyxis.greenhopper.jira:gh-epic-link"
+_PARENT_LINK = "com.atlassian.jpo:jpo-custom-field-parent"
+_SPRINT = "com.pyxis.greenhopper.jira:gh-sprint"
+_TEXT = "com.atlassian.jira.plugin.system.customfieldtypes:textfield"
+
+
+def _meta(field_id: str, name: str, custom: str) -> dict[str, Any]:
+    return {"id": field_id, "name": name, "schema": {"type": "any", "custom": custom}}
+
+
+_FIELD_METADATA = [
+    _meta("customfield_10014", "Epic Link", _EPIC_LINK),
+    _meta("customfield_10015", "Parent Link", _PARENT_LINK),
+    _meta("customfield_10020", "Sprint", _SPRINT),
+    _meta("customfield_10030", "Notes", _TEXT),
+    _meta("customfield_10040", "Second Epic Link", _EPIC_LINK),
+    _meta("customfield_10050", "Linked Thing", "com.example.app:thing"),
+]
+_SPRINT_BOARD = {"7": 1, "8": 2}
+_BOARD_PROJECT = {"1": "ALLOWED", "2": "SECRET"}
+
+
+def _agile_get(path: str, *_: Any, **__: Any) -> dict[str, Any]:
+    segments = path.strip("/").split("/")
+    if segments[-2] == "sprint":
+        return {"originBoardId": _SPRINT_BOARD[segments[-1]]}
+    if segments[-2] == "board":
+        return {"location": {"projectKey": _BOARD_PROJECT[segments[-1]]}}
+    raise KeyError(path)
+
+
+def _meta_fetcher(*, metadata: bool = True) -> JiraFetcher:
+    fetcher = _id_fetcher()
+    if metadata:
+        fetcher.get_fields = MagicMock(  # type: ignore[method-assign]
+            return_value=_FIELD_METADATA
+        )
+    else:
+        fetcher.get_fields = MagicMock(  # type: ignore[method-assign]
+            side_effect=RuntimeError("boom")
+        )
+    fetcher._generate_field_map = MagicMock(  # type: ignore[method-assign]
+        return_value={
+            "summary": "summary",
+            "parent link": "customfield_10015",
+            "sprint": "customfield_10020",
+            "epic link": "customfield_10014",
+            "second epic link": "customfield_10040",
+            "linked thing": "customfield_10050",
+            "notes": "customfield_10030",
+        }
+    )
+    fetcher.jira.get.side_effect = _agile_get
+    _created(fetcher)
+    return fetcher
+
+
+_OUT_OF_SCOPE_WRITES = [
+    {"customfield_10015": "SECRET-1"},
+    {"Parent Link": "SECRET-1"},
+    {"customfield_10015": {"key": "SECRET-1"}},
+    {"customfield_10015": 10001},
+    {"customfield_10020": 8},
+    {"customfield_10020": "8"},
+    {"customfield_10020": [7, 8]},
+    {"Sprint": 8},
+    {"customfield_10040": "SECRET-1"},
+    {"Second Epic Link": "SECRET-1"},
+    {"customfield_10050": "SECRET-1"},
+    {"customfield_10050": {"nested": ["SECRET-1"]}},
+]
+
+
+@pytest.mark.parametrize("kwargs", _OUT_OF_SCOPE_WRITES)
+def test_create_refuses_reference_fields_outside_allowlist(
+    kwargs: dict[str, Any],
+) -> None:
+    fetcher = _meta_fetcher()
+
+    with pytest.raises(ScopeViolationError, match="JIRA_PROJECTS_FILTER"):
+        fetcher.create_issue("ALLOWED", "s", "Task", **kwargs)
+
+    fetcher.jira.create_issue.assert_not_called()
+
+
+@pytest.mark.parametrize("kwargs", _OUT_OF_SCOPE_WRITES)
+def test_update_refuses_reference_fields_outside_allowlist(
+    kwargs: dict[str, Any],
+) -> None:
+    fetcher = _meta_fetcher()
+
+    with pytest.raises(ScopeViolationError, match="JIRA_PROJECTS_FILTER"):
+        fetcher.update_issue("ALLOWED-1", **kwargs)
+
+    fetcher.jira.update_issue.assert_not_called()
+    fetcher.jira.put.assert_not_called()
+
+
+@pytest.mark.parametrize("kwargs", _OUT_OF_SCOPE_WRITES)
+def test_batch_create_refuses_reference_fields_outside_allowlist(
+    kwargs: dict[str, Any],
+) -> None:
+    fetcher = _meta_fetcher()
+
+    with pytest.raises(ScopeViolationError):
+        fetcher.batch_create_issues(
+            [{"project_key": "ALLOWED", "summary": "s", "issue_type": "Task", **kwargs}]
+        )
+
+    fetcher.jira.create_issues.assert_not_called()
+
+
+@pytest.mark.parametrize("kwargs", _OUT_OF_SCOPE_WRITES)
+def test_transition_refuses_reference_fields_outside_allowlist(
+    kwargs: dict[str, Any],
+) -> None:
+    fetcher = _meta_fetcher()
+    fields = {
+        k if k.startswith("customfield_") else _FIELD_IDS[k]: v
+        for k, v in kwargs.items()
+    }
+
+    with pytest.raises(ScopeViolationError):
+        fetcher.transition_issue("ALLOWED-1", "31", fields=fields)
+    with pytest.raises(ScopeViolationError):
+        fetcher.transition_issue(
+            "ALLOWED-1",
+            "31",
+            update_data={k: [{"set": v}] for k, v in fields.items()},
+        )
+
+    fetcher.jira.set_issue_status.assert_not_called()
+    fetcher.jira.post.assert_not_called()
+
+
+_FIELD_IDS = {
+    "Parent Link": "customfield_10015",
+    "Sprint": "customfield_10020",
+    "Second Epic Link": "customfield_10040",
+}
+
+
+def test_update_epic_fields_refuses_parent_link_outside_allowlist() -> None:
+    fetcher = _meta_fetcher()
+
+    with pytest.raises(ScopeViolationError):
+        fetcher.update_epic_fields(
+            "ALLOWED-2",
+            {"__epic_x_field": "customfield_10015", "__epic_x_value": "SECRET-1"},
+        )
+
+    fetcher.jira.update_issue.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"customfield_10015": "ALLOWED-1"},
+        {"customfield_10015": None},
+        {"customfield_10015": ""},
+        {"customfield_10020": 7},
+        {"customfield_10020": [7]},
+        {"customfield_10020": None},
+        {"customfield_10020": []},
+        {"customfield_10040": "ALLOWED-1"},
+        {"customfield_10030": "SECRET-1"},
+        {"customfield_10030": "42"},
+        {"customfield_10050": "free text"},
+        {"customfield_10050": "ALLOWED-1"},
+        {"customfield_10014": "ALLOWED-1"},
+    ],
+)
+def test_reference_fields_inside_allowlist_or_cleared_pass(
+    fields: dict[str, Any],
+) -> None:
+    fetcher = _meta_fetcher()
+
+    fetcher.ensure_issue_relations_allowed(fields)
+    fetcher.ensure_issue_relations_allowed(
+        None, {k: [{"set": v}] for k, v in fields.items()}
+    )
+
+
+@pytest.mark.parametrize("value", [True, "abc", {"id": 8, "name": "x"}, {}, [8, "x"]])
+def test_sprint_field_refuses_values_it_cannot_verify(value: object) -> None:
+    fetcher = _meta_fetcher()
+
+    with pytest.raises(ScopeViolationError):
+        fetcher.ensure_issue_relations_allowed({"customfield_10020": value})
+
+
+def test_reference_fields_pass_without_allowlist() -> None:
+    fetcher = _meta_fetcher()
+    fetcher.config.projects_filter = None
+
+    fetcher.ensure_issue_relations_allowed({"customfield_10015": "SECRET-1"})
+
+    fetcher.get_fields.assert_not_called()
+
+
+def test_unreadable_metadata_refuses_key_shaped_and_numeric_custom_values() -> None:
+    for value in ("SECRET-1", {"key": "SECRET-1"}, 10001, "10001", ["SECRET-1"]):
+        fetcher = _meta_fetcher(metadata=False)
+        with pytest.raises(ScopeViolationError):
+            fetcher.ensure_issue_relations_allowed({"customfield_10099": value})
+    fetcher = _meta_fetcher(metadata=False)
+    with pytest.raises(ScopeViolationError):
+        fetcher.create_issue("ALLOWED", "s", "Task", customfield_10099="SECRET-1")
+    fetcher.jira.create_issue.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["SECRET-1, ALLOWED-1", "SECRET-1 - title", "secret-1", ["x", {"k": "SECRET-1"}]],
+)
+def test_unknown_type_field_is_checked_for_keys_anywhere_in_the_value(
+    value: object,
+) -> None:
+    fetcher = _meta_fetcher()
+
+    with pytest.raises(ScopeViolationError):
+        fetcher.ensure_issue_relations_allowed({"customfield_10050": value})
+
+
+def test_empty_metadata_is_treated_as_unreadable() -> None:
+    fetcher = _meta_fetcher()
+    fetcher.get_fields = MagicMock(return_value=[])  # type: ignore[method-assign]
+
+    with pytest.raises(ScopeViolationError):
+        fetcher.ensure_issue_relations_allowed({"customfield_10020": 8})
+
+
+@pytest.mark.parametrize("name", [" CustomField_10020 ", "Sprint", "SPRINT"])
+def test_field_ids_and_names_are_matched_like_the_metadata_index(name: str) -> None:
+    fetcher = _meta_fetcher()
+
+    with pytest.raises(ScopeViolationError):
+        fetcher.transition_issue("ALLOWED-1", "31", fields={name: 8})
+    with pytest.raises(ScopeViolationError):
+        fetcher.transition_issue("ALLOWED-1", "31", update_data={name: [{"set": 8}]})
+
+    fetcher.jira.post.assert_not_called()
+
+
+def test_epic_name_and_other_software_fields_may_look_like_a_key() -> None:
+    fetcher = _meta_fetcher()
+    fetcher.get_fields = MagicMock(  # type: ignore[method-assign]
+        return_value=[
+            *_FIELD_METADATA,
+            _meta(
+                "customfield_10011",
+                "Epic Name",
+                "com.pyxis.greenhopper.jira:gh-epic-label",
+            ),
+        ]
+    )
+
+    fetcher.ensure_issue_relations_allowed({"customfield_10011": "Release-2"})
+
+
+def test_unreadable_metadata_keeps_plain_values_and_allowed_references() -> None:
+    fetcher = _meta_fetcher(metadata=False)
+
+    fetcher.ensure_issue_relations_allowed({"customfield_10099": "free text"})
+    fetcher.ensure_issue_relations_allowed({"customfield_10099": "ALLOWED-1"})
+    fetcher.ensure_issue_relations_allowed({"customfield_10014": "ALLOWED-1"})
+
+
+def test_unreadable_metadata_and_epic_lookup_does_not_skip_the_check() -> None:
+    fetcher = _meta_fetcher(metadata=False)
+    fetcher.get_field_ids_to_epic = MagicMock(  # type: ignore[method-assign]
+        side_effect=RuntimeError("boom")
+    )
+
+    with pytest.raises(ScopeViolationError):
+        fetcher.ensure_issue_relations_allowed({"customfield_10014": "SECRET-1"})

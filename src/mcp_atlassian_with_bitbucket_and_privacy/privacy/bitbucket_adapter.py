@@ -10,13 +10,30 @@ from pathlib import PurePosixPath, PureWindowsPath
 from typing import Any
 
 from .alias_roundtrip import AliasRoundtripRegistry
+from .bitbucket_scrub import (
+    PERSONAL_PROJECT_NAME_PLACEHOLDER,
+    PERSONAL_WORKSPACE_NAME_PLACEHOLDER,
+    IdentityScrub,
+)
 from .classifier import IdentityClassifier
 from .config import IdentityPrivacyConfig
 from .current_user import CurrentIdentity
+from .depth import bound_depth
+from .personal_space import (
+    is_personal_space_key,
+    is_personal_space_mapping,
+    looks_like_url,
+)
 from .pseudonymizer import Pseudonymizer
 from .registry import ToolResponsePolicy, ToolService
 from .resolver import CanonicalIdentityResolver
-from .types import ActorType, IdentityClass, IdentitySource, PrivacyMode
+from .types import (
+    ActorType,
+    Affiliation,
+    IdentityClass,
+    IdentitySource,
+    PrivacyMode,
+)
 
 _DISPLAY_KEYS = frozenset({"display_name", "displayName"})
 _LOGIN_KEYS = ("username", "userName", "name", "nickname")
@@ -80,7 +97,27 @@ _IDENTITY_LIST_FIELDS = frozenset(
         "defaultReviewers",
     }
 )
-_COMMIT_IDENTITY_FIELDS = frozenset({"author", "committer"})
+_COMMIT_IDENTITY_FIELDS = frozenset({"author", "committer", "tagger"})
+_TEXT_BODY_KEYS = frozenset({"markup", "html"})
+# A whole string of the form ``Name <user@host>`` (a git identity).
+_GIT_IDENTITY = re.compile(r"[^<>]*<[^<>@\s]+@[^<>\s]+>\s*")
+_ENTROPY_KEYS = ("uuid", "account_id", "accountId")
+_OWNER_TOKEN_KEYS = (
+    *_LOGIN_KEYS,
+    "slug",
+    "key",
+    *_ENTROPY_KEYS,
+    *_DISPLAY_KEYS,
+)
+# Strings under these keys carry a login, slug or key in clear text.
+_IDENTIFIER_KEYS = frozenset({"key", "project_key", "projectKey"})
+_FULL_NAME_KEYS = frozenset({"full_name", "fullName"})
+_KEY_PREFIX = re.compile(r"^(?:~|%7e)", re.IGNORECASE)
+
+
+def _strip_tilde(key: Any) -> str:
+    """Return the login part of a personal project key (``~login``)."""
+    return _KEY_PREFIX.sub("", key.strip()) if isinstance(key, str) else ""
 
 
 class BitbucketIdentityAdapter:
@@ -118,7 +155,13 @@ class BitbucketIdentityAdapter:
         """Return a protected copy of structured Bitbucket identities."""
         if policy.service is not ToolService.BITBUCKET:
             raise ValueError("Bitbucket adapter received a non-Bitbucket policy")
-        return self._walk(value, current_identity=current_identity)
+        value = bound_depth(value)
+        result = self._walk(value, current_identity=current_identity)
+        scrub = IdentityScrub()
+        self._collect_personal(value, scrub, current_identity=current_identity)
+        if not scrub:
+            return result
+        return self._scrub(result, scrub)
 
     def _walk(
         self,
@@ -180,6 +223,24 @@ class BitbucketIdentityAdapter:
                 current_identity=current_identity,
                 treat_as_login=key not in _COMMIT_IDENTITY_FIELDS,
             )
+        if key in _IDENTITY_FIELDS and isinstance(value, list):
+            # e.g. a list of tagger or author strings
+            return [
+                (
+                    self._transform_scalar_identity(
+                        item,
+                        current_identity=current_identity,
+                        treat_as_login=key not in _COMMIT_IDENTITY_FIELDS,
+                    )
+                    if isinstance(item, str)
+                    else self._walk(
+                        item,
+                        current_identity=current_identity,
+                        field_name=key,
+                    )
+                )
+                for item in value
+            ]
         if key in _IDENTITY_LIST_FIELDS and isinstance(value, list):
             return [
                 (
@@ -246,6 +307,23 @@ class BitbucketIdentityAdapter:
             key in value for key in ("full_name", "fullName", "key", "links")
         )
 
+    @staticmethod
+    def _full_name_head(value: dict[str, Any]) -> str:
+        for key in _FULL_NAME_KEYS:
+            full_name = value.get(key)
+            if isinstance(full_name, str) and "/" in full_name:
+                return full_name.partition("/")[0]
+        return ""
+
+    @classmethod
+    def _is_ownerless_repository(cls, value: dict[str, Any]) -> bool:
+        """Return whether a dict is a Cloud repository object without owner."""
+        return (
+            not isinstance(value.get("owner"), dict)
+            and bool(cls._full_name_head(value).strip())
+            and (value.get("type") == "repository" or "links" in value)
+        )
+
     def _transform_owned_resource(
         self,
         value: dict[str, Any],
@@ -306,16 +384,280 @@ class BitbucketIdentityAdapter:
             }
         return value
 
+    def _collect_personal(
+        self,
+        value: Any,
+        scrub: IdentityScrub,
+        *,
+        current_identity: CurrentIdentity | None,
+    ) -> None:
+        """Collect the identifiers of personal owners of one response.
+
+        Covers the owner of every owned resource (Server/DC personal project,
+        Cloud repository), the key of a personal project without an owner
+        object, every account UUID or id (they appear in membership links),
+        and the Cloud workspace of a protected person. The result drives
+        :meth:`_scrub` over the whole response, because the identifiers also
+        sit in the enclosing repository and pull-request objects.
+        """
+        workspaces: list[dict[str, Any]] = []
+        self._collect(
+            value,
+            scrub,
+            workspaces,
+            current_identity=current_identity,
+        )
+        for workspace in workspaces:
+            slug = workspace["slug"].strip().casefold()
+            protected = scrub.logins.get(slug)
+            if protected is not None:
+                self._add_workspace(scrub, workspace, protected)
+        for head in scrub.stub_heads:
+            self._protect_stub_workspace(head, scrub)
+
+    def _protect_stub_workspace(self, head: str, scrub: IdentityScrub) -> None:
+        """Hide the workspace of a repository object that carries no owner.
+
+        A repository stub (the fork source of a pull request, the repository
+        of a pipeline or webhook) names its workspace in ``full_name`` and its
+        links, but has no ``owner`` to tell whether that workspace is a
+        person's. It is hidden when another object of the response names the
+        same person (a login, nickname or slug), or when the deployment policy
+        classifies it as a person's login. A team workspace stays readable. The
+        service-account exception never applies: a bare workspace name is no
+        login read from an account object, and its length gives no verdict.
+        """
+        key = head.strip().casefold()
+        protected = scrub.logins.get(key)
+        if protected is None:
+            identity_class = IdentityClass(
+                affiliation=self._classifier.classify(head).affiliation
+            )
+            if identity_class.affiliation is Affiliation.UNKNOWN:
+                return
+            protected = self._protected_identifier(
+                login=head,
+                local_id=None,
+                identity_class=identity_class,
+            )
+            scrub.logins.setdefault(key, protected)
+        self._add_token(scrub, head, protected)
+
+    def _collect(
+        self,
+        value: Any,
+        scrub: IdentityScrub,
+        workspaces: list[dict[str, Any]],
+        *,
+        current_identity: CurrentIdentity | None,
+        field_name: str | None = None,
+    ) -> None:
+        if isinstance(value, list):
+            for item in value:
+                self._collect(
+                    item,
+                    scrub,
+                    workspaces,
+                    current_identity=current_identity,
+                    field_name=field_name,
+                )
+            return
+        if not isinstance(value, dict):
+            return
+        if self._is_owned_resource(value):
+            self._collect_owned_resource(
+                value,
+                scrub,
+                current_identity=current_identity,
+            )
+        elif is_personal_space_mapping(value):
+            self._collect_ownerless_project(value, scrub)
+        elif self._is_ownerless_repository(value):
+            scrub.stub_heads.append(self._full_name_head(value))
+        elif self._should_transform_user(value, field_name):
+            self._collect_user(value, scrub, current_identity=current_identity)
+        if value.get("type") == "workspace" and isinstance(value.get("slug"), str):
+            workspaces.append(value)
+        for key, item in value.items():
+            self._collect(
+                item,
+                scrub,
+                workspaces,
+                current_identity=current_identity,
+                field_name=key,
+            )
+
+    def _collect_user(
+        self,
+        user: dict[str, Any],
+        scrub: IdentityScrub,
+        *,
+        current_identity: CurrentIdentity | None,
+    ) -> None:
+        transformed = self._transform_user(user, current_identity=current_identity)
+        for key in _ENTROPY_KEYS:
+            self._add_token(scrub, user.get(key), transformed.get(key))
+        self._register_logins(scrub, user, transformed)
+
+    def _collect_owned_resource(
+        self,
+        resource: dict[str, Any],
+        scrub: IdentityScrub,
+        *,
+        current_identity: CurrentIdentity | None,
+    ) -> None:
+        owner = resource["owner"]
+        transformed = self._transform_user(owner, current_identity=current_identity)
+        for key in _OWNER_TOKEN_KEYS:
+            self._add_token(scrub, owner.get(key), transformed.get(key))
+        self._register_logins(scrub, owner, transformed)
+        raw_login = self._extract_login(owner)
+        protected = self._safe_user_identifier(transformed)
+        if not raw_login or protected.casefold() == raw_login.casefold():
+            return  # a service account stays readable
+        for name_key in _FULL_NAME_KEYS:
+            full_name = resource.get(name_key)
+            if isinstance(full_name, str) and "/" in full_name:
+                # Cloud: the first segment is the workspace slug, which can
+                # differ from the owner's login.
+                head = full_name.partition("/")[0]
+                self._add_token(scrub, head, protected)
+                scrub.logins.setdefault(head.strip().casefold(), protected)
+        raw_key = resource.get("key")
+        if is_personal_space_key(raw_key):
+            self._add_token(scrub, _strip_tilde(raw_key), protected)
+        workspace = resource.get("workspace")
+        if isinstance(workspace, dict):
+            self._add_workspace(scrub, workspace, protected)
+
+    def _collect_ownerless_project(
+        self,
+        project: dict[str, Any],
+        scrub: IdentityScrub,
+    ) -> None:
+        login = _strip_tilde(project.get("key"))
+        if not login:
+            return
+        identity_class = self._classifier.classify(login)
+        if self._classifier.may_expose_service_display_name_and_login(identity_class):
+            return
+        protected = self._protected_identifier(
+            login=login,
+            local_id=None,
+            identity_class=identity_class,
+        )
+        scrub.add(login, protected)
+        scrub.logins.setdefault(login.casefold(), protected)
+
+    @staticmethod
+    def _add_token(scrub: IdentityScrub, raw: Any, replacement: Any) -> None:
+        if (
+            isinstance(raw, str)
+            and raw.strip()
+            and isinstance(replacement, str)
+            and replacement.casefold() != raw.strip().casefold()
+        ):
+            scrub.add(raw, replacement)
+
+    @staticmethod
+    def _register_logins(
+        scrub: IdentityScrub,
+        user: dict[str, Any],
+        transformed: dict[str, Any],
+    ) -> None:
+        for key in (*_LOGIN_KEYS, "slug"):
+            raw = user.get(key)
+            protected = transformed.get(key)
+            if (
+                isinstance(raw, str)
+                and raw.strip()
+                and isinstance(protected, str)
+                and protected.casefold() != raw.strip().casefold()
+            ):
+                scrub.logins.setdefault(raw.strip().casefold(), protected)
+
+    def _add_workspace(
+        self,
+        scrub: IdentityScrub,
+        workspace: dict[str, Any],
+        protected: str,
+    ) -> None:
+        slug = workspace.get("slug")
+        if isinstance(slug, str) and slug.strip():
+            scrub.workspace_slugs.add(slug.strip().casefold())
+            scrub.logins.setdefault(slug.strip().casefold(), protected)
+        for key in ("slug", "uuid", "name"):
+            self._add_token(scrub, workspace.get(key), protected)
+
+    def _scrub(
+        self,
+        value: Any,
+        scrub: IdentityScrub,
+        *,
+        field_name: str | None = None,
+        in_links: bool = False,
+    ) -> Any:
+        """Replace collected identifiers in URLs and identifier fields."""
+        if isinstance(value, str):
+            if field_name in _FULL_NAME_KEYS:
+                return scrub.apply_full_name(value)
+            if in_links or field_name in _IDENTIFIER_KEYS or looks_like_url(value):
+                return scrub.apply(value)
+            return value
+        if isinstance(value, list):
+            return [
+                self._scrub(
+                    item,
+                    scrub,
+                    field_name=field_name,
+                    in_links=in_links,
+                )
+                for item in value
+            ]
+        if not isinstance(value, dict):
+            return value
+        result = {
+            key: self._scrub(
+                item,
+                scrub,
+                field_name=key,
+                in_links=in_links or key == "links",
+            )
+            for key, item in value.items()
+        }
+        if is_personal_space_mapping(value) and "name" in result:
+            result["name"] = PERSONAL_PROJECT_NAME_PLACEHOLDER
+        slug = value.get("slug")
+        if (
+            value.get("type") == "workspace"
+            and isinstance(slug, str)
+            and slug.strip().casefold() in scrub.workspace_slugs
+        ):
+            if "name" in result:
+                result["name"] = PERSONAL_WORKSPACE_NAME_PLACEHOLDER
+            for key in ("slug", "uuid"):
+                if isinstance(result.get(key), str):
+                    result[key] = scrub.apply(result[key])
+        return result
+
     @staticmethod
     def _is_commit_identity_wrapper(
         value: dict[str, Any],
         field_name: str | None,
     ) -> bool:
-        return (
-            field_name in _COMMIT_IDENTITY_FIELDS
-            and "raw" in value
-            and ("user" in value or not set(value).intersection(_DISPLAY_KEYS))
-        )
+        if "raw" not in value:
+            return False
+        if not ("user" in value or not set(value).intersection(_DISPLAY_KEYS)):
+            return False
+        # Cloud wraps a git identity ("Name <email>") as ``{type: author,
+        # raw, user?}`` under author, committer, tagger or any other key.
+        if field_name in _COMMIT_IDENTITY_FIELDS or value.get("type") == "author":
+            return True
+        raw = value["raw"]
+        if not isinstance(raw, str) or _TEXT_BODY_KEYS.intersection(value):
+            # A ``{raw, markup, html}`` object is comment or summary text.
+            return False
+        return isinstance(value.get("user"), dict) or bool(_GIT_IDENTITY.match(raw))
 
     def _transform_commit_identity_wrapper(
         self,
@@ -344,6 +686,8 @@ class BitbucketIdentityAdapter:
                     current_identity=current_identity,
                     treat_as_login=False,
                 )
+        elif raw is not None:
+            result["raw"] = None
         return result
 
     def _should_transform_user(
@@ -366,15 +710,38 @@ class BitbucketIdentityAdapter:
         *,
         current_identity: CurrentIdentity | None,
     ) -> dict[str, Any]:
+        result = self._transform_user_keys(value, current_identity=current_identity)
+        if "raw" in result:
+            # A user object may carry the git identity ("Name <email>") too.
+            result["raw"] = (
+                self._safe_user_label(result)
+                if isinstance(result["raw"], str)
+                else None
+            )
+        return result
+
+    def _transform_user_keys(
+        self,
+        value: dict[str, Any],
+        *,
+        current_identity: CurrentIdentity | None,
+    ) -> dict[str, Any]:
         login = self._extract_login(value)
         local_id = self._extract_local_id(value)
+        has_login = self._has_account_login(value)
         identity_class = self._classifier.classify(login)
+        if not has_login and identity_class.actor_type is ActorType.SERVICE:
+            # A free-text name (unmapped git identity, Cloud nickname) is no
+            # basis for a service verdict by length: the type stays unknown.
+            identity_class = IdentityClass(affiliation=identity_class.affiliation)
         is_current = current_identity is not None and current_identity.matches(
             login,
             local_id,
             *(value.get(key) for key in _EMAIL_KEYS),
         )
-        if self._classifier.may_expose_service_display_name_and_login(identity_class):
+        if has_login and self._classifier.may_expose_service_display_name_and_login(
+            identity_class
+        ):
             return self._service_user(
                 value,
                 identity_class=identity_class,
@@ -423,6 +790,10 @@ class BitbucketIdentityAdapter:
                 key in _LOCAL_ID_KEYS or key in _EMAIL_KEYS or key in _URL_KEYS
             ) and key != login_key:
                 result[key] = None
+            elif key in _LOGIN_KEYS and key != login_key:
+                # Only the selected login stays clear: a further name key
+                # (nickname, free-text name) is not vetted as a login.
+                result[key] = None
         result["identity_class"] = identity_class.to_dict()
         if is_current:
             result["is_current_user"] = True
@@ -438,15 +809,14 @@ class BitbucketIdentityAdapter:
         current_identity: CurrentIdentity | None,
         treat_as_login: bool,
     ) -> str:
+        # A bare string may be a login, a display name or a git author name.
+        # The clear-text service exception needs a login read from a
+        # structured account object, so it never applies here, and the length
+        # of the string gives no human or service verdict either.
         login = value if treat_as_login else None
-        identity_class = self._classifier.classify(login)
-        if (
-            treat_as_login
-            and self._classifier.may_expose_service_display_name_and_login(
-                identity_class
-            )
-        ):
-            return value
+        identity_class = IdentityClass(
+            affiliation=self._classifier.classify(login).affiliation
+        )
         if current_identity is not None and current_identity.matches(value):
             return "You"
         return self._protected_identifier(
@@ -523,6 +893,36 @@ class BitbucketIdentityAdapter:
             if isinstance(candidate, str) and candidate:
                 return candidate
         return "protected-identity"
+
+    @staticmethod
+    def _has_account_login(value: dict[str, Any]) -> bool:
+        """Return True when the object carries the login of a real account.
+
+        An explicit ``username`` (Cloud workspace or team) counts. A ``name``
+        counts only beside an account ``slug`` or ``id`` (Server/DC user
+        object): an unmapped git identity is just ``{name, emailAddress}``
+        with a free-text name. The Cloud ``nickname`` is user-editable and
+        never counts.
+        """
+        if any(
+            isinstance(value.get(key), str) and value[key].strip()
+            for key in ("username", "userName")
+        ):
+            return True
+        name = value.get("name")
+        if not isinstance(name, str) or not name.strip():
+            return False
+        if any(value.get(key) for key in ("uuid", "account_id", "accountId")):
+            # Cloud objects (workspace, team) have a free-text name.
+            return False
+        slug = value.get("slug")
+        if isinstance(slug, str) and slug.strip():
+            return True
+        account_id = value.get("id")
+        return isinstance(account_id, int | str) and not (
+            isinstance(account_id, bool)
+            or (isinstance(account_id, str) and not account_id.strip())
+        )
 
     @staticmethod
     def _login_key(value: dict[str, Any]) -> str | None:

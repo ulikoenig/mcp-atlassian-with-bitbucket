@@ -276,11 +276,16 @@ class FieldsMixin(JiraClient, EpicOperationsProto, UsersOperationsProto):
             )
             return {}
 
-    def get_field_ids_to_epic(self) -> dict[str, str]:
+    def get_field_ids_to_epic(self, *, raise_errors: bool = False) -> dict[str, str]:
         """
         Dynamically discover Jira field IDs relevant to Epic linking.
         This method queries the Jira API to find the correct custom field IDs
         for Epic-related fields, which can vary between different Jira instances.
+
+        Args:
+            raise_errors: When True, a failed or empty field lookup raises
+                instead of returning an empty dictionary, so callers that
+                enforce a scope can tell "no Epic fields" from "unknown".
 
         Returns:
             Dictionary mapping field names to their IDs
@@ -291,14 +296,22 @@ class FieldsMixin(JiraClient, EpicOperationsProto, UsersOperationsProto):
             self._generate_field_map()  # Generates map and ensures fields are cached
 
             # Get all fields (uses cache if available)
-            fields = self.get_fields()
+            fields = self.get_fields(raise_errors=raise_errors)
             if not fields:  # Check if get_fields failed or returned empty
                 logger.error(
                     "Could not load field definitions for epic field discovery."
                 )
+                if raise_errors:
+                    msg = "Could not load field definitions for epic field discovery."
+                    raise RuntimeError(msg)
                 return {}
 
-            field_ids = {}
+            field_ids: dict[str, str] = {}
+            # The Epic Link is the field of the Epic Link type. A field that
+            # only has "epic link" in its name (any app can create one) is
+            # taken only when no field has that type, and never replaces it.
+            epic_link_by_type: str | None = None
+            epic_link_by_name: str | None = None
 
             # Log the complete list of fields for debugging
             all_field_names = [field.get("name", "").lower() for field in fields]
@@ -324,16 +337,19 @@ class FieldsMixin(JiraClient, EpicOperationsProto, UsersOperationsProto):
                     field_ids[original_name] = field_id
 
                 # Epic Link field - used to link issues to epics
-                if (
-                    field_name == "epic link"
-                    or field_name == "epic"
-                    or "epic link" in field_name
-                    or field_custom == "com.pyxis.greenhopper.jira:gh-epic-link"
-                    or field_id == "customfield_10014"
+                is_epic_link_type = (
+                    field_custom == "com.pyxis.greenhopper.jira:gh-epic-link"
+                )
+                if is_epic_link_type or (
+                    # The well-known ID counts only while the field has no
+                    # other type, as a field of another type is not an Epic Link.
+                    field_name in ("epic link", "epic")
+                    or (field_id == "customfield_10014" and not field_custom)
                 ):  # Common in Jira Cloud
-                    field_ids["epic_link"] = field_id
-                    # For backward compatibility
-                    field_ids["Epic Link"] = field_id
+                    if is_epic_link_type:
+                        epic_link_by_type = epic_link_by_type or field_id
+                    else:
+                        epic_link_by_name = epic_link_by_name or field_id
                     logger.debug(f"Found Epic Link field: {field_id} ({original_name})")
 
                 # Epic Name field - used when creating epics
@@ -390,6 +406,12 @@ class FieldsMixin(JiraClient, EpicOperationsProto, UsersOperationsProto):
                         f"Found potential Epic-related field: {field_id} ({original_name})"
                     )
 
+            epic_link_id = epic_link_by_type or epic_link_by_name
+            if epic_link_id:
+                field_ids["epic_link"] = epic_link_id
+                # For backward compatibility
+                field_ids["Epic Link"] = epic_link_id
+
             # If we couldn't find certain key fields, try alternative approaches
             if "epic_name" not in field_ids or "epic_link" not in field_ids:
                 logger.debug(
@@ -403,6 +425,8 @@ class FieldsMixin(JiraClient, EpicOperationsProto, UsersOperationsProto):
 
         except Exception as e:
             logger.error(f"Error discovering Jira field IDs: {str(e)}")
+            if raise_errors:
+                raise
             # Return an empty dict as fallback
             return {}
 

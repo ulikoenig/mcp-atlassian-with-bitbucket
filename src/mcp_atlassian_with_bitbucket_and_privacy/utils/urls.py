@@ -1,12 +1,107 @@
 """URL-related utility functions for MCP Atlassian with Bitbucket and Privacy."""
 
+import functools
+import inspect
 import ipaddress
+import logging
 import os
 import re
 import socket
 from collections.abc import Callable
-from typing import Any
+from typing import Any, ParamSpec, TypeVar
 from urllib.parse import quote, urljoin, urlparse
+
+logger = logging.getLogger(__name__)
+
+#: What a remote caller is told when a URL it supplied is refused. The
+#: validator's reason (resolved addresses, whether the name exists) would
+#: let the caller probe the server's network, so it goes to the log only.
+URL_REFUSED_MESSAGE = "the URL is not allowed"
+
+_USERINFO = re.compile(r"//[^/@\s]*@")
+_RESOLVED_ADDRESS = re.compile(r"(resolves to non-global IP: )\S+")
+_MAX_LOGGED_REFUSAL = 300
+
+
+def loggable_refusal(reason: str) -> str:
+    """Return a validator ``reason`` that is safe to write to a log line.
+
+    The reason can embed a caller-supplied URL, so user info (credentials) is
+    removed, control characters are escaped (``repr``) and the length is capped.
+    The address a name resolved to is replaced too: logs are read by more
+    people than the server's network is meant to be known to.
+
+    Args:
+        reason: The refusal text returned by ``validate_url_for_ssrf``.
+
+    Returns:
+        A quoted, shortened, credential-free rendering of ``reason``.
+    """
+    reason = _RESOLVED_ADDRESS.sub(r"\1<redacted>", reason)
+    return repr(_USERINFO.sub("//", reason))[:_MAX_LOGGED_REFUSAL]
+
+
+#: Characters no Jira key contains and that could add a segment, a query or a
+#: fragment to the REST path the key is placed in, or that separate or hide
+#: values. ``.`` and ``~`` are left out: they are plain path characters, and
+#: only a key that is exactly ``.`` or ``..`` is dangerous.
+_UNSAFE_KEY_CHARS: tuple[str, ...] = (
+    "/", chr(92), "?", "#", "%", " ", ",", ";", ":", "@", "&", "=", "+", "$",
+    "'", '"', "<", ">", "|", "^", "`", "[", "]", "{", "}", "(", ")", "*", "!",
+    "\t", "\n", "\r", "\x00",
+)  # fmt: skip
+
+_STATIC_UNSAFE_KEY_SAMPLES: tuple[str, ...] = (
+    "..",
+    ".",
+    "/",
+    "A-1/x",
+    "A-1/../x",
+    "../A-1",
+    "../../project/PROJ",
+    "A/B-1",
+    "A/../B-1",
+    "../B-1",
+    "A%2FB-1",
+    "A?x-1",
+    "A#x-1",
+    "A-1?x=1",
+    "A-1#f",
+    "A-1%2Fx",
+    "A-1%2fx",
+    "%2e%2e",
+    "A-1\\x",
+    "A-1 x",
+    " A-1",
+    "A-1 ",
+    "A-1\n",
+    "A-1\nB-2",
+    "A-1;x",
+    "A-1,B-2",
+    "A-1\x00",
+    "A-1\t",
+)
+
+#: Values a Jira issue or project key pattern must never accept: the fixed
+#: samples above and every unsafe character placed in each position of a key
+#: (after the project part, inside it, after the number, between the parts).
+#: Used to refuse a ``JIRA_*_KEY_PATTERN`` override such as ``.+``. A pattern is
+#: tested only against these values; the library methods check every ID again.
+PATH_UNSAFE_KEY_SAMPLES: tuple[str, ...] = (
+    *_STATIC_UNSAFE_KEY_SAMPLES,
+    *(
+        sample
+        for char in _UNSAFE_KEY_CHARS
+        for sample in (
+            f"A{char}",
+            f"A{char}B",
+            f"A{char}-1",
+            f"A{char}1",
+            f"A-1{char}",
+            f"A-1{char}2",
+        )
+    ),
+)
 
 
 def path_segment(value: object) -> str:
@@ -21,8 +116,119 @@ def path_segment(value: object) -> str:
 
     Returns:
         The stripped, percent-encoded segment.
+
+    Raises:
+        ValueError: If the value is ``.`` or ``..``, which would stay literal
+            and move the request to another path.
     """
-    return quote(str(value).strip(), safe="")
+    text = str(value).strip()
+    if text in {".", ".."}:
+        message = "Invalid path segment: a dot segment is not an ID"
+        raise ValueError(message)
+    return quote(text, safe="")
+
+
+#: Shape of a Confluence content, comment or space ID as the tools accept it:
+#: digits, with the ``att`` prefix of attachment IDs. ASCII digits only (not
+#: ``\d``, which also matches other scripts).
+CONFLUENCE_ID_PATTERN = r"^(?:att)?[0-9]{1,32}$"
+
+#: Like :data:`CONFLUENCE_ID_PATTERN`, for optional arguments that clients send
+#: as an empty string when they mean "not set".
+OPTIONAL_CONFLUENCE_ID_PATTERN = r"^(?:(?:att)?[0-9]{1,32})?$"
+
+#: Shape of a Confluence page template ID (numeric or UUID-like): one plain
+#: path segment that does not start with a dot.
+TEMPLATE_ID_PATTERN = r"^[A-Za-z0-9_~-][A-Za-z0-9_.~-]{0,127}$"
+
+_CONFLUENCE_ID_RE = re.compile(CONFLUENCE_ID_PATTERN)
+_SINGLE_SEGMENT_ID_RE = re.compile(r"[A-Za-z0-9_.~-]{1,128}")
+
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+
+
+def validate_confluence_id(value: object, name: str = "id") -> str:
+    """Return ``value`` if it has the shape of a Confluence ID, else raise.
+
+    Args:
+        value: The caller-supplied ID.
+        name: Argument name, for the error message.
+
+    Returns:
+        The ID as a string.
+
+    Raises:
+        ValueError: If the value is not digits with an optional ``att`` prefix.
+    """
+    text = str(value)
+    if not _CONFLUENCE_ID_RE.fullmatch(text):
+        message = f"Invalid Confluence {name}: expected a numeric ID"
+        raise ValueError(message)
+    return text
+
+
+def ensure_single_segment_id(value: object, name: str = "id") -> str:
+    """Refuse an ID that could change the structure of a REST path.
+
+    Accepts only unreserved URL characters, and not ``.`` or ``..``. Looser
+    than :func:`validate_confluence_id`, so library code still accepts the
+    non-numeric IDs of fixtures and custom content, but an ID can never add a
+    segment, a query or a fragment, raw or percent-encoded.
+
+    Args:
+        value: The ID about to be placed in a REST path.
+        name: Argument name, for the error message.
+
+    Returns:
+        The ID as a string.
+
+    Raises:
+        ValueError: If the value is not a single plain path segment.
+    """
+    text = str(value)
+    if text in {".", ".."} or not _SINGLE_SEGMENT_ID_RE.fullmatch(text):
+        message = f"Invalid {name}: not a single path segment"
+        raise ValueError(message)
+    return text
+
+
+def single_segment_ids(*names: str) -> Callable[[Callable[_P, _R]], Callable[_P, _R]]:
+    """Check the named ID arguments of a function before it runs.
+
+    Every named argument that is set (not ``None``) must pass
+    :func:`ensure_single_segment_id`; a list or tuple is checked per element.
+    This guards calls into ``atlassian-python-api``, which put IDs into REST
+    paths unencoded.
+
+    Args:
+        *names: Parameter names holding IDs.
+
+    Returns:
+        A decorator that raises ``ValueError`` before the call on a bad ID.
+    """
+
+    def decorator(func: Callable[_P, _R]) -> Callable[_P, _R]:
+        signature = inspect.signature(func)
+
+        @functools.wraps(func)
+        def wrapper(*args: _P.args, **kwargs: _P.kwargs) -> _R:
+            bound = signature.bind_partial(*args, **kwargs)
+            for name in names:
+                if name not in bound.arguments:
+                    continue
+                value = bound.arguments[name]
+                if value is None or value == "":
+                    # Unset. The callers' own checks report a missing ID.
+                    continue
+                items = value if isinstance(value, list | tuple) else (value,)
+                for item in items:
+                    ensure_single_segment_id(item, name)
+            return func(*args, **kwargs)
+
+        return wrapper
+
+    return decorator
 
 
 def make_ssrf_redirect_hook() -> Callable[..., Any]:
@@ -38,7 +244,8 @@ def make_ssrf_redirect_hook() -> Callable[..., Any]:
             error = validate_url_for_ssrf(redirect_url)
             if error:
                 response.close()
-                raise ValueError(f"Redirect blocked (SSRF): {error}")
+                logger.warning("Redirect blocked (SSRF): %s", loggable_refusal(error))
+                raise ValueError(f"Redirect blocked (SSRF): {URL_REFUSED_MESSAGE}")
         return response
 
     return hook

@@ -36,6 +36,10 @@ from md2conf.converter import (
 from md2conf.metadata import ConfluenceSiteMetadata
 from pymdownx import magiclink  # type: ignore[import-untyped]
 
+from ..privacy.runtime import (
+    error_details_redacted,
+    privacy_safe_exception_detail,
+)
 from .base import BasePreprocessor
 
 logger = logging.getLogger("mcp-atlassian-with-bitbucket-and-privacy")
@@ -1082,9 +1086,15 @@ class ConfluencePreprocessor(BasePreprocessor):
                     )
                 return storage_format
 
-        except Exception as e:
-            logger.error(f"Error converting markdown to Confluence storage format: {e}")
-            logger.exception(e)
+        except Exception as e:  # noqa: BLE001 - falls back below
+            detail = privacy_safe_exception_detail(e)
+            logger.error(
+                f"Error converting markdown to Confluence storage format: {detail}"
+            )
+            logger.debug(
+                "Markdown conversion failure details",
+                exc_info=not error_details_redacted(),
+            )
 
             # Fall back to a simpler method if the conversion fails. Markdown
             # nested deeper than Python-Markdown can recurse fails there too;
@@ -1231,17 +1241,24 @@ class ConfluencePreprocessor(BasePreprocessor):
         """
         width = cls._TABLE_WIDTHS.get(table_layout, "760")
         layout = cls._TABLE_LAYOUTS.get(table_layout, "default")
-        attrs = f'data-table-width="{width}" data-layout="{layout}"'
 
-        def _replace_table_tag(m: re.Match) -> str:
-            tag = m.group(0)
-            # Strip any existing data-table-width / data-layout attributes first
-            tag = re.sub(r'\s*data-table-width="[^"]*"', "", tag)
-            tag = re.sub(r'\s*data-layout="[^"]*"', "", tag)
-            # Inject new attributes after <table
-            return re.sub(r"^<table", f"<table {attrs}", tag)
+        if "<table" not in storage_html.lower():
+            return storage_html
 
-        return re.sub(r"<table\b[^>]*>", _replace_table_tag, storage_html)
+        # Operate on parsed elements instead of regexes over the serialized
+        # string: this stays linear-time for any input and only touches real
+        # table elements (not CDATA, code text or attribute values that merely
+        # contain the tag name).
+        soup = BeautifulSoup(storage_html, "html.parser")
+        tables = soup.find_all("table")
+        if not tables:
+            return storage_html
+
+        for table in tables:
+            table["data-table-width"] = width
+            table["data-layout"] = layout
+
+        return str(soup)
 
     @staticmethod
     def _is_attachment_image_source(src: str) -> bool:

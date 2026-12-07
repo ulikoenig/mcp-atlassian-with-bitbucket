@@ -10,8 +10,10 @@ from ..models.jira import JiraSearchResult
 from ..utils.decorators import handle_auth_errors
 from ..utils.pagination import clamp_limit
 from ..utils.query_scope import and_scope_clause
+from ..utils.urls import single_segment_ids
 from .client import JiraClient
 from .constants import DEFAULT_READ_JIRA_FIELDS
+from .issues import _privacy_issue_expand
 from .protocols import IssueOperationsProto
 from .scope import (
     allowed_project_keys,
@@ -123,6 +125,9 @@ class SearchMixin(JiraClient, IssueOperationsProto):
             else:
                 fields_param = fields
 
+            # Identity privacy needs the field schema to recognise user pickers
+            expand = _privacy_issue_expand(expand)
+
             if self.config.is_cloud:
                 # Cloud: Use v3 API endpoint POST /rest/api/3/search/jql
                 # The old v2 /rest/api/*/search endpoint is deprecated
@@ -228,6 +233,7 @@ class SearchMixin(JiraClient, IssueOperationsProto):
             logger.error(f"Error searching issues with JQL '{jql}': {str(e)}")
             raise Exception(f"Error searching issues: {str(e)}") from e
 
+    @single_segment_ids("board_id")
     def get_board_issues(
         self,
         board_id: str,
@@ -268,6 +274,9 @@ class SearchMixin(JiraClient, IssueOperationsProto):
             if fields_param is None:
                 fields_param = ",".join(sorted(DEFAULT_READ_JIRA_FIELDS))
 
+            # Identity privacy needs the field schema to recognise user pickers
+            expand = _privacy_issue_expand(expand)
+
             response = self.jira.get_issues_for_board(
                 board_id=board_id,
                 jql=jql,
@@ -302,6 +311,7 @@ class SearchMixin(JiraClient, IssueOperationsProto):
                 f"Error searching issues for board with JQL {str(e)}"
             ) from e
 
+    @single_segment_ids("sprint_id")
     def get_sprint_issues(
         self,
         sprint_id: str,

@@ -469,6 +469,10 @@ class JiraChangelogItem(ApiModel):
     to_string: str | None = None
     from_id: str | None = None
     to_id: str | None = None
+    #: Identity classification of the changed field ("user", "other" or
+    #: "unknown"), set only while identity privacy is active. The response
+    #: privacy guard consumes it and removes it from the final response.
+    identity_kind: str | None = None
 
     @classmethod
     def from_api_response(
@@ -512,6 +516,9 @@ class JiraChangelogItem(ApiModel):
 
         if self.to_id is not None:
             result["to_id"] = self.to_id
+
+        if self.identity_kind is not None:
+            result["_identity_kind"] = self.identity_kind
 
         return result
 

@@ -34,6 +34,7 @@ from .current_user import (
     begin_current_identity_scope,
     reset_current_identity_scope,
 )
+from .depth import DEPTH_WITHHELD, bound_depth
 from .registry import (
     ResponseCategory,
     ToolResponsePolicy,
@@ -157,18 +158,23 @@ class _CanonicalStructured:
         if structured is None:
             return None
         if set(structured) != {"result"}:
+            bounded = _withhold_if_too_deep(structured)
+            if bounded is DEPTH_WITHHELD:
+                return cls(value=DEPTH_WITHHELD, kind="wrap")
             return cls(value=structured, kind="dict")
 
         inner = structured["result"]
         if parse_json_string and isinstance(inner, str):
             parsed = _try_parse_json(inner)
+            if parsed is DEPTH_WITHHELD:
+                return cls(value=DEPTH_WITHHELD, kind="wrap")
             if isinstance(parsed, dict | list):
                 return cls(
                     value=parsed,
                     kind="wrap_json_string",
                     original_inner=inner,
                 )
-        return cls(value=inner, kind="wrap")
+        return cls(value=_withhold_if_too_deep(inner), kind="wrap")
 
     def repack(self, transformed: Any) -> dict[str, Any]:
         if self.kind == "dict":
@@ -517,19 +523,42 @@ def _derive_text(
             else _serialize_json(transformed)
         )
     parsed = _try_parse_json(original_text)
-    if parsed == original:
+    if original is DEPTH_WITHHELD:
+        return DEPTH_WITHHELD
+    # Text too deep to parse cannot be compared; it is replaced by the
+    # serialised transformed value, so none of it is passed on.
+    if parsed is DEPTH_WITHHELD or parsed == original:
+        if isinstance(transformed, str) and parsed is DEPTH_WITHHELD:
+            return transformed
         return _serialize_json(transformed)
     return None
 
 
+def _withhold_if_too_deep(value: Any) -> Any:
+    """Return the value, or the withheld marker when it nests too deeply.
+
+    A structured channel is one object that FastMCP serialises again, so a too
+    deep one is withheld as a whole instead of being cut at the limit.
+    """
+    return value if bound_depth(value) is value else DEPTH_WITHHELD
+
+
 def _try_parse_json(text: str) -> Any:
+    """Parse JSON text with a bounded depth, or return ``None`` for other text.
+
+    Text that nests too deeply for the parser is never passed on: it yields the
+    ``DEPTH_WITHHELD`` marker, and a parsed value deeper than the guard allows
+    has its too deep subtrees replaced by the same marker.
+    """
     stripped = text.strip()
     if not stripped or stripped[0] not in "[{":
         return None
     try:
-        return json.loads(stripped)
+        return bound_depth(json.loads(stripped))
     except json.JSONDecodeError:
         return None
+    except RecursionError:
+        return DEPTH_WITHHELD
 
 
 def _serialize_json(value: Any) -> str:

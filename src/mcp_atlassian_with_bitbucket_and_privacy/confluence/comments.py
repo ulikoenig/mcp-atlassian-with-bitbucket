@@ -8,7 +8,13 @@ from typing import Any
 import requests
 
 from ..models.confluence import ConfluenceComment
+from ..privacy.runtime import (
+    error_details_redacted,
+    is_identity_privacy_runtime_active,
+    privacy_safe_exception_detail,
+)
 from ..utils.truncation import mark_truncated, merge_truncation
+from ..utils.urls import single_segment_ids
 from .client import ConfluenceClient
 from .scope import allowed_space_keys
 from .v2_adapter import (
@@ -21,9 +27,17 @@ logger = logging.getLogger("mcp-atlassian-with-bitbucket-and-privacy")
 
 
 def _comment_body_html(comment: dict[str, Any]) -> str:
-    """Return a comment's view body, or its storage body when no view was read."""
+    """Return a comment's view body, or its storage body when no view was read.
+
+    While identity privacy is active only the storage body is used: in the
+    rendered view a mention is a plain display name that the mention
+    replacement cannot find.
+    """
     body = comment.get("body") or {}
-    for representation in ("view", "storage"):
+    representations = (
+        ("storage",) if is_identity_privacy_runtime_active() else ("view", "storage")
+    )
+    for representation in representations:
         value = (body.get(representation) or {}).get("value")
         if value:
             return str(value)
@@ -39,12 +53,43 @@ class CommentsMixin(ConfluenceClient):
         The view representation is rendered by Confluence, so include and
         listing macros in it carry content from other spaces. While a
         CONFLUENCE_SPACES_FILTER is set, the storage representation is read
-        instead, as page reads do.
+        instead, as page reads do. The same holds while identity privacy is
+        active, because a mention in the view is a plain display name.
         """
-        if allowed_space_keys(self.config):
+        if allowed_space_keys(self.config) or is_identity_privacy_runtime_active():
             return "body.storage.value"
         return "body.view.value"
 
+    @staticmethod
+    def _title_space_key_v2(adapter: ConfluenceV2Adapter, page_ref: object) -> str:
+        """Return the space key of a page for the comment title check.
+
+        A Cloud v2 comment carries no space, so under identity privacy its
+        title is masked unless the space of its page is known and not
+        personal. One extra page read names that space. Outside identity
+        privacy the key is not needed. An unreadable page gives ``""``, which
+        keeps the title masked.
+        """
+        if not is_identity_privacy_runtime_active() or not page_ref:
+            return ""
+        try:
+            page = adapter.get_page(str(page_ref))
+        except (requests.RequestException, ValueError, TypeError) as e:
+            detail = privacy_safe_exception_detail(e)
+            logger.debug(f"Could not read the space of a comment's page: {detail}")
+            return ""
+        space = page.get("space") if isinstance(page, dict) else None
+        key = space.get("key") if isinstance(space, dict) else None
+        if not isinstance(key, str) or not key.strip():
+            return ""
+        # The v2 adapter falls back to the numeric space ID when the space
+        # lookup fails; that is no key, and it must not read as a global one.
+        space_id = str(page.get("spaceId") or space.get("id") or "")
+        if key.isdigit() or key == space_id:
+            return ""
+        return key
+
+    @single_segment_ids("page_id")
     def _get_all_v1_page_comments(
         self,
         page_id: str,
@@ -127,6 +172,7 @@ class CommentsMixin(ConfluenceClient):
             )
         return None
 
+    @single_segment_ids("page_id")
     def get_page_comments(
         self, page_id: str, *, return_markdown: bool = True
     ) -> list[ConfluenceComment]:
@@ -210,6 +256,7 @@ class CommentsMixin(ConfluenceClient):
                 comment_model = ConfluenceComment.from_api_response(
                     modified_comment_data,
                     base_url=self.config.url,
+                    space_key=space_key,
                 )
 
                 comment_models.append(comment_model)
@@ -217,17 +264,24 @@ class CommentsMixin(ConfluenceClient):
             return merge_truncation(comment_models, *read_parts)
 
         except KeyError as e:
-            logger.error(f"Missing key in comment data: {str(e)}")
+            detail = privacy_safe_exception_detail(e)
+            logger.error(f"Missing key in comment data: {detail}")
             return []
         except requests.RequestException as e:
-            logger.error(f"Network error when fetching comments: {str(e)}")
+            detail = privacy_safe_exception_detail(e)
+            logger.error(f"Network error when fetching comments: {detail}")
             return []
         except (ValueError, TypeError) as e:
-            logger.error(f"Error processing comment data: {str(e)}")
+            detail = privacy_safe_exception_detail(e)
+            logger.error(f"Error processing comment data: {detail}")
             return []
         except Exception as e:  # noqa: BLE001 - Intentional fallback with full logging
-            logger.error(f"Unexpected error fetching comments: {str(e)}")
-            logger.debug("Full exception details for comments:", exc_info=True)
+            detail = privacy_safe_exception_detail(e)
+            logger.error(f"Unexpected error fetching comments: {detail}")
+            logger.debug(
+                "Full exception details for comments:",
+                exc_info=not error_details_redacted(),
+            )
             return []
 
     def _comment_body_to_storage(self, content: str, content_format: str) -> str:
@@ -257,6 +311,7 @@ class CommentsMixin(ConfluenceClient):
         )
         raise ValueError(error_msg)
 
+    @single_segment_ids("page_id")
     def add_comment(
         self, page_id: str, content: str, content_format: str = "markdown"
     ) -> ConfluenceComment | None:
@@ -277,6 +332,7 @@ class CommentsMixin(ConfluenceClient):
                 ``'storage'``.
         """
         content = self._comment_body_to_storage(content, content_format)
+        title_space_key = ""
         try:
             # Route through v2 API for OAuth Cloud
             v2_adapter = self._v2_adapter
@@ -285,6 +341,7 @@ class CommentsMixin(ConfluenceClient):
                     page_id=page_id, body=content
                 )
                 space_key = ""
+                title_space_key = self._title_space_key_v2(v2_adapter, page_id)
             else:
                 # Get page info to extract space details (v1 path)
                 page = self.confluence.get_page_by_id(page_id=page_id, expand="space")
@@ -295,19 +352,28 @@ class CommentsMixin(ConfluenceClient):
                 logger.error("Failed to add comment: empty response")
                 return None
 
-            return self._process_comment_response(response, space_key)
+            return self._process_comment_response(
+                response, space_key, title_space_key or None
+            )
 
         except requests.RequestException as e:
-            logger.error(f"Network error when adding comment: {str(e)}")
+            detail = privacy_safe_exception_detail(e)
+            logger.error(f"Network error when adding comment: {detail}")
             return None
         except (ValueError, TypeError, KeyError) as e:
-            logger.error(f"Error processing comment data: {str(e)}")
+            detail = privacy_safe_exception_detail(e)
+            logger.error(f"Error processing comment data: {detail}")
             return None
         except Exception as e:  # noqa: BLE001 - Intentional fallback with full logging
-            logger.error(f"Unexpected error adding comment: {str(e)}")
-            logger.debug("Full exception details for adding comment:", exc_info=True)
+            detail = privacy_safe_exception_detail(e)
+            logger.error(f"Unexpected error adding comment: {detail}")
+            logger.debug(
+                "Full exception details for adding comment:",
+                exc_info=not error_details_redacted(),
+            )
             return None
 
+    @single_segment_ids("comment_id")
     def reply_to_comment(
         self, comment_id: str, content: str, content_format: str = "markdown"
     ) -> ConfluenceComment | None:
@@ -328,6 +394,7 @@ class CommentsMixin(ConfluenceClient):
                 ``'storage'``.
         """
         content = self._comment_body_to_storage(content, content_format)
+        title_space_key: str | None = None
         try:
             v2_adapter = self._v2_adapter
             if v2_adapter:
@@ -335,6 +402,12 @@ class CommentsMixin(ConfluenceClient):
                     parent_comment_id=comment_id, body=content
                 )
                 space_key = ""
+                if is_identity_privacy_runtime_active():
+                    page_ref = response.get("pageId") if response else None
+                    if not page_ref:
+                        parent = v2_adapter.get_footer_comment(comment_id) or {}
+                        page_ref = parent.get("pageId")
+                    title_space_key = self._title_space_key_v2(v2_adapter, page_ref)
             else:
                 # v1 API: thread replies under the parent page with ancestors,
                 # not as a direct child of the parent comment.
@@ -356,23 +429,30 @@ class CommentsMixin(ConfluenceClient):
                     },
                 }
                 response = self.confluence.post("rest/api/content/", data=data)
+                title_space_key = space_key
                 space_key = ""
 
             if not response:
                 logger.error("Failed to reply to comment: empty response")
                 return None
 
-            return self._process_comment_response(response, space_key)
+            return self._process_comment_response(response, space_key, title_space_key)
 
         except requests.RequestException as e:
-            logger.error(f"Network error when replying to comment: {str(e)}")
+            detail = privacy_safe_exception_detail(e)
+            logger.error(f"Network error when replying to comment: {detail}")
             return None
         except (ValueError, TypeError, KeyError) as e:
-            logger.error(f"Error processing reply data: {str(e)}")
+            detail = privacy_safe_exception_detail(e)
+            logger.error(f"Error processing reply data: {detail}")
             return None
         except Exception as e:  # noqa: BLE001 - Intentional fallback with full logging
-            logger.error(f"Unexpected error replying to comment: {str(e)}")
-            logger.debug("Full exception details for comment reply:", exc_info=True)
+            detail = privacy_safe_exception_detail(e)
+            logger.error(f"Unexpected error replying to comment: {detail}")
+            logger.debug(
+                "Full exception details for comment reply:",
+                exc_info=not error_details_redacted(),
+            )
             return None
 
     @staticmethod
@@ -384,6 +464,7 @@ class CommentsMixin(ConfluenceClient):
         page_id = reference.get("id")
         return str(page_id) if page_id is not None else None
 
+    @single_segment_ids("comment_id")
     def _resolve_page_id_for_parent_comment(self, comment_id: str) -> str:
         """Resolve the page containing a parent comment, including nested replies.
 
@@ -413,6 +494,7 @@ class CommentsMixin(ConfluenceClient):
 
         raise ValueError(f"Could not resolve page for parent comment {comment_id}")
 
+    @single_segment_ids("page_id")
     def get_inline_comments(
         self, page_id: str, *, return_markdown: bool = True
     ) -> list[ConfluenceComment]:
@@ -427,11 +509,13 @@ class CommentsMixin(ConfluenceClient):
             List of ConfluenceComment models with location="inline"
         """
         try:
+            title_space_key = ""
             v2_adapter = self._inline_v2_adapter
             if v2_adapter:
                 raw_comments = v2_adapter.get_inline_comments(page_id)
                 read_parts: tuple[Any, ...] = (raw_comments,)
                 space_key = ""
+                title_space_key = self._title_space_key_v2(v2_adapter, page_id)
             else:
                 # v1: fetch all child comments then filter by location=inline
                 page = self.confluence.get_page_by_id(page_id=page_id, expand="space")
@@ -478,26 +562,36 @@ class CommentsMixin(ConfluenceClient):
 
                 comment_models.append(
                     ConfluenceComment.from_api_response(
-                        modified_comment_data, base_url=self.config.url
+                        modified_comment_data,
+                        base_url=self.config.url,
+                        space_key=title_space_key or space_key,
                     )
                 )
 
             return merge_truncation(comment_models, *read_parts)
 
         except KeyError as e:
-            logger.error(f"Missing key in inline comment data: {str(e)}")
+            detail = privacy_safe_exception_detail(e)
+            logger.error(f"Missing key in inline comment data: {detail}")
             return []
         except requests.RequestException as e:
-            logger.error(f"Network error when fetching inline comments: {str(e)}")
+            detail = privacy_safe_exception_detail(e)
+            logger.error(f"Network error when fetching inline comments: {detail}")
             return []
         except (ValueError, TypeError) as e:
-            logger.error(f"Error processing inline comment data: {str(e)}")
+            detail = privacy_safe_exception_detail(e)
+            logger.error(f"Error processing inline comment data: {detail}")
             return []
         except Exception as e:  # noqa: BLE001 - Intentional fallback with full logging
-            logger.error(f"Unexpected error fetching inline comments: {str(e)}")
-            logger.debug("Full exception details for inline comments:", exc_info=True)
+            detail = privacy_safe_exception_detail(e)
+            logger.error(f"Unexpected error fetching inline comments: {detail}")
+            logger.debug(
+                "Full exception details for inline comments:",
+                exc_info=not error_details_redacted(),
+            )
             return []
 
+    @single_segment_ids("page_id")
     def add_inline_comment(
         self,
         page_id: str,
@@ -531,6 +625,7 @@ class CommentsMixin(ConfluenceClient):
                 ``'storage'``.
         """
         content = self._comment_body_to_storage(content, content_format)
+        title_space_key = ""
         try:
             v2_adapter = self._inline_v2_adapter
             if v2_adapter:
@@ -542,6 +637,7 @@ class CommentsMixin(ConfluenceClient):
                     text_selection_match_index=text_selection_match_index,
                 )
                 space_key = ""
+                title_space_key = self._title_space_key_v2(v2_adapter, page_id)
             else:
                 # v1 API: POST /rest/api/content/ with inline location
                 #
@@ -590,30 +686,42 @@ class CommentsMixin(ConfluenceClient):
                 logger.error("Failed to add inline comment: empty response")
                 return None
 
-            return self._process_comment_response(response, space_key)
+            return self._process_comment_response(
+                response, space_key, title_space_key or None
+            )
 
         except requests.RequestException as e:
-            logger.error(f"Network error when adding inline comment: {str(e)}")
+            detail = privacy_safe_exception_detail(e)
+            logger.error(f"Network error when adding inline comment: {detail}")
             return None
         except (ValueError, TypeError, KeyError) as e:
-            logger.error(f"Error processing inline comment data: {str(e)}")
+            detail = privacy_safe_exception_detail(e)
+            logger.error(f"Error processing inline comment data: {detail}")
             return None
         except Exception as e:  # noqa: BLE001 - Intentional fallback with full logging
-            logger.error(f"Unexpected error adding inline comment: {str(e)}")
+            detail = privacy_safe_exception_detail(e)
+            logger.error(f"Unexpected error adding inline comment: {detail}")
             logger.debug(
                 "Full exception details for adding inline comment:",
-                exc_info=True,
+                exc_info=not error_details_redacted(),
             )
             return None
 
     def _process_comment_response(
-        self, response: dict[str, Any], space_key: str
+        self,
+        response: dict[str, Any],
+        space_key: str,
+        title_space_key: str | None = None,
     ) -> ConfluenceComment:
         """Process a comment API response into a ConfluenceComment model.
 
         Args:
             response: Raw API response dict
             space_key: The space key for content processing
+            title_space_key: The key of the space that holds the page when it
+                differs from ``space_key`` (the reply path passes an empty
+                processing key); decides whether the title may be shown
+                under identity privacy
 
         Returns:
             Processed ConfluenceComment instance
@@ -622,10 +730,13 @@ class CommentsMixin(ConfluenceClient):
         if not isinstance(body, dict):
             body = {}
 
-        # Under a space allowlist only the storage body is used: the view is
-        # rendered by Confluence and can carry content from other spaces.
+        # Under a space allowlist or active identity privacy only the storage
+        # body is used: the view is rendered by Confluence and can carry content
+        # from other spaces or mentioned users' display names.
         representations = (
-            ("storage",) if allowed_space_keys(self.config) else ("view", "storage")
+            ("storage",)
+            if allowed_space_keys(self.config) or is_identity_privacy_runtime_active()
+            else ("view", "storage")
         )
         body_html = ""
         for representation in representations:
@@ -657,4 +768,5 @@ class CommentsMixin(ConfluenceClient):
         return ConfluenceComment.from_api_response(
             modified_response,
             base_url=self.config.url,
+            space_key=title_space_key or space_key,
         )

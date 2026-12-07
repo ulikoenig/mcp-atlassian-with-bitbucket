@@ -13,15 +13,22 @@ from ..models.jira.metrics import (
     StatusTimeSummary,
 )
 from ..utils import parse_date
+from ..utils.urls import single_segment_ids
 from .client import JiraClient
 from .protocols import IssueOperationsProto
 
 logger = logging.getLogger("mcp-jira")
 
+# Upper bound for changelog entries processed per issue. The changelog comes
+# from the upstream Jira (possibly request-supplied), so the CPU work done for
+# one call must stay bounded.
+MAX_CHANGELOG_HISTORIES = 50_000
+
 
 class MetricsMixin(JiraClient, IssueOperationsProto):
     """Mixin for Jira issue metrics and date operations."""
 
+    @single_segment_ids("issue_key")
     def get_issue_dates(
         self,
         issue_key: str,
@@ -114,6 +121,12 @@ class MetricsMixin(JiraClient, IssueOperationsProto):
                 changelog_data = issue.get("changelog", {})
                 if changelog_data:
                     histories = changelog_data.get("histories", [])
+                    if len(histories) > MAX_CHANGELOG_HISTORIES:
+                        raise ValueError(
+                            f"Changelog of {issue_key} has {len(histories)} entries, "
+                            f"more than the supported maximum of "
+                            f"{MAX_CHANGELOG_HISTORIES}"
+                        )
                     changelogs = [JiraChangelog.from_api_response(h) for h in histories]
 
                     if include_status_changes:
@@ -139,6 +152,7 @@ class MetricsMixin(JiraClient, IssueOperationsProto):
             logger.error(f"Error getting dates for issue {issue_key}: {str(e)}")
             raise
 
+    @single_segment_ids("issue_keys")
     def batch_get_issue_dates(
         self,
         issue_keys: list[str],

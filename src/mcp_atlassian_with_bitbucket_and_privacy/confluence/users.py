@@ -6,6 +6,10 @@ from typing import Any
 from requests.exceptions import HTTPError
 
 from ..exceptions import MCPAtlassianAuthenticationError
+from ..privacy.runtime import (
+    error_details_redacted,
+    privacy_safe_exception_detail,
+)
 from .client import ConfluenceClient
 
 logger = logging.getLogger("mcp-atlassian-with-bitbucket-and-privacy")
@@ -94,6 +98,7 @@ class UsersMixin(ConfluenceClient):
                 )
             return user_data
         except HTTPError as http_err:
+            detail = privacy_safe_exception_detail(http_err)
             if http_err.response is not None and http_err.response.status_code in [
                 401,
                 403,
@@ -118,16 +123,17 @@ class UsersMixin(ConfluenceClient):
                     "call frequency."
                 ) from http_err
             logger.error(
-                f"HTTPError when calling Confluence /rest/api/user/current: {http_err}",
-                exc_info=True,
+                f"HTTPError when calling Confluence /rest/api/user/current: {detail}",
+                exc_info=not error_details_redacted(),
             )
             raise MCPAtlassianAuthenticationError(
                 f"Confluence token validation failed with HTTPError: {http_err}"
             ) from http_err
         except Exception as e:
+            detail = privacy_safe_exception_detail(e)
             logger.error(
-                f"Unexpected error fetching current Confluence user details: {e}",
-                exc_info=True,
+                f"Unexpected error fetching current Confluence user details: {detail}",
+                exc_info=not error_details_redacted(),
             )
             raise MCPAtlassianAuthenticationError(
                 f"Confluence token validation failed: {e}"

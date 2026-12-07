@@ -130,6 +130,197 @@ class TestValidateSafePath:
         assert result == (tmp_path / "child.txt").resolve()
 
 
+# --- Network and device paths (forced authentication) --------------------------
+
+_UNC_AND_DEVICE_PATHS = [
+    r"\\attacker\share\x.txt",
+    r"\\attacker\share",
+    "//attacker/share/x.txt",
+    r"/\attacker/share/x.txt",
+    r"\/attacker\share\x.txt",
+    r"\\attacker@8080\DavWWWRoot\x.txt",
+    r"\\attacker@SSL@443\DavWWWRoot\x.txt",
+    r"\\?\UNC\attacker\share\x.txt",
+    r"\\?\C:\x.txt",
+    r"\\.\C:\x.txt",
+    r"\\.\pipe\name",
+    r"\??\UNC\attacker\share\x.txt",
+]
+
+_WINDOWS_ONLY_FORMS = [
+    "D:x.txt",
+    "D:\\x.txt",
+    "D:/x.txt",
+    "C:x.txt",
+    "x.txt:stream",
+    "sub/x.txt:stream:$DATA",
+    "x.txt::$DATA",
+    "C:\\base\\x.txt:stream",
+]
+
+
+@pytest.fixture
+def resolve_guard(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Fail the test when a path with a network or device form is resolved.
+
+    Resolving such a path on Windows makes the OS open it, which connects to
+    the named host. Returns the list of resolved paths for further checks.
+    """
+    original = Path.resolve
+    seen: list[str] = []
+
+    def guarded(self: Path, *, strict: bool = False) -> Path:
+        text = str(self)
+        seen.append(text)
+        assert not text.startswith(("\\\\", "//")), f"resolved {text}"
+        return original(self, strict=strict)
+
+    monkeypatch.setattr(Path, "resolve", guarded)
+    return seen
+
+
+class TestUnsafePathReason:
+    """String-level checks that run on every platform."""
+
+    @pytest.mark.parametrize("raw", _UNC_AND_DEVICE_PATHS)
+    def test_network_and_device_forms_refused(self, raw: str) -> None:
+        from mcp_atlassian_with_bitbucket_and_privacy.utils.io import (
+            unsafe_path_reason,
+        )
+
+        assert unsafe_path_reason(raw, frozenset(), windows=True)
+
+    @pytest.mark.parametrize(
+        "raw", [r"\\attacker\share\x.txt", r"\\?\UNC\attacker\share"]
+    )
+    def test_backslash_prefix_refused_on_every_platform(self, raw: str) -> None:
+        from mcp_atlassian_with_bitbucket_and_privacy.utils.io import (
+            unsafe_path_reason,
+        )
+
+        assert unsafe_path_reason(raw, frozenset(), windows=False)
+
+    @pytest.mark.parametrize("raw", _WINDOWS_ONLY_FORMS)
+    def test_windows_drive_and_stream_forms_refused(self, raw: str) -> None:
+        from mcp_atlassian_with_bitbucket_and_privacy.utils.io import (
+            unsafe_path_reason,
+        )
+
+        assert unsafe_path_reason(raw, frozenset({"c:"}), windows=True)
+
+    @pytest.mark.parametrize("raw", ["a:b", "sub/x.txt:stream", "D:x"])
+    def test_posix_keeps_colons(self, raw: str) -> None:
+        from mcp_atlassian_with_bitbucket_and_privacy.utils.io import (
+            unsafe_path_reason,
+        )
+
+        assert unsafe_path_reason(raw, frozenset(), windows=False) is None
+
+    @pytest.mark.parametrize(
+        "raw",
+        [
+            "x.txt",
+            "sub/x.txt",
+            "sub\\x.txt",
+            "../x.txt",
+            "C:\\base\\x.txt",
+            "c:/base/x.txt",
+            "/abs/x.txt",
+            "\\rooted\\x.txt",
+            "a b.txt",
+        ],
+    )
+    def test_ordinary_paths_pass(self, raw: str) -> None:
+        from mcp_atlassian_with_bitbucket_and_privacy.utils.io import (
+            unsafe_path_reason,
+        )
+
+        assert unsafe_path_reason(raw, frozenset({"c:"}), windows=True) is None
+
+    def test_unc_root_allows_its_own_share_only(self) -> None:
+        from mcp_atlassian_with_bitbucket_and_privacy.utils.io import (
+            unsafe_path_reason,
+        )
+
+        drives = frozenset({r"\\files\data"})
+        assert (
+            unsafe_path_reason(r"\\FILES\Data\sub\x.txt", drives, windows=True) is None
+        )
+        assert unsafe_path_reason(r"\\evil\data\x.txt", drives, windows=True)
+        assert unsafe_path_reason(r"\\files\other\x.txt", drives, windows=True)
+
+
+class TestValidateSafePathNetworkForms:
+    """validate_safe_path refuses UNC and device paths before touching the OS."""
+
+    @pytest.mark.parametrize(
+        "raw",
+        [
+            r"\\attacker\share\x.txt",
+            r"\\?\UNC\attacker\share\x.txt",
+            r"\\.\pipe\name",
+            r"\\attacker@8080\DavWWWRoot\x.txt",
+        ],
+    )
+    def test_unc_refused_without_resolving(
+        self, raw: str, tmp_path: Path, resolve_guard: list[str]
+    ) -> None:
+        with pytest.raises(ValueError, match="Path traversal detected"):
+            validate_safe_path(raw, base_dir=tmp_path)
+        assert not any(raw in seen for seen in resolve_guard)
+
+    @pytest.mark.skipif(os.name != "nt", reason="Windows path forms")
+    @pytest.mark.parametrize(
+        "raw",
+        [
+            "//attacker/share/x.txt",
+            r"\??\UNC\attacker\share\x.txt",
+            "Z:x.txt",
+            "x.txt:stream",
+            "sub/x.txt::$DATA",
+        ],
+    )
+    def test_windows_forms_refused_without_resolving(
+        self, raw: str, tmp_path: Path, resolve_guard: list[str]
+    ) -> None:
+        with pytest.raises(ValueError, match="Path traversal detected"):
+            validate_safe_path(raw, base_dir=tmp_path)
+
+    @pytest.mark.skipif(os.name != "nt", reason="Windows path forms")
+    def test_other_drive_refused_without_resolving(
+        self, tmp_path: Path, resolve_guard: list[str]
+    ) -> None:
+        other = "Y" if tmp_path.drive.upper() != "Y:" else "X"
+        with pytest.raises(ValueError, match="Path traversal detected"):
+            validate_safe_path(f"{other}:\\x.txt", base_dir=tmp_path)
+        assert not any(seen.startswith(f"{other}:") for seen in resolve_guard)
+
+    @pytest.mark.skipif(os.name != "nt", reason="Windows path forms")
+    def test_absolute_path_on_root_drive_still_accepted(self, tmp_path: Path) -> None:
+        target = tmp_path / "ok.txt"
+        assert validate_safe_path(str(target), base_dir=tmp_path) == target.resolve()
+        assert (
+            validate_safe_path(str(target).replace("\\", "/"), base_dir=tmp_path)
+            == target.resolve()
+        )
+
+    @pytest.mark.skipif(os.name != "nt", reason="Windows path forms")
+    def test_drive_letter_written_by_operator_is_not_another_drive(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A root on a mapped/subst drive resolves elsewhere; its letter stays valid."""
+        monkeypatch.setenv("MCP_ATLASSIAN_FILES_DIR", r"Q:\proj")
+        with pytest.raises(ValueError) as excinfo:
+            validate_safe_path(r"Q:\proj\a.txt", base_dir=tmp_path)
+        assert "another drive" not in str(excinfo.value)
+
+    def test_open_confined_refuses_unc(self, tmp_path: Path) -> None:
+        from mcp_atlassian_with_bitbucket_and_privacy.utils.io import open_confined
+
+        with pytest.raises(ValueError, match="Path traversal detected"):
+            open_confined(r"\\attacker\share\x.txt", "rb", base_dir=tmp_path)
+
+
 # --- File root boundary (remote transports) -----------------------------------
 
 

@@ -1393,7 +1393,12 @@ class TestGetEpicSummary:
         result = epics_mixin.get_epic_summary("EPIC-1", include_children=True)
 
         assert result["children"] == [
-            {"key": "C-1", "status": "Done", "assignee": "Alice"}
+            {
+                "key": "C-1",
+                "status": "Done",
+                "assignee_key": result["by_assignee"].popitem()[0],
+                "assignee": "Alice",
+            }
         ]
 
     def test_truncated_when_cap_reached(self, epics_mixin: EpicsMixin):

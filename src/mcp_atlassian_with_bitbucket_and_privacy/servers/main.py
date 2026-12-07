@@ -75,7 +75,11 @@ from mcp_atlassian_with_bitbucket_and_privacy.utils.toolsets import (
     get_enabled_toolsets,
     should_include_tool_by_toolset,
 )
-from mcp_atlassian_with_bitbucket_and_privacy.utils.urls import is_atlassian_cloud_url
+from mcp_atlassian_with_bitbucket_and_privacy.utils.urls import (
+    URL_REFUSED_MESSAGE,
+    is_atlassian_cloud_url,
+    loggable_refusal,
+)
 
 from .bitbucket import bitbucket_mcp
 from .client_storage import build_oauth_client_storage_from_env
@@ -83,7 +87,11 @@ from .confluence import confluence_mcp
 from .context import MainAppContext
 from .error_handling import ErrorPreservingFastMCP
 from .jira import jira_mcp
-from .oauth_proxy import HardenedOAuthProxy, parse_env_list
+from .oauth_proxy import (
+    HardenedOAuthProxy,
+    parse_env_list,
+    shares_authorization_domain,
+)
 
 logger = logging.getLogger("mcp-atlassian-with-bitbucket-and-privacy.server.main")
 
@@ -995,16 +1003,23 @@ class UserTokenMiddleware:
             if jira_url_str:
                 ssrf_error = await run_url_check(jira_url_str)
                 if ssrf_error:
+                    logger.warning(
+                        "Refused Jira URL header: %s", loggable_refusal(ssrf_error)
+                    )
                     scope["state"]["auth_validation_error"] = (
-                        f"Forbidden: Invalid Jira URL - {ssrf_error}"
+                        "Forbidden: Invalid Jira URL - " + URL_REFUSED_MESSAGE
                     )
                     return
 
             if confluence_url_str:
                 ssrf_error = await run_url_check(confluence_url_str)
                 if ssrf_error:
+                    logger.warning(
+                        "Refused Confluence URL header: %s",
+                        loggable_refusal(ssrf_error),
+                    )
                     scope["state"]["auth_validation_error"] = (
-                        f"Forbidden: Invalid Confluence URL - {ssrf_error}"
+                        "Forbidden: Invalid Confluence URL - " + URL_REFUSED_MESSAGE
                     )
                     return
 
@@ -1013,8 +1028,11 @@ class UserTokenMiddleware:
                     bitbucket_url_str, connect_time_pinning=False
                 )
                 if ssrf_error:
+                    logger.warning(
+                        "Refused Bitbucket URL header: %s", loggable_refusal(ssrf_error)
+                    )
                     scope["state"]["auth_validation_error"] = (
-                        f"Forbidden: Invalid Bitbucket URL - {ssrf_error}"
+                        "Forbidden: Invalid Bitbucket URL - " + URL_REFUSED_MESSAGE
                     )
                     return
 
@@ -1225,6 +1243,85 @@ def _is_cloud_instance(instance_url: str) -> bool:
     )
 
 
+def _client_credentials(prefix: str) -> tuple[str, str] | None:
+    """Return one source's OAuth client id and secret, only as a pair."""
+    client_id = os.getenv(f"{prefix}_OAUTH_CLIENT_ID")
+    client_secret = os.getenv(f"{prefix}_OAUTH_CLIENT_SECRET")
+    return (client_id, client_secret) if client_id and client_secret else None
+
+
+def _resolve_proxy_upstream() -> tuple[str | None, str | None, str | None]:
+    """Pick the OAuth proxy's upstream URL and client credentials together.
+
+    The URL and the client id and secret must come from the same source: the
+    explicit ``ATLASSIAN_OAUTH_*`` settings, or one service's own URL with the
+    shared or that service's credentials. A proxy built from one service's URL
+    and another service's credentials would hold tokens that belong to neither.
+
+    Returns:
+        ``(instance_url, client_id, client_secret)``; entries are None when
+        the settings are incomplete.
+
+    Raises:
+        ValueError: If the settings would mix one service's URL with another
+            service's client credentials.
+    """
+    shared = _client_credentials("ATLASSIAN")
+    explicit_url = os.getenv("ATLASSIAN_OAUTH_INSTANCE_URL")
+    service_urls = {
+        service: url
+        for service in ("JIRA", "CONFLUENCE", "BITBUCKET")
+        if (url := os.getenv(f"{service}_URL"))
+    }
+
+    if explicit_url:
+        instance_url: str | None = explicit_url
+        credentials = shared
+        if credentials is None:
+            # Service credentials are fine for a service at the explicit URL.
+            for service, url in service_urls.items():
+                if shares_authorization_domain(explicit_url, url):
+                    credentials = _client_credentials(service)
+                    if credentials:
+                        break
+        if credentials is None:
+            logger.warning(
+                "ATLASSIAN_OAUTH_INSTANCE_URL needs ATLASSIAN_OAUTH_CLIENT_ID and "
+                "ATLASSIAN_OAUTH_CLIENT_SECRET, or the client credentials of a "
+                "service whose URL is that instance; others are not used."
+            )
+    elif service_urls:
+        service, instance_url = next(iter(service_urls.items()))
+        credentials = shared or _client_credentials(service)
+        if credentials is None and any(
+            _client_credentials(other) for other in service_urls if other != service
+        ):
+            message = (
+                f"The OAuth proxy would use {service}_URL with the client "
+                "credentials of another service. Set ATLASSIAN_OAUTH_INSTANCE_URL "
+                "together with ATLASSIAN_OAUTH_CLIENT_ID and "
+                "ATLASSIAN_OAUTH_CLIENT_SECRET, or give "
+                f"{service}_OAUTH_CLIENT_ID and {service}_OAUTH_CLIENT_SECRET."
+            )
+            raise ValueError(message)
+    else:
+        instance_url, credentials = None, shared
+
+    if instance_url and credentials:
+        for service in ("JIRA", "CONFLUENCE"):
+            url = service_urls.get(service)
+            if url and not shares_authorization_domain(instance_url, url):
+                logger.error(
+                    "%s_URL is outside the OAuth proxy upstream's authorization "
+                    "domain: tool calls for %s are refused for proxy sessions "
+                    "because the upstream token must not be sent there.",
+                    service,
+                    service.title(),
+                )
+    client_id, client_secret = credentials or (None, None)
+    return instance_url, client_id, client_secret
+
+
 def _build_auth_provider() -> HardenedOAuthProxy | None:
     """Create an opt-in OAuth proxy auth provider with DCR + discovery support."""
     if not is_env_truthy(OAUTH_PROXY_ENABLE_ENV, "false"):
@@ -1234,24 +1331,7 @@ def _build_auth_provider() -> HardenedOAuthProxy | None:
         )
         return None
 
-    instance_url = (
-        os.getenv("ATLASSIAN_OAUTH_INSTANCE_URL")
-        or os.getenv("JIRA_URL")
-        or os.getenv("CONFLUENCE_URL")
-        or os.getenv("BITBUCKET_URL")
-    )
-    client_id = (
-        os.getenv("ATLASSIAN_OAUTH_CLIENT_ID")
-        or os.getenv("JIRA_OAUTH_CLIENT_ID")
-        or os.getenv("CONFLUENCE_OAUTH_CLIENT_ID")
-        or os.getenv("BITBUCKET_OAUTH_CLIENT_ID")
-    )
-    client_secret = (
-        os.getenv("ATLASSIAN_OAUTH_CLIENT_SECRET")
-        or os.getenv("JIRA_OAUTH_CLIENT_SECRET")
-        or os.getenv("CONFLUENCE_OAUTH_CLIENT_SECRET")
-        or os.getenv("BITBUCKET_OAUTH_CLIENT_SECRET")
-    )
+    instance_url, client_id, client_secret = _resolve_proxy_upstream()
     redirect_uri = os.getenv("ATLASSIAN_OAUTH_REDIRECT_URI")
     scope_env = os.getenv("ATLASSIAN_OAUTH_SCOPE", "")
 
@@ -1299,6 +1379,7 @@ def _build_auth_provider() -> HardenedOAuthProxy | None:
     return HardenedOAuthProxy(
         upstream_authorization_endpoint=upstream_authorize,
         upstream_token_endpoint=upstream_token,
+        upstream_instance_url=instance_url,
         upstream_client_id=client_id,
         upstream_client_secret=client_secret,
         token_verifier=verifier,

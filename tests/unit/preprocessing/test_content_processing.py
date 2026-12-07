@@ -889,6 +889,66 @@ class TestTableLayout:
         assert 'data-layout="full-width"' in result
         assert 'data-table-width="760"' not in result
 
+    def test_apply_table_layout_is_linear_on_whitespace_in_table_tag(self):
+        """A long blank run inside a table tag must not cause quadratic time."""
+        import time
+
+        from mcp_atlassian_with_bitbucket_and_privacy.preprocessing.confluence import (
+            ConfluencePreprocessor,
+        )
+
+        def run(size: int) -> float:
+            html = f'<table class="{" " * size}"><tr><td>x</td></tr></table>'
+            start = time.perf_counter()
+            result = ConfluencePreprocessor._apply_table_layout(html, "wide")
+            elapsed = time.perf_counter() - start
+            assert 'data-table-width="960"' in result
+            return elapsed
+
+        # A quadratic implementation needs minutes for this size.
+        assert run(512 * 1024) < 5.0
+
+    def test_apply_table_layout_leaves_cdata_and_attribute_text_unchanged(self):
+        """Only real table elements are modified, not text that looks like one."""
+        from mcp_atlassian_with_bitbucket_and_privacy.preprocessing.confluence import (
+            ConfluencePreprocessor,
+        )
+
+        cdata = '<![CDATA[<table class="x">]]>'
+        tail = f"<ac:plain-text-body>{cdata}</ac:plain-text-body>"
+        html = f"<table><tr><td>a</td></tr></table>{tail}"
+        result = ConfluencePreprocessor._apply_table_layout(html, "wide")
+        assert result.count("data-table-width") == 1
+        assert result.endswith(tail)
+
+    def test_apply_table_layout_is_linear_on_whitespace_before_tag_end(self):
+        """Whitespace before '>' and in a data-layout value stays linear."""
+        import time
+
+        from mcp_atlassian_with_bitbucket_and_privacy.preprocessing.confluence import (
+            ConfluencePreprocessor,
+        )
+
+        blanks = " " * (512 * 1024)
+        for html in (
+            f"<table{blanks}><tr><td>x</td></tr></table>",
+            f'<table data-layout="{blanks}"><tr><td>x</td></tr></table>',
+        ):
+            start = time.perf_counter()
+            result = ConfluencePreprocessor._apply_table_layout(html, "wide")
+            assert time.perf_counter() - start < 5.0
+            assert 'data-layout="wide"' in result
+
+    def test_markdown_code_block_with_table_tag_is_not_modified(
+        self, confluence_preprocessor
+    ):
+        """A fenced code block containing a table start tag gets no attributes."""
+        result = confluence_preprocessor.markdown_to_confluence_storage(
+            "```\n<table border=1>\n```", table_layout="wide"
+        )
+        assert "data-table-width" not in result
+        assert "<table border=1>" in result
+
 
 class TestContentProcessingInteroperability:
     """Test interoperability between Jira and Confluence content processing."""

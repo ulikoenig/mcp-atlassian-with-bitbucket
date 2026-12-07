@@ -1,10 +1,12 @@
 """Module for Jira development information operations (PRs, commits, branches)."""
 
+import json
 import logging
 from typing import Any
 
 from requests import RequestException
 
+from ..utils.urls import ensure_single_segment_id, single_segment_ids
 from .client import JiraClient
 
 logger = logging.getLogger("mcp-jira")
@@ -13,9 +15,15 @@ _COMMON_APPLICATION_TYPES = ("stash", "bitbucket", "GitHub", "GitLab")
 _APPLICATION_TYPE_CASING = {"github": "GitHub", "gitlab": "GitLab"}
 
 
+def _dedup_key(value: Any) -> str:
+    """Return a hashable key so de-duplication is constant time per element."""
+    return json.dumps(value, sort_keys=True, default=str)
+
+
 class DevelopmentMixin(JiraClient):
     """Mixin for Jira development information operations."""
 
+    @single_segment_ids("issue_key")
     def get_issue_development_info(
         self,
         issue_key: str,
@@ -54,6 +62,7 @@ class DevelopmentMixin(JiraClient):
         """
         try:
             # First, get the issue to obtain its numeric ID
+            ensure_single_segment_id(issue_key, "issue_key")
             issue = self.jira.get_issue(issue_key, fields="id")
             if not isinstance(issue, dict):
                 msg = f"Unexpected return value type from jira.get_issue: {type(issue)}"
@@ -85,6 +94,7 @@ class DevelopmentMixin(JiraClient):
                 "commits": [],
                 "repositories": [],
             }
+            seen_repositories: set[str] = set()
 
             for app_type in app_types:
                 for dt in data_types:
@@ -106,7 +116,9 @@ class DevelopmentMixin(JiraClient):
                         merged_result["branches"].extend(result.get("branches", []))
                         merged_result["commits"].extend(result.get("commits", []))
                         for repo in result.get("repositories", []):
-                            if repo not in merged_result["repositories"]:
+                            repo_key = _dedup_key(repo)
+                            if repo_key not in seen_repositories:
+                                seen_repositories.add(repo_key)
                                 merged_result["repositories"].append(repo)
                     except Exception as e:
                         # Log but continue trying other combinations
@@ -231,6 +243,7 @@ class DevelopmentMixin(JiraClient):
             "commits": [],
             "repositories": [],
         }
+        seen_repositories: set[str] = set()
 
         # Get the detail array from response
         details = response.get("detail", [])
@@ -364,7 +377,9 @@ class DevelopmentMixin(JiraClient):
                         "url": repo_url,
                         "avatar": avatar_url,
                     }
-                    if repo_info not in result["repositories"]:
+                    repo_key = _dedup_key(repo_info)
+                    if repo_key not in seen_repositories:
+                        seen_repositories.add(repo_key)
                         result["repositories"].append(repo_info)
 
         return result
@@ -480,6 +495,7 @@ class DevelopmentMixin(JiraClient):
         )
         return discovered_types
 
+    @single_segment_ids("issue_keys")
     def get_issues_development_info(
         self,
         issue_keys: list[str],

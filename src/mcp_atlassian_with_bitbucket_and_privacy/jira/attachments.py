@@ -21,6 +21,7 @@ from ..utils.media import (
     read_capped,
 )
 from ..utils.ssrf_adapter import ensure_attachment_origin, loggable_url
+from ..utils.urls import path_segment, single_segment_ids
 from .client import JiraClient
 from .protocols import AttachmentsOperationsProto
 
@@ -192,6 +193,7 @@ class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
             )
             return None
 
+    @single_segment_ids("issue_key")
     def get_issue_attachments(self, issue_key: str) -> list[JiraAttachment]:
         """Return attachment metadata for a Jira issue without downloading.
 
@@ -220,6 +222,7 @@ class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
             if isinstance(item, dict)
         ]
 
+    @single_segment_ids("issue_key")
     def get_issue_attachment_contents(
         self, issue_key: str, attachment_id: str | None = None
     ) -> dict[str, Any]:
@@ -371,6 +374,7 @@ class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
             "failed": failed,
         }
 
+    @single_segment_ids("issue_key")
     def download_issue_attachments(
         self, issue_key: str, target_dir: str
     ) -> dict[str, Any]:
@@ -474,6 +478,7 @@ class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
             "failed": failed,
         }
 
+    @single_segment_ids("issue_key")
     def upload_attachment(self, issue_key: str, file_path: str) -> dict[str, Any]:
         """
         Upload a single attachment to a Jira issue.
@@ -539,6 +544,7 @@ class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
             logger.error(f"Error uploading attachment: {error_msg}")
             return {"success": False, "error": error_msg}
 
+    @single_segment_ids("issue_key")
     def upload_attachments(
         self, issue_key: str, file_paths: list[str]
     ) -> dict[str, Any]:
@@ -593,6 +599,7 @@ class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
             "failed": failed,
         }
 
+    @single_segment_ids("issue_key")
     def upload_attachment_from_content(
         self, issue_key: str, filename: str, content: bytes
     ) -> dict[str, Any]:
@@ -632,7 +639,7 @@ class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
 
             base_url = self.jira.resource_url("issue")
             attachment = self.jira.post(
-                f"{base_url}/{issue_key}/attachments",
+                f"{base_url}/{path_segment(issue_key)}/attachments",
                 headers=self.jira.no_check_headers,
                 files={"file": (filename, content)},
             )
@@ -668,6 +675,7 @@ class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
             logger.error(f"Error uploading attachment from content: {error_msg}")
             return {"success": False, "error": error_msg}
 
+    @single_segment_ids("issue_key")
     def upload_attachments_from_content(
         self, issue_key: str, attachments: list[dict[str, Any]]
     ) -> dict[str, Any]:

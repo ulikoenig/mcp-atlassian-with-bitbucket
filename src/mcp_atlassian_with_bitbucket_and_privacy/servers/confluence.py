@@ -5,6 +5,7 @@ import binascii
 import json
 import logging
 import mimetypes
+import os
 import re
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -21,9 +22,15 @@ from mcp_atlassian_with_bitbucket_and_privacy.confluence.attachments import (
 )
 from mcp_atlassian_with_bitbucket_and_privacy.exceptions import (
     MCPAtlassianAuthenticationError,
+    ScopeViolationError,
 )
 from mcp_atlassian_with_bitbucket_and_privacy.models.confluence import (
     ConfluenceAttachment,
+)
+from mcp_atlassian_with_bitbucket_and_privacy.privacy.runtime import (
+    error_details_redacted,
+    is_identity_privacy_runtime_active,
+    privacy_safe_exception_detail,
 )
 from mcp_atlassian_with_bitbucket_and_privacy.servers.async_utils import (
     run_fetcher_call,
@@ -55,6 +62,13 @@ from mcp_atlassian_with_bitbucket_and_privacy.utils.media import (
 from mcp_atlassian_with_bitbucket_and_privacy.utils.truncation import (
     is_truncated,
     more_certainly_exist,
+)
+from mcp_atlassian_with_bitbucket_and_privacy.utils.urls import (
+    CONFLUENCE_ID_PATTERN,
+    OPTIONAL_CONFLUENCE_ID_PATTERN,
+    TEMPLATE_ID_PATTERN,
+    path_segment,
+    validate_confluence_id,
 )
 
 logger = logging.getLogger(__name__)
@@ -201,7 +215,12 @@ def _resolve_page_content(content: str | None, content_file: str | None) -> str:
     # Confine the read to the workspace, same contract as attachment paths — an
     # unconfined caller-supplied path is an arbitrary-file-read primitive (the
     # file body is echoed back through the created/updated page).
-    path = validate_safe_path(Path(content_file).expanduser())
+    # Expand only the current user's ``~``; ``~name`` would query the account
+    # database for a path that has not passed the boundary check yet.
+    home_prefixes = ("~/", "~\\") if os.name == "nt" else ("~/",)
+    if content_file == "~" or content_file.startswith(home_prefixes):
+        content_file = str(Path(content_file).expanduser())
+    path = validate_safe_path(content_file)
     if not path.is_file():
         msg = f"content_file does not exist or is not a regular file: {path}"
         raise ValueError(msg)
@@ -230,7 +249,7 @@ def _get_attachment_metadata(
     if v2_adapter:
         return v2_adapter.get_attachment_by_id(attachment_id)
     base_url = confluence_fetcher.config.url.rstrip("/")
-    url = f"{base_url}/rest/api/content/{attachment_id}"
+    url = f"{base_url}/rest/api/content/{path_segment(attachment_id)}"
     resp_meta = confluence_fetcher.confluence._session.get(url)
     resp_meta.raise_for_status()
     return resp_meta.json()
@@ -329,7 +348,10 @@ async def search(
                 spaces_filter=spaces_filter,
             )
         except Exception as e:
-            logger.warning(f"siteSearch failed ('{e}'), falling back to text search.")
+            detail = privacy_safe_exception_detail(e)
+            logger.warning(
+                f"siteSearch failed ('{detail}'), falling back to text search."
+            )
             query = f'text ~ "{original_query}"'
             logger.info(f"Falling back to text search with CQL: {query}")
             pages = await run_fetcher_call(
@@ -434,16 +456,27 @@ async def get_page(
 
             # Resolve page ID from URL or tiny link
             page_id_str = _resolve_page_id(page_id_str)
+            # Whatever the reference resolved to ends up in a REST path.
+            validate_confluence_id(page_id_str, "page_id")
+            if page_id_str != str(page_id):
+                # The scope guard checked the reference as given; check the
+                # page it resolved to as well.
+                await run_fetcher_call(
+                    confluence_fetcher.ensure_content_allowed, page_id_str
+                )
 
             page_object = await run_fetcher_call(
                 confluence_fetcher.get_page_content,
                 page_id_str,
                 convert_to_markdown=convert_to_markdown,
             )
+        except ScopeViolationError:
+            raise
         except Exception as e:
-            logger.error(f"Error fetching page by ID '{page_id}': {e}")
+            detail = privacy_safe_exception_detail(e)
+            logger.error(f"Error fetching page by ID '{page_id}': {detail}")
             return json.dumps(
-                {"error": f"Failed to retrieve page by ID '{page_id}': {e}"},
+                {"error": f"Failed to retrieve page by ID '{page_id}': {detail}"},
                 indent=2,
                 ensure_ascii=False,
             )
@@ -491,7 +524,8 @@ async def get_page_children(
     parent_id: Annotated[
         str,
         Field(
-            description="The ID of the parent page whose children you want to retrieve"
+            pattern=CONFLUENCE_ID_PATTERN,
+            description="The ID of the parent page whose children you want to retrieve",
         ),
     ],
     expand: Annotated[
@@ -577,11 +611,12 @@ async def get_page_children(
             "results": child_pages,
         }
     except Exception as e:
+        detail = privacy_safe_exception_detail(e)
         logger.error(
-            f"Error getting/processing children for page ID {parent_id}: {e}",
-            exc_info=True,
+            f"Error getting/processing children for page ID {parent_id}: {detail}",
+            exc_info=not error_details_redacted(),
         )
-        result = {"error": f"Failed to get child pages: {e}"}
+        result = {"error": f"Failed to get child pages: {detail}"}
 
     return json.dumps(result, indent=2, ensure_ascii=False)
 
@@ -649,11 +684,12 @@ async def get_comments(
     page_id: Annotated[
         str,
         Field(
+            pattern=CONFLUENCE_ID_PATTERN,
             description=(
                 "Confluence page ID (numeric ID, can be parsed from URL, "
                 "e.g. from 'https://example.atlassian.net/wiki/spaces/TEAM/pages/123456789/Page+Title' "
                 "-> '123456789')"
-            )
+            ),
         ),
     ],
 ) -> str:
@@ -690,12 +726,13 @@ async def get_labels(
     page_id: Annotated[
         str,
         Field(
+            pattern=CONFLUENCE_ID_PATTERN,
             description=(
                 "Confluence content ID (page, blog post, or attachment). "
                 "For pages: numeric ID from URL (e.g., '123456789'). "
                 "For attachments: ID with 'att' prefix (e.g., 'att123456789'). "
                 "Works with any Confluence content type that supports labels."
-            )
+            ),
         ),
     ],
 ) -> str:
@@ -724,12 +761,13 @@ async def add_label(
     page_id: Annotated[
         str,
         Field(
+            pattern=CONFLUENCE_ID_PATTERN,
             description=(
                 "Confluence content ID to label. "
                 "For pages/blogs: numeric ID (e.g., '123456789'). "
                 "For attachments: ID with 'att' prefix (e.g., 'att123456789'). "
                 "Use get_attachments to find attachment IDs."
-            )
+            ),
         ),
     ],
     name: Annotated[
@@ -796,6 +834,7 @@ async def create_page(
     parent_id: Annotated[
         str | None,
         Field(
+            pattern=OPTIONAL_CONFLUENCE_ID_PATTERN,
             description="(Optional) parent page ID. If provided, this page will be created as a child of the specified page",
             default=None,
         ),
@@ -963,7 +1002,12 @@ async def create_page(
 @check_write_access
 async def update_page(
     ctx: Context,
-    page_id: Annotated[str, Field(description="The ID of the page to update")],
+    page_id: Annotated[
+        str,
+        Field(
+            pattern=CONFLUENCE_ID_PATTERN, description="The ID of the page to update"
+        ),
+    ],
     title: Annotated[str, Field(description="The new title of the page")],
     content: Annotated[
         str | None,
@@ -985,7 +1029,11 @@ async def update_page(
     ] = None,
     parent_id: Annotated[
         str | None,
-        Field(description="Optional the new parent page ID", default=None),
+        Field(
+            pattern=OPTIONAL_CONFLUENCE_ID_PATTERN,
+            description="Optional the new parent page ID",
+            default=None,
+        ),
         BeforeValidator(lambda x: str(x) if x is not None else None),
     ] = None,
     content_format: Annotated[
@@ -1143,7 +1191,12 @@ async def update_page(
 @check_write_access
 async def update_page_section(
     ctx: Context,
-    page_id: Annotated[str, Field(description="The ID of the page to update")],
+    page_id: Annotated[
+        str,
+        Field(
+            pattern=CONFLUENCE_ID_PATTERN, description="The ID of the page to update"
+        ),
+    ],
     heading_text: Annotated[
         str,
         Field(
@@ -1250,7 +1303,12 @@ async def update_page_section(
 @check_write_access
 async def delete_page(
     ctx: Context,
-    page_id: Annotated[str, Field(description="The ID of the page to delete")],
+    page_id: Annotated[
+        str,
+        Field(
+            pattern=CONFLUENCE_ID_PATTERN, description="The ID of the page to delete"
+        ),
+    ],
 ) -> str:
     """Delete an existing Confluence page.
 
@@ -1278,11 +1336,12 @@ async def delete_page(
                 "message": f"Unable to delete page {page_id}. API request completed but deletion unsuccessful.",
             }
     except Exception as e:
-        logger.error(f"Error deleting Confluence page {page_id}: {str(e)}")
+        detail = privacy_safe_exception_detail(e)
+        logger.error(f"Error deleting Confluence page {page_id}: {detail}")
         response = {
             "success": False,
             "message": f"Error deleting page {page_id}",
-            "error": str(e),
+            "error": detail,
         }
 
     return json.dumps(response, indent=2, ensure_ascii=False)
@@ -1295,10 +1354,13 @@ async def delete_page(
 @check_write_access
 async def move_page(
     ctx: Context,
-    page_id: Annotated[str, Field(description="ID of the page to move")],
+    page_id: Annotated[
+        str, Field(pattern=CONFLUENCE_ID_PATTERN, description="ID of the page to move")
+    ],
     target_parent_id: Annotated[
         str | None,
         Field(
+            pattern=OPTIONAL_CONFLUENCE_ID_PATTERN,
             description=(
                 "Target parent page ID. If omitted with target_space_key, "
                 "moves to space root."
@@ -1366,7 +1428,11 @@ async def move_page(
 async def add_comment(
     ctx: Context,
     page_id: Annotated[
-        str, Field(description="The ID of the page to add a comment to")
+        str,
+        Field(
+            pattern=CONFLUENCE_ID_PATTERN,
+            description="The ID of the page to add a comment to",
+        ),
     ],
     body: Annotated[
         str,
@@ -1422,11 +1488,12 @@ async def add_comment(
                 "message": f"Unable to add comment to page {page_id}. API request completed but comment creation unsuccessful.",
             }
     except Exception as e:
-        logger.error(f"Error adding comment to Confluence page {page_id}: {str(e)}")
+        detail = privacy_safe_exception_detail(e)
+        logger.error(f"Error adding comment to Confluence page {page_id}: {detail}")
         response = {
             "success": False,
             "message": f"Error adding comment to page {page_id}",
-            "error": str(e),
+            "error": detail,
         }
 
     return json.dumps(response, indent=2, ensure_ascii=False)
@@ -1440,7 +1507,11 @@ async def add_comment(
 async def reply_to_comment(
     ctx: Context,
     comment_id: Annotated[
-        str, Field(description="The ID of the parent comment to reply to")
+        str,
+        Field(
+            pattern=CONFLUENCE_ID_PATTERN,
+            description="The ID of the parent comment to reply to",
+        ),
     ],
     body: Annotated[
         str,
@@ -1496,11 +1567,12 @@ async def reply_to_comment(
                 "message": f"Unable to reply to comment {comment_id}. API request completed but reply creation unsuccessful.",
             }
     except Exception as e:
-        logger.error(f"Error replying to comment {comment_id}: {str(e)}")
+        detail = privacy_safe_exception_detail(e)
+        logger.error(f"Error replying to comment {comment_id}: {detail}")
         response = {
             "success": False,
             "message": f"Error replying to comment {comment_id}",
-            "error": str(e),
+            "error": detail,
         }
 
     return json.dumps(response, indent=2, ensure_ascii=False)
@@ -1513,7 +1585,11 @@ async def reply_to_comment(
 async def get_inline_comments(
     ctx: Context,
     page_id: Annotated[
-        str, Field(description="The ID of the page to get inline comments from")
+        str,
+        Field(
+            pattern=CONFLUENCE_ID_PATTERN,
+            description="The ID of the page to get inline comments from",
+        ),
     ],
 ) -> str:
     """Get all inline comments for a Confluence page.
@@ -1546,13 +1622,14 @@ async def get_inline_comments(
             response["truncated"] = True
             response["hint"] = _comments_truncated_message(comments)
     except Exception as e:
+        detail = privacy_safe_exception_detail(e)
         logger.error(
-            f"Error getting inline comments for Confluence page {page_id}: {str(e)}"
+            f"Error getting inline comments for Confluence page {page_id}: {detail}"
         )
         response = {
             "success": False,
             "message": f"Error getting inline comments for page {page_id}",
-            "error": str(e),
+            "error": detail,
         }
 
     return json.dumps(response, indent=2, ensure_ascii=False)
@@ -1566,7 +1643,11 @@ async def get_inline_comments(
 async def add_inline_comment(
     ctx: Context,
     page_id: Annotated[
-        str, Field(description="The ID of the page to add the inline comment to")
+        str,
+        Field(
+            pattern=CONFLUENCE_ID_PATTERN,
+            description="The ID of the page to add the inline comment to",
+        ),
     ],
     body: Annotated[
         str,
@@ -1661,13 +1742,14 @@ async def add_inline_comment(
                 ),
             }
     except Exception as e:
+        detail = privacy_safe_exception_detail(e)
         logger.error(
-            f"Error adding inline comment to Confluence page {page_id}: {str(e)}"
+            f"Error adding inline comment to Confluence page {page_id}: {detail}"
         )
         response = {
             "success": False,
             "message": f"Error adding inline comment to page {page_id}",
-            "error": str(e),
+            "error": detail,
         }
 
     return json.dumps(response, indent=2, ensure_ascii=False)
@@ -1722,7 +1804,21 @@ async def search_user(
 
     Returns:
         JSON string representing a list of simplified Confluence user search result objects.
+        While identity privacy is active the search is refused, because matching
+        a fragment against real names and returning stable aliases would reveal
+        which alias belongs to which person.
     """
+    if is_identity_privacy_runtime_active():
+        return json.dumps(
+            {
+                "error": (
+                    "User search by name, login or email is not available while "
+                    "identity privacy is active."
+                ),
+            },
+            indent=2,
+            ensure_ascii=False,
+        )
     confluence_fetcher = await get_confluence_fetcher(ctx)
 
     # If the query doesn't look like CQL, wrap it as a user fullname search
@@ -1740,20 +1836,27 @@ async def search_user(
         search_results = [user.to_simplified_dict() for user in user_results]
         return json.dumps(search_results, indent=2, ensure_ascii=False)
     except MCPAtlassianAuthenticationError as e:
-        logger.error(f"Authentication error during user search: {e}", exc_info=False)
+        detail = privacy_safe_exception_detail(e)
+        logger.error(
+            f"Authentication error during user search: {detail}",
+            exc_info=False,
+        )
         return json.dumps(
             {
                 "error": "Authentication failed. Please check your credentials.",
-                "details": str(e),
+                "details": privacy_safe_exception_detail(e),
             },
             indent=2,
             ensure_ascii=False,
         )
     except Exception as e:
-        logger.error(f"Error searching users: {str(e)}")
+        detail = privacy_safe_exception_detail(e)
+        logger.error(f"Error searching users: {detail}")
         return json.dumps(
             {
-                "error": f"An unexpected error occurred while searching for users: {str(e)}"
+                "error": (
+                    f"An unexpected error occurred while searching for users: {detail}"
+                )
             },
             indent=2,
             ensure_ascii=False,
@@ -1769,11 +1872,12 @@ async def get_page_history(
     page_id: Annotated[
         str,
         Field(
+            pattern=CONFLUENCE_ID_PATTERN,
             description=(
                 "Confluence page ID (numeric ID, can be found in the page URL). "
                 "For example, in 'https://example.atlassian.net/wiki/spaces/TEAM/pages/123456789/Page+Title', "
                 "the page ID is '123456789'."
-            )
+            ),
         ),
     ],
     version: Annotated[
@@ -1819,22 +1923,24 @@ async def get_page_history(
         result = page.to_simplified_dict()
         return json.dumps(result, indent=2, ensure_ascii=False)
     except MCPAtlassianAuthenticationError as e:
-        logger.error(f"Authentication error getting page history: {e}")
+        detail = privacy_safe_exception_detail(e)
+        logger.error(f"Authentication error getting page history: {detail}")
         return json.dumps(
             {
                 "error": "Authentication failed. Please check your credentials.",
-                "details": str(e),
+                "details": privacy_safe_exception_detail(e),
             },
             indent=2,
             ensure_ascii=False,
         )
     except Exception as e:
+        detail = privacy_safe_exception_detail(e)
         logger.error(
-            f"Error getting page history for page {page_id} version {version}: {e}"
+            f"Error getting page history for page {page_id} version {version}: {detail}"
         )
         return json.dumps(
             {
-                "error": f"Failed to get page history: {e}",
+                "error": f"Failed to get page history: {detail}",
                 "page_id": page_id,
                 "version": version,
             },
@@ -1852,11 +1958,12 @@ async def get_page_diff(
     page_id: Annotated[
         str,
         Field(
+            pattern=CONFLUENCE_ID_PATTERN,
             description=(
                 "Confluence page ID (numeric ID, can be found in the page URL). "
                 "For example, in 'https://example.atlassian.net/wiki/spaces/TEAM/"
                 "pages/123456789/Page+Title', the page ID is '123456789'."
-            )
+            ),
         ),
     ],
     from_version: Annotated[
@@ -1895,23 +2002,25 @@ async def get_page_diff(
         )
         return json.dumps(result, indent=2, ensure_ascii=False)
     except MCPAtlassianAuthenticationError as e:
-        logger.error(f"Authentication error getting page diff: {e}")
+        detail = privacy_safe_exception_detail(e)
+        logger.error(f"Authentication error getting page diff: {detail}")
         return json.dumps(
             {
                 "error": "Authentication failed. Please check your credentials.",
-                "details": str(e),
+                "details": privacy_safe_exception_detail(e),
             },
             indent=2,
             ensure_ascii=False,
         )
     except Exception as e:
+        detail = privacy_safe_exception_detail(e)
         logger.error(
             f"Error getting diff for page {page_id} "
-            f"(v{from_version} -> v{to_version}): {e}"
+            f"(v{from_version} -> v{to_version}): {detail}"
         )
         return json.dumps(
             {
-                "error": f"Failed to get page diff: {e}",
+                "error": f"Failed to get page diff: {detail}",
                 "page_id": page_id,
                 "from_version": from_version,
                 "to_version": to_version,
@@ -1930,11 +2039,12 @@ async def get_page_views(
     page_id: Annotated[
         str,
         Field(
+            pattern=CONFLUENCE_ID_PATTERN,
             description=(
                 "Confluence page ID (numeric ID, can be found in the page URL). "
                 "For example, in 'https://example.atlassian.net/wiki/spaces/TEAM/pages/123456789/Page+Title', "
                 "the page ID is '123456789'."
-            )
+            ),
         ),
     ],
     include_title: Annotated[
@@ -1964,26 +2074,29 @@ async def get_page_views(
         )
         return json.dumps(result.to_simplified_dict(), indent=2, ensure_ascii=False)
     except MCPAtlassianAuthenticationError as e:
-        logger.error(f"Authentication error getting page views: {e}")
+        detail = privacy_safe_exception_detail(e)
+        logger.error(f"Authentication error getting page views: {detail}")
         return json.dumps(
             {
                 "error": "Authentication failed. Please check your credentials.",
-                "details": str(e),
+                "details": privacy_safe_exception_detail(e),
             },
             indent=2,
             ensure_ascii=False,
         )
     except ValueError as e:
-        logger.error(f"Error getting page views for {page_id}: {e}")
+        detail = privacy_safe_exception_detail(e)
+        logger.error(f"Error getting page views for {page_id}: {detail}")
         return json.dumps(
-            {"error": str(e), "page_id": page_id},
+            {"error": detail, "page_id": page_id},
             indent=2,
             ensure_ascii=False,
         )
     except Exception as e:
-        logger.error(f"Unexpected error getting page views for {page_id}: {e}")
+        detail = privacy_safe_exception_detail(e)
+        logger.error(f"Unexpected error getting page views for {page_id}: {detail}")
         return json.dumps(
-            {"error": f"Failed to get page views: {e}", "page_id": page_id},
+            {"error": f"Failed to get page views: {detail}", "page_id": page_id},
             indent=2,
             ensure_ascii=False,
         )
@@ -2002,11 +2115,12 @@ async def upload_attachment(
     content_id: Annotated[
         str,
         Field(
+            pattern=CONFLUENCE_ID_PATTERN,
             description=(
                 "The ID of the Confluence content (page or blog post) to attach the file to. "
                 "Page IDs can be found in the page URL or by using the search/get_page tools. "
                 "Example: '123456789'"
-            )
+            ),
         ),
     ],
     file_path: Annotated[
@@ -2150,11 +2264,12 @@ async def upload_attachments(
     content_id: Annotated[
         str,
         Field(
+            pattern=CONFLUENCE_ID_PATTERN,
             description=(
                 "The ID of the Confluence content (page or blog post) to attach files to. "
                 "Example: '123456789'. If uploading multiple files with the same names, "
                 "new versions will be created automatically."
-            )
+            ),
         ),
     ],
     file_paths: Annotated[
@@ -2249,10 +2364,11 @@ async def get_attachments(
     content_id: Annotated[
         str,
         Field(
+            pattern=CONFLUENCE_ID_PATTERN,
             description=(
                 "The ID of the Confluence content (page or blog post) to list attachments for. "
                 "Example: '123456789'"
-            )
+            ),
         ),
     ],
     start: Annotated[
@@ -2508,7 +2624,10 @@ async def download_attachment(
             text=json.dumps(
                 {
                     "success": False,
-                    "error": f"Error downloading attachment: {str(e)}",
+                    "error": (
+                        "Error downloading attachment: "
+                        f"{privacy_safe_exception_detail(e)}"
+                    ),
                 },
                 indent=2,
                 ensure_ascii=False,
@@ -2525,10 +2644,11 @@ async def download_content_attachments(
     content_id: Annotated[
         str,
         Field(
+            pattern=CONFLUENCE_ID_PATTERN,
             description=(
                 "The ID of the Confluence content (page or blog post) to download attachments from. "
                 "Example: '123456789'"
-            )
+            ),
         ),
     ],
 ) -> list[TextContent | EmbeddedResource]:
@@ -2705,9 +2825,22 @@ async def delete_attachment(
     """
     confluence_fetcher = await get_confluence_fetcher(ctx)
 
-    await run_fetcher_call(
+    result = await run_fetcher_call(
         confluence_fetcher.delete_attachment, attachment_id=attachment_id
     )
+
+    if isinstance(result, dict) and not result.get("success", True):
+        # The fetcher returns failures instead of raising them; its error text
+        # is already reduced under privacy.
+        return json.dumps(
+            {
+                "success": False,
+                "message": f"Error deleting attachment {attachment_id}",
+                "error": str(result.get("error") or "Unknown error"),
+            },
+            indent=2,
+            ensure_ascii=False,
+        )
 
     return json.dumps(
         {
@@ -2728,10 +2861,11 @@ async def get_page_images(
     content_id: Annotated[
         str,
         Field(
+            pattern=CONFLUENCE_ID_PATTERN,
             description=(
                 "The ID of the Confluence page or blog post to retrieve "
                 "images from. Example: '123456789'"
-            )
+            ),
         ),
     ],
 ) -> list[TextContent | ImageContent]:
@@ -2929,10 +3063,12 @@ async def list_page_templates(
             ensure_ascii=False,
         )
     except MCPAtlassianAuthenticationError as e:
-        logger.error(f"Authentication error listing templates: {e}")
+        detail = privacy_safe_exception_detail(e)
+        logger.error(f"Authentication error listing templates: {detail}")
         raise
     except Exception as e:
-        logger.error(f"Error listing templates: {e}")
+        detail = privacy_safe_exception_detail(e)
+        logger.error(f"Error listing templates: {detail}")
         raise
 
 
@@ -2944,7 +3080,10 @@ async def get_page_template(
     ctx: Context,
     template_id: Annotated[
         str,
-        Field(description="The ID of the template to retrieve."),
+        Field(
+            pattern=TEMPLATE_ID_PATTERN,
+            description="The ID of the template to retrieve.",
+        ),
     ],
 ) -> str:
     """Get a Cloud page template by ID, including its storage-format body."""
@@ -2966,10 +3105,12 @@ async def get_page_template(
             ensure_ascii=False,
         )
     except MCPAtlassianAuthenticationError as e:
-        logger.error(f"Authentication error fetching template {template_id}: {e}")
+        detail = privacy_safe_exception_detail(e)
+        logger.error(f"Authentication error fetching template {template_id}: {detail}")
         raise
     except Exception as e:
-        logger.error(f"Error fetching template {template_id}: {e}")
+        detail = privacy_safe_exception_detail(e)
+        logger.error(f"Error fetching template {template_id}: {detail}")
         raise
 
 
@@ -2990,11 +3131,15 @@ async def create_page_from_template(
     ],
     template_id: Annotated[
         str,
-        Field(description="ID of the template to use as the page body."),
+        Field(
+            pattern=TEMPLATE_ID_PATTERN,
+            description="ID of the template to use as the page body.",
+        ),
     ],
     parent_id: Annotated[
         str | None,
         Field(
+            pattern=OPTIONAL_CONFLUENCE_ID_PATTERN,
             default=None,
             description="Optional ID of the parent page.",
         ),
@@ -3019,10 +3164,12 @@ async def create_page_from_template(
         )
         return json.dumps(result, indent=2, ensure_ascii=False)
     except MCPAtlassianAuthenticationError as e:
-        logger.error(f"Authentication error creating page from template: {e}")
+        detail = privacy_safe_exception_detail(e)
+        logger.error(f"Authentication error creating page from template: {detail}")
         raise
     except Exception as e:
-        logger.error(f"Error creating page from template {template_id}: {e}")
+        detail = privacy_safe_exception_detail(e)
+        logger.error(f"Error creating page from template {template_id}: {detail}")
         raise
 
 
@@ -3032,7 +3179,9 @@ async def create_page_from_template(
 )
 async def get_page_restrictions(
     ctx: Context,
-    page_id: Annotated[str, Field(description="The ID of the page")],
+    page_id: Annotated[
+        str, Field(pattern=CONFLUENCE_ID_PATTERN, description="The ID of the page")
+    ],
 ) -> str:
     """Get view and edit restrictions for a Confluence page.
 
@@ -3064,7 +3213,12 @@ async def get_page_restrictions(
 @check_write_access
 async def set_page_restrictions(
     ctx: Context,
-    page_id: Annotated[str, Field(description="The ID of the page to restrict")],
+    page_id: Annotated[
+        str,
+        Field(
+            pattern=CONFLUENCE_ID_PATTERN, description="The ID of the page to restrict"
+        ),
+    ],
     read_users: Annotated[
         list[str] | None,
         Field(
@@ -3146,7 +3300,10 @@ async def set_page_restrictions(
 @check_write_access
 async def copy_page(
     ctx: Context,
-    source_page_id: Annotated[str, Field(description="The ID of the page to copy")],
+    source_page_id: Annotated[
+        str,
+        Field(pattern=CONFLUENCE_ID_PATTERN, description="The ID of the page to copy"),
+    ],
     destination_space_key: Annotated[
         str,
         Field(description="Space key for the new page (e.g. 'DEV', 'TEAM')"),
@@ -3155,6 +3312,7 @@ async def copy_page(
     destination_parent_id: Annotated[
         str | None,
         Field(
+            pattern=OPTIONAL_CONFLUENCE_ID_PATTERN,
             description=(
                 "(Optional) Parent page ID in the destination space. "
                 "When omitted the page is created at the space root."
@@ -3219,10 +3377,11 @@ async def check_content_permissions(
     content_id: Annotated[
         str,
         Field(
+            pattern=CONFLUENCE_ID_PATTERN,
             description=(
                 "Confluence content ID (page, blog post, comment, or attachment). "
                 "Example: '123456789'"
-            )
+            ),
         ),
     ],
     user_identifier: Annotated[
@@ -3262,7 +3421,9 @@ async def check_content_permissions(
     instances use different permission APIs.
 
     Returns a JSON object with a 'hasPermission' boolean indicating whether
-    the subject has the requested permission on the content.
+    the subject has the requested permission on the content. The reasons that
+    Confluence documents for a denial ('errors') are not returned: they can
+    name users, groups and spaces.
     """
     confluence_fetcher = await get_confluence_fetcher(ctx)
     result = await run_fetcher_call(
@@ -3284,12 +3445,13 @@ async def get_space_permissions(
     space_id: Annotated[
         str,
         Field(
+            pattern=CONFLUENCE_ID_PATTERN,
             description=(
                 "Numeric ID of the Confluence space. This is the internal space ID, "
                 "not the space key. Example: '98304'. You can find the space ID from "
                 "the Confluence REST API (GET /wiki/api/v2/spaces) or from the "
                 "space URL."
-            )
+            ),
         ),
     ],
     limit: Annotated[

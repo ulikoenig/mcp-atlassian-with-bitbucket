@@ -3,7 +3,6 @@
 import logging
 import re
 from typing import Any
-from urllib.parse import quote
 
 from ..models.confluence import (
     ConfluencePage,
@@ -13,9 +12,11 @@ from ..models.confluence import (
 )
 from ..models.confluence.common import ConfluenceUser
 from ..models.confluence.search import get_search_result_identifier
+from ..privacy.runtime import is_identity_privacy_runtime_active
 from ..utils.decorators import handle_atlassian_api_errors
 from ..utils.pagination import clamp_limit
 from ..utils.query_scope import and_scope_clause
+from ..utils.urls import path_segment
 from .client import ConfluenceClient
 from .utils import quote_cql_identifier_if_needed
 
@@ -129,7 +130,13 @@ class SearchMixin(ConfluenceClient):
             is_cloud=self.config.is_cloud,
         )
 
-        # Process result excerpts as content
+        # Process result excerpts as content. Excerpts are text that Confluence
+        # rendered from its search index, so a mention in them is a plain
+        # display name that the structural mention replacement cannot find.
+        # While identity privacy is active no excerpt is returned at all.
+        if is_identity_privacy_runtime_active():
+            return list(search_result.results)
+
         processed_pages = []
         for page in search_result.results:
             # Get the excerpt from the original search results
@@ -176,7 +183,17 @@ class SearchMixin(ConfluenceClient):
         Raises:
             MCPAtlassianAuthenticationError: If authentication fails
                 with the Confluence API (401/403)
+            ValueError: While identity privacy is active. A fragment match on
+                real names and logins returned under stable aliases would show
+                which alias belongs to which person, so no query is sent.
         """
+        # Defence in depth behind the tool-level refusal: nothing else may
+        # reach the fragment match (Cloud CQL or the Server/DC group scan).
+        if is_identity_privacy_runtime_active():
+            raise ValueError(
+                "User search by name, login or email is not available while "
+                "identity privacy is active."
+            )
         limit = clamp_limit(limit, context="confluence.search_user")
 
         if self.config.is_cloud:
@@ -218,7 +235,7 @@ class SearchMixin(ConfluenceClient):
         matches: list[ConfluenceUserSearchResult] = []
         start = 0
         page_size = 200
-        encoded_group = quote(group_name, safe="")
+        encoded_group = path_segment(group_name)
 
         while len(matches) < limit:
             response: dict[str, Any] = self.confluence.get(

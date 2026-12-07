@@ -1,5 +1,6 @@
 """Tests for the URL utilities module."""
 
+import io
 import os
 import socket
 from unittest.mock import patch
@@ -9,9 +10,13 @@ import requests
 
 from mcp_atlassian_with_bitbucket_and_privacy.utils.urls import (
     _check_ip_address,
+    ensure_single_segment_id,
     is_atlassian_cloud_url,
     make_ssrf_redirect_hook,
+    path_segment,
     resolve_relative_url,
+    single_segment_ids,
+    validate_confluence_id,
     validate_url_for_ssrf,
 )
 
@@ -39,6 +44,39 @@ def test_redirect_hook_resolves_location_before_validation(
         assert make_ssrf_redirect_hook()(response) is response
 
     validate.assert_called_once_with(expected)
+
+
+@pytest.mark.security_regression
+@pytest.mark.parametrize("resolver", ["internal", "missing"])
+def test_redirect_hook_error_reveals_no_dns_answer(
+    resolver: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A refused redirect tells the caller nothing about the name's DNS answer."""
+
+    def fake_getaddrinfo(host, *args, **kwargs):
+        if resolver == "missing":
+            raise socket.gaierror(-2, "Name or service not known")
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.20.30.40", 0))]
+
+    response = requests.Response()
+    response.status_code = 302
+    response.url = "https://jira.example.com/start"
+    response.headers["Location"] = "http://secret.corp.example/"
+    response.raw = io.BytesIO()
+
+    with (
+        patch(
+            "mcp_atlassian_with_bitbucket_and_privacy.utils.urls.socket.getaddrinfo",
+            side_effect=fake_getaddrinfo,
+        ),
+        caplog.at_level("WARNING"),
+        pytest.raises(ValueError) as excinfo,
+    ):
+        make_ssrf_redirect_hook()(response)
+
+    assert str(excinfo.value) == "Redirect blocked (SSRF): the URL is not allowed"
+    # The detailed reason stays available to the operator.
+    assert "secret.corp.example" in caplog.text
 
 
 class TestResolveRelativeUrl:
@@ -511,3 +549,104 @@ class TestSsrfBackslashBypassRegression:
             "URL with backslash authority confusion must be blocked — the parsed "
             "host disagrees with the real connection target"
         )
+
+
+@pytest.mark.security_regression
+def test_loggable_refusal_drops_credentials_and_escapes_controls() -> None:
+    """A refusal reason is quoted, credential-free and length-capped for logs."""
+    from mcp_atlassian_with_bitbucket_and_privacy.utils.urls import loggable_refusal
+
+    shown = loggable_refusal(
+        "Invalid URL: http://user:" + "secret@host/\x1b[31m" + "a" * 999
+    )
+
+    assert "secret" not in shown
+    assert "\x1b" not in shown
+    assert len(shown) <= 300
+
+
+@pytest.mark.security_regression
+def test_dependencies_redirect_hook_error_is_constant() -> None:
+    """The dependency-layer redirect hook hides the validator's reason too."""
+    from mcp_atlassian_with_bitbucket_and_privacy.servers.dependencies import (
+        _make_ssrf_safe_hook,
+    )
+
+    response = requests.Response()
+    response.status_code = 302
+    response.headers["Location"] = "http://10.1.2.3/"
+    response.raw = io.BytesIO()
+
+    with pytest.raises(ValueError) as excinfo:
+        _make_ssrf_safe_hook(
+            lambda url: "DNS for x resolves to non-global IP: 10.1.2.3"
+        )(response)
+
+    assert str(excinfo.value) == "Redirect blocked (SSRF): the URL is not allowed"
+
+
+@pytest.mark.parametrize("value", ["1", "123456", "att123456", "9" * 32])
+def test_validate_confluence_id_accepts_confluence_ids(value: str) -> None:
+    assert validate_confluence_id(value) == value
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["", "att", "1/2", "1?x", "1#x", "1%2F2", " 1", "1\n", "..", "١٢٣", "9" * 33],
+)
+def test_validate_confluence_id_refuses_everything_else(value: str) -> None:
+    with pytest.raises(ValueError, match="page_id"):
+        validate_confluence_id(value, "page_id")
+
+
+@pytest.mark.parametrize("value", ["1", "att-1", "source_123", "a.b~c", "x" * 128])
+def test_ensure_single_segment_id_accepts_plain_segments(value: str) -> None:
+    assert ensure_single_segment_id(value) == value
+
+
+@pytest.mark.parametrize(
+    "value",
+    [".", "..", "", "a/b", "a?b", "a#b", "a%2Fb", "a b", "a\\b", "a;b", "x" * 129],
+)
+def test_ensure_single_segment_id_refuses_structure(value: str) -> None:
+    with pytest.raises(ValueError, match="path segment"):
+        ensure_single_segment_id(value)
+
+
+def test_single_segment_ids_checks_named_arguments_before_the_call() -> None:
+    calls: list[tuple[object, ...]] = []
+
+    @single_segment_ids("page_id", "others")
+    def method(self: object, page_id: str, *, others: list[str] | None = None) -> str:
+        calls.append((page_id, others))
+        return page_id
+
+    assert method(object(), "1", others=["2", "3"]) == "1"
+    assert method(object(), "", others=None) == ""  # unset: the callee reports it
+    for args, kwargs in (
+        (("1/x",), {}),
+        (("1",), {"others": ["2", "3?x"]}),
+        (("..",), {}),
+    ):
+        with pytest.raises(ValueError, match="path segment"):
+            method(object(), *args, **kwargs)
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize("value", [".", "..", " .. "])
+def test_path_segment_refuses_dot_segments(value: str) -> None:
+    with pytest.raises(ValueError, match="dot segment"):
+        path_segment(value)
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("a/b", "a%2Fb"),
+        ("1?x#y", "1%3Fx%23y"),
+        ("%2e%2e", "%252e%252e"),
+        ("...", "..."),
+    ],
+)
+def test_path_segment_encodes_everything_else(value: str, expected: str) -> None:
+    assert path_segment(value) == expected

@@ -6,7 +6,14 @@ import re
 from array import array
 from collections.abc import Callable
 from typing import Any
+from urllib.parse import unquote
 
+from ..privacy.mentions import (
+    NEUTRAL_MENTION,
+    is_user_profile_url,
+    protect_jira_mentions,
+    protect_mailto_links,
+)
 from ..privacy.runtime import is_identity_privacy_runtime_active, resolve_mention_alias
 from .base import BasePreprocessor, _extract_blocks, _restore_blocks
 
@@ -340,6 +347,93 @@ def _protect_markdown_link_targets(text: str, store: Callable[[str], str]) -> st
 
 
 _URL_SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*")
+_PROFILE_MARKERS = (
+    "people/",
+    "viewprofile",
+    "viewuser",
+    "userinfo",
+    "display/~",
+    "spaces/~",
+)
+#: Longest link target checked for a profile URL; keeps the scan linear.
+_MAX_PROFILE_TARGET = 2048
+_URL_TOKEN = re.compile(r"""[^\s()\[\]<>|"']+""")
+_PROFILE_LOGIN = re.compile(
+    r"secure/viewprofile\.jspa\?(?:[^#]*&)?name=([^&#]+)", re.IGNORECASE
+)
+
+
+def _profile_mention(url: str, aliases: dict[str, str | None]) -> str:
+    """Return the protected text for a link to a user profile page."""
+    match = _PROFILE_LOGIN.search(url)
+    if match:
+        login = unquote(match.group(1))
+        if login not in aliases:
+            aliases[login] = resolve_mention_alias(login)
+        if aliases[login]:
+            return f"@{aliases[login]}"
+    return NEUTRAL_MENTION
+
+
+def _sub_profile_links(text: str) -> str:
+    """Replace links and bare URLs that point at a user profile page.
+
+    A Markdown link or image whose target is a profile URL becomes the alias
+    or ``@Nutzer`` in place of the whole link, since its label is normally the
+    person's display name. Bare profile URLs in the remaining text are
+    replaced the same way. Linear time.
+    """
+    lowered = unquote(text).casefold()
+    if not any(marker in lowered for marker in _PROFILE_MARKERS):
+        return text
+    aliases: dict[str, str | None] = {}
+    label_end = _NextIndex(text, r"[\]\n]")
+    # A target holds no whitespace, so an unclosed one cannot swallow later
+    # text or be rescanned from every opener after it.
+    target_end = _NextIndex(text, r"[)\s]")
+
+    def convert(start: int, search_from: int) -> tuple[int, int, str] | None:
+        close = label_end(start + 1)
+        if close >= len(text) - 1 or text[close] != "]" or text[close + 1] != "(":
+            return None
+        end = target_end(close + 2)
+        if end == close + 2 or end == len(text) or text[end] != ")":
+            return None
+        if end - close > _MAX_PROFILE_TARGET:
+            return None
+        target = text[close + 2 : end]
+        if not is_user_profile_url(target):
+            return None
+        if start > search_from and text[start - 1] == "!":
+            start -= 1
+        return start, end + 1, _profile_mention(target, aliases)
+
+    text = _scan_sub(text, "[", convert)
+
+    pipe_end = _NextIndex(text, r"[|\]\n]")
+    wiki_end = _NextIndex(text, r"[\]\n]")
+
+    def convert_wiki(start: int, _: int) -> tuple[int, int, str] | None:
+        bar = pipe_end(start + 1)
+        if bar >= len(text) - 1 or text[bar] != "|":
+            return None
+        end = wiki_end(bar + 1)
+        if end == len(text) or text[end] != "]":
+            return None
+        target = text[bar + 1 : end]
+        if not is_user_profile_url(target):
+            return None
+        return start, end + 1, _profile_mention(target, aliases)
+
+    text = _scan_sub(text, "[", convert_wiki)
+    return _URL_TOKEN.sub(
+        lambda m: (
+            _profile_mention(m.group(0), aliases)
+            if is_user_profile_url(m.group(0))
+            else m.group(0)
+        ),
+        text,
+    )
 
 
 def _protect_markdown_autolinks(text: str, store: Callable[[str], str]) -> str:
@@ -757,31 +851,29 @@ class JiraPreprocessor(BasePreprocessor):
         # Process Jira smart links
         text = self._process_smart_links(text)
 
+        private = is_identity_privacy_runtime_active()
+
         # Convert markup only if translation is enabled
         if not self.disable_translation:
             # First convert any Jira markup to Markdown
             text = self.jira_to_markdown(text)
+            if private:
+                text = self._neutralise_rendered_user_html(text)
 
             # Then convert any remaining HTML to markdown
             text = self._convert_html_to_markdown(text)
+        elif private:
+            text = self._neutralise_rendered_user_html(text)
+
+        if private:
+            text = protect_mailto_links(_sub_profile_links(text))
 
         return text.strip()
 
     @staticmethod
     def _protect_mentions(text: str) -> str:
         """Replace Jira mentions with pseudonymous aliases or a neutral placeholder."""
-        text = _sub_up_to_last(r"\[~accountid:[^\]]*\]", "@Nutzer", text, "]")
-        close = _NextIndex(text, r"[\]:]")
-
-        def convert(start: int, _: int) -> tuple[int, int, str] | None:
-            body = start + 2
-            end = close(body)
-            if end == body or end == len(text) or text[end] != "]":
-                return None
-            alias = resolve_mention_alias(text[body:end])
-            return start, end + 1, f"@{alias}" if alias else "@Nutzer"
-
-        return _scan_sub(text, "[~", convert)
+        return protect_jira_mentions(text, resolve_mention_alias)
 
     def _process_mentions(self, text: str, pattern: str | None = None) -> str:
         """

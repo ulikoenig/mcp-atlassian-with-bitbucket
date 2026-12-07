@@ -6,6 +6,10 @@ This module provides Pydantic models for Confluence page comments.
 import logging
 from typing import Any
 
+from mcp_atlassian_with_bitbucket_and_privacy.privacy.personal_space import (
+    PERSONAL_SPACE_NAME_PLACEHOLDER,
+    is_personal_space_key,
+)
 from mcp_atlassian_with_bitbucket_and_privacy.privacy.runtime import (
     is_identity_privacy_runtime_active,
 )
@@ -20,6 +24,40 @@ from ..constants import (
 from .common import ConfluenceUser
 
 logger = logging.getLogger(__name__)
+
+
+def _space_key_of(value: Any) -> str | None:
+    """Return the space key a content reference or comment carries, if any."""
+    if not isinstance(value, dict):
+        return None
+    space = value.get("space")
+    key = space.get("key") if isinstance(space, dict) else None
+    return str(key) if isinstance(key, str) and key.strip() else None
+
+
+def _title_under_privacy(
+    title: str,
+    data: dict[str, Any],
+    container: dict[str, Any],
+    space_key: Any,
+) -> str:
+    """Return a comment title that cannot carry a personal-space owner's name.
+
+    A comment is titled ``Re: <title of its page>`` (or falls back to the
+    title of its container), and the home page of a personal space is titled
+    after its owner. The title is kept only when the space is known and is
+    not personal; a personal space, or a comment that carries no space
+    information at all (a container is only ``{id, type}`` unless expanded,
+    Cloud v2 comments have none), gets the neutral placeholder (fail closed).
+    """
+    key = (
+        space_key
+        if isinstance(space_key, str) and space_key.strip()
+        else _space_key_of(container) or _space_key_of(data)
+    )
+    if key is None or is_personal_space_key(key):
+        return str(PERSONAL_SPACE_NAME_PLACEHOLDER)
+    return title
 
 
 class ConfluenceComment(ApiModel, TimestampMixin):
@@ -71,6 +109,10 @@ class ConfluenceComment(ApiModel, TimestampMixin):
             container = {}
         if not title and container:
             title = container.get("title")
+        if title and is_identity_privacy_runtime_active():
+            title = _title_under_privacy(
+                title, data, container, kwargs.get("space_key")
+            )
 
         # Extract parent comment ID from v2 or v1 format
         parent_comment_id: str | None = None

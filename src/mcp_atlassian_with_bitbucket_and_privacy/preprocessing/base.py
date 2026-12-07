@@ -11,9 +11,21 @@ from collections.abc import Callable, Iterator
 from typing import Any, ParamSpec, Protocol, TypeVar
 
 from bs4 import BeautifulSoup, NavigableString, PageElement, Tag
-from markdownify import MarkdownConverter
+from markdownify import (  # type: ignore[attr-defined]
+    STRIP,
+    STRIP_ONE,
+    MarkdownConverter,
+    should_remove_whitespace_inside,
+    should_remove_whitespace_outside,
+)
 
-from ..privacy.runtime import is_identity_privacy_runtime_active, resolve_mention_alias
+from ..privacy.mentions import NEUTRAL_EMAIL, USER_PROFILE_URL, is_mailto_url
+from ..privacy.runtime import (
+    is_identity_privacy_runtime_active,
+    privacy_safe_exception_detail,
+    privacy_safe_value,
+    resolve_mention_alias,
+)
 
 logger = logging.getLogger("mcp-atlassian-with-bitbucket-and-privacy")
 
@@ -25,6 +37,22 @@ _R = TypeVar("_R")
 _PLACEHOLDER_SHAPED = re.compile("(?=(\x00MCPCODEMACRO[0-9]+\x00))")
 
 _QUOTED_MACROS = frozenset({"panel", "info", "note", "warning", "tip"})
+
+# Rendered (view format) markup of a user mention or profile card. Confluence
+# renders a mention as an anchor with the display name as text and the login,
+# user key or account ID in data attributes and in the profile href.
+_RENDERED_USER_CLASSES = frozenset(
+    {"confluence-userlink", "user-mention", "user-hover", "userlogo"}
+)
+_RENDERED_USER_TAGS = frozenset({"a", "span", "img"})
+_RENDERED_USER_ATTR_WORDS = ("user", "account", "mention")
+_RENDERED_USER_IMAGE = re.compile(
+    r"aa-avatar|profilepics|userlogo|user-avatar|secure/useravatar"
+)
+_RENDERED_USER_LOGIN = re.compile(r"/(?:display|spaces)/~([^/?#]+)")
+_RENDERED_JIRA_PROFILE_LOGIN = re.compile(
+    r"secure/viewprofile\.jspa\?(?:[^#]*&)?name=([^&#]+)"
+)
 _RESOURCE_ATTRS = (
     ("ri:page", "ri:content-title"),
     ("ri:attachment", "ri:filename"),
@@ -70,6 +98,7 @@ class _MarkdownConverter(MarkdownConverter):
         super().__init__(**options)
         self._li_positions: dict[int, dict[int, int]] = {}
         self._tr_counts: dict[int, int] = {}
+        self._thead_by_parent: dict[int, bool] = {}
 
     def convert_soup(self, soup: BeautifulSoup) -> str:
         _flatten_deep_elements(soup)
@@ -91,6 +120,13 @@ class _MarkdownConverter(MarkdownConverter):
             count = len(parent.find_all("tr"))
             self._tr_counts[id(parent)] = count
         return count
+
+    def _has_thead(self, parent: Tag) -> bool:
+        cached = self._thead_by_parent.get(id(parent))
+        if cached is None:
+            cached = parent.find("thead") is not None
+            self._thead_by_parent[id(parent)] = cached
+        return cached
 
     def convert_li(self, el: Tag, text: str, parent_tags: set[str]) -> str:
         parent = el.parent
@@ -131,7 +167,7 @@ class _MarkdownConverter(MarkdownConverter):
             is_first_row
             and parent_name == "tbody"
             and grandparent is not None
-            and len(grandparent.find_all(["thead"])) < 1
+            and not self._has_thead(grandparent)
         )
         overline = ""
         underline = ""
@@ -160,11 +196,6 @@ class _MarkdownConverter(MarkdownConverter):
             overline += "| " + " | ".join([""] * full_colspan) + " |" + "\n"
             overline += "| " + " | ".join(["---"] * full_colspan) + " |" + "\n"
         return overline + "|" + text + "\n" + underline
-
-
-def md(html: str, **options: Any) -> str:
-    """Convert HTML to Markdown with markdownify options."""
-    return str(_MarkdownConverter(**options).convert(html))
 
 
 # Child positions per parent, kept while a soup pass replaces elements.
@@ -233,6 +264,120 @@ def _macro_placeholder(name: str, macro: Tag, params: dict[str, str]) -> str:
         if isinstance(ref, Tag) and (value := str(ref.get(attr_name, "")).strip()):
             return f"[{name}: {value}]"
     return f"[{name} macro]"
+
+
+_WHITESPACE_RUN = re.compile(r"[\t \r\n]+")
+_TAB_SPACE_RUN = re.compile(r"[\t ]+")
+
+
+def _collapse_newline_whitespace(match: re.Match[str]) -> str:
+    run = match.group(0)
+    return "\n" if ("\n" in run or "\r" in run) else run
+
+
+def _normalize_whitespace(text: str) -> str:
+    r"""Linear-time equivalent of markdownify's non-``wrap`` whitespace handling.
+
+    markdownify uses ``[\t \r\n]*[\r\n][\t \r\n]*``, which backtracks
+    quadratically on a long run of blanks without a line break. A whitespace
+    run that contains a line break becomes one newline, any other run is kept,
+    and runs of tabs and spaces then become one space.
+    """
+    text = _WHITESPACE_RUN.sub(_collapse_newline_whitespace, text)
+    return _TAB_SPACE_RUN.sub(" ", text)
+
+
+def _strip_pre(text: str) -> str:
+    """Linear-time ``markdownify.strip_pre`` (strip all leading/trailing newlines)."""
+    leading = len(text) - len(text.lstrip(" \n"))
+    last_newline = text.rfind("\n", 0, leading)
+    if last_newline >= 0:
+        text = text[last_newline + 1 :]
+    return text.rstrip(" \n")
+
+
+def _strip1_pre(text: str) -> str:
+    r"""Linear-time ``markdownify.strip1_pre`` (strip one leading/trailing newline).
+
+    Mirrors ``^ *\n`` followed by ``\n *$`` where ``$`` also matches before a
+    final newline.
+    """
+    spaces = len(text) - len(text.lstrip(" "))
+    if text[spaces : spaces + 1] == "\n":
+        text = text[spaces + 1 :]
+    if text.endswith("\n"):
+        core = text[:-1]
+        stripped = core.rstrip(" ")
+        # "\n *" before the final newline matches first; the final newline
+        # then matches on its own.
+        return stripped[:-1] if stripped.endswith("\n") else core
+    stripped = text.rstrip(" ")
+    return stripped[:-1] if stripped.endswith("\n") else text
+
+
+class _LinearWhitespaceConverter(_MarkdownConverter):
+    """Converter whose whitespace handling is linear in the size of untrusted HTML.
+
+    markdownify's whitespace regexes for text nodes and ``<pre>`` bodies
+    backtrack quadratically on long runs of blanks. This subclass handles
+    whitespace in linear time; the output is identical.
+    """
+
+    def process_text(self, el: Any, parent_tags: Any = None) -> str:
+        if parent_tags is None:
+            parent_tags = set()
+
+        text = str(el) or ""
+        options: dict[str, Any] = self.options  # type: ignore[attr-defined]
+
+        # normalize whitespace if we're not inside a preformatted element
+        if "pre" not in parent_tags:
+            if options["wrap"]:
+                text = _WHITESPACE_RUN.sub(" ", text)
+            else:
+                text = _normalize_whitespace(text)
+
+        # escape special characters if we're not inside a preformatted or code
+        # element
+        if "_noformat" not in parent_tags:
+            text = self.escape(text, parent_tags)  # type: ignore[attr-defined]
+
+        # remove leading whitespace at the start or just after a block-level
+        # element; remove trailing whitespace at the end or just before one
+        if should_remove_whitespace_outside(el.previous_sibling) or (
+            should_remove_whitespace_inside(el.parent) and not el.previous_sibling
+        ):
+            text = text.lstrip(" \t\r\n")
+        if should_remove_whitespace_outside(el.next_sibling) or (
+            should_remove_whitespace_inside(el.parent) and not el.next_sibling
+        ):
+            text = text.rstrip()
+
+        return text
+
+    def convert_pre(self, el: Any, text: str, parent_tags: Any) -> str:
+        if not text:
+            return ""
+        options: dict[str, Any] = self.options  # type: ignore[attr-defined]
+        code_language = options["code_language"]
+
+        if options["code_language_callback"]:
+            code_language = options["code_language_callback"](el) or code_language
+
+        if options["strip_pre"] == STRIP:
+            text = _strip_pre(text)
+        elif options["strip_pre"] == STRIP_ONE:
+            text = _strip1_pre(text)
+        elif options["strip_pre"] is not None:
+            message = f"Invalid value for strip_pre: {options['strip_pre']}"
+            raise ValueError(message)
+
+        return f"\n\n```{code_language}\n{text}\n```\n\n"
+
+
+def md(html: str, **options: Any) -> str:
+    """Convert HTML to Markdown (drop-in for ``markdownify.markdownify``)."""
+    return str(_LinearWhitespaceConverter(**options).convert(html))
 
 
 def _extract_blocks(
@@ -340,6 +485,51 @@ def _restore_blocks(text: str, storage: list[str], prefix: str) -> str:
             m.group(0) if (i := _index(m, len(expanded))) is None else expanded[i]
         ),
         text,
+    )
+
+
+def _rendered_user_href(tag: Tag) -> str:
+    """Return a tag's lower-cased, percent-decoded ``href``, or ``""``."""
+    href = tag.get("href")
+    if not isinstance(href, str):
+        return ""
+    return urllib.parse.unquote(href).casefold()
+
+
+def _is_mailto_anchor(tag: Tag) -> bool:
+    """Tell whether an anchor targets a ``mailto:`` URL (an address)."""
+    return tag.name == "a" and is_mailto_url(tag.get("href"))
+
+
+def _is_rendered_user_node(tag: Tag) -> bool:
+    """Tell whether a tag is rendered user markup (mention, card or avatar)."""
+    if tag.name not in _RENDERED_USER_TAGS:
+        return False
+    classes: Any = tag.get("class")
+    names: list[str] = (
+        classes.split() if isinstance(classes, str) else list(classes or [])
+    )
+    if any(name.casefold() in _RENDERED_USER_CLASSES for name in names):
+        return True
+    if any(
+        tag.get(name)
+        for name in tag.attrs
+        if name.startswith("data-")
+        and any(word in name for word in _RENDERED_USER_ATTR_WORDS)
+    ):
+        return True
+    resource_type = tag.get("data-linked-resource-type")
+    if isinstance(resource_type, str) and resource_type.casefold() == "userinfo":
+        return True
+    if tag.name == "a":
+        return bool(
+            USER_PROFILE_URL.search(_rendered_user_href(tag)) or _is_mailto_anchor(tag)
+        )
+    src = tag.get("src")
+    return (
+        tag.name == "img"
+        and isinstance(src, str)
+        and bool(_RENDERED_USER_IMAGE.search(urllib.parse.unquote(src).casefold()))
     )
 
 
@@ -768,7 +958,8 @@ class UserLookups:
         try:
             details = fetch(identifier)
         except Exception as e:  # noqa: BLE001 - a failed lookup falls back
-            logger.warning(f"Error fetching user details ({kind}): {e}")
+            detail = privacy_safe_exception_detail(e)
+            logger.warning(f"Error fetching user details ({kind}): {detail}")
             details = {}
         self._results[key] = details if isinstance(details, dict) else {}
         return self._results[key]
@@ -879,6 +1070,7 @@ class BasePreprocessor:
             self._process_user_mentions_in_soup(soup, lookups)
             self._process_user_profile_macros_in_soup(soup, lookups)
             if private_mentions:
+                self._process_rendered_user_links_in_soup(soup)
                 # Flatten only after replacing identities, while ri:user tags
                 # are still available and mention labels can be removed.
                 _flatten_deep_elements(soup)
@@ -912,7 +1104,8 @@ class BasePreprocessor:
             return processed_html, processed_markdown
 
         except Exception as e:
-            logger.error(f"Error in process_html_content: {str(e)}")
+            detail = privacy_safe_exception_detail(e)
+            logger.error(f"Error in process_html_content: {detail}")
             raise
 
     @staticmethod
@@ -1059,14 +1252,82 @@ class BasePreprocessor:
             ):
                 date_element.string = datetime_value
 
-    def _privacy_mention_text(self, user_ref: Tag | None) -> str:
+    @staticmethod
+    def _alias_once(login: str, aliases: dict[str, str | None] | None) -> str | None:
+        """Return the alias for a login, looked up once per ``aliases`` dict.
+
+        Each lookup hashes and registers the login, so a body that mentions
+        one user thousands of times asked for the same alias every time.
+        """
+        if aliases is None:
+            return resolve_mention_alias(login)
+        if login not in aliases:
+            aliases[login] = resolve_mention_alias(login)
+        return aliases[login]
+
+    def _privacy_mention_text(
+        self,
+        user_ref: Tag | None,
+        aliases: dict[str, str | None] | None = None,
+    ) -> str:
         """Return the protected text for a page mention while privacy is active."""
         username = user_ref.get("ri:username") if user_ref is not None else None
         if isinstance(username, str) and username:
-            alias = resolve_mention_alias(username)
+            alias = self._alias_once(username, aliases)
             if alias:
                 return f"@{alias}"
         return "@Nutzer"
+
+    def _privacy_rendered_mention_text(
+        self,
+        element: Tag,
+        aliases: dict[str, str | None] | None = None,
+    ) -> str:
+        """Return the protected text for a rendered mention or profile card."""
+        if element.name == "img":
+            return ""
+        username = element.get("data-username")
+        if not (isinstance(username, str) and username.strip()):
+            href = _rendered_user_href(element)
+            match = _RENDERED_USER_LOGIN.search(
+                href
+            ) or _RENDERED_JIRA_PROFILE_LOGIN.search(href)
+            username = urllib.parse.unquote(match.group(1)) if match else None
+        if username:
+            alias = self._alias_once(username.strip().lstrip("~"), aliases)
+            if alias:
+                return f"@{alias}"
+        elif _is_mailto_anchor(element):
+            # A link to an address, not to a person's profile.
+            return NEUTRAL_EMAIL
+        return "@Nutzer"
+
+    @_keeps_sibling_positions
+    def _process_rendered_user_links_in_soup(self, soup: BeautifulSoup) -> None:
+        """Replace rendered user links and profile cards while privacy is active.
+
+        Content read in view format carries a mention as an ordinary anchor
+        (class ``confluence-userlink``) with the real display name as text and
+        the login, user key or account ID in its attributes and href. The
+        whole element is replaced by an alias or a neutral placeholder, so no
+        text, href or data attribute of it survives. The storage-format
+        passes never see this markup.
+
+        Args:
+            soup: BeautifulSoup object containing HTML
+        """
+        elements = soup.find_all(_is_rendered_user_node)
+        if not elements:
+            return
+        index = _TreeIndex(soup, {})
+        aliases: dict[str, str | None] = {}
+        for element in elements:
+            if index.inside(element):
+                continue
+            _replace_with(
+                element, self._privacy_rendered_mention_text(element, aliases)
+            )
+            index.skip(element)
 
     @_keeps_sibling_positions
     def _process_user_mentions_in_soup(
@@ -1086,6 +1347,7 @@ class BasePreprocessor:
         private_mentions = is_identity_privacy_runtime_active()
         user_mentions = soup.find_all("ac:link")
         index = _TreeIndex(soup, {"user": _named("ri:user")})
+        aliases: dict[str, str | None] = {}
 
         for user_element in user_mentions:
             # A link inside a replaced one left the page with it.
@@ -1095,7 +1357,9 @@ class BasePreprocessor:
             if not user_ref:
                 continue
             if private_mentions:
-                _replace_with(user_element, self._privacy_mention_text(user_ref))
+                _replace_with(
+                    user_element, self._privacy_mention_text(user_ref, aliases)
+                )
                 index.skip(user_element)
                 continue
 
@@ -1137,10 +1401,13 @@ class BasePreprocessor:
         )
         if profile_macros and is_identity_privacy_runtime_active():
             index = _TreeIndex(soup, {"user": _named("ri:user")})
+            aliases: dict[str, str | None] = {}
             for macro_element in profile_macros:
                 if not index.inside(macro_element):
                     user_ref = index.first(macro_element, "user")
-                    _replace_with(macro_element, self._privacy_mention_text(user_ref))
+                    _replace_with(
+                        macro_element, self._privacy_mention_text(user_ref, aliases)
+                    )
                     index.skip(macro_element)
             return
 
@@ -1188,8 +1455,9 @@ class BasePreprocessor:
                         )
                         display_name = user_details.get("displayName")
                 except Exception as e:
+                    detail = privacy_safe_exception_detail(e)
                     logger.warning(
-                        f"Error fetching user details for profile macro (user: {user_identifier_for_log}): {e}"
+                        f"Error fetching user details for profile macro (user: {privacy_safe_value(user_identifier_for_log)}): {detail}"
                     )
             elif not confluence_client:
                 logger.warning(
@@ -1238,7 +1506,8 @@ class BasePreprocessor:
             # use fallback
             self._use_fallback_user_mention(user_element, account_id)
         except Exception as e:
-            logger.warning(f"Error processing user mention: {str(e)}")
+            detail = privacy_safe_exception_detail(e)
+            logger.warning(f"Error processing user mention: {detail}")
             self._use_fallback_user_mention(user_element, account_id)
 
     def _use_fallback_user_mention(self, user_element: Tag, account_id: str) -> None:
@@ -1278,7 +1547,8 @@ class BasePreprocessor:
                     return
             _replace_with(user_element, f"@user_{userkey}")
         except Exception as e:
-            logger.warning(f"Error processing user mention by userkey: {str(e)}")
+            detail = privacy_safe_exception_detail(e)
+            logger.warning(f"Error processing user mention by userkey: {detail}")
             _replace_with(user_element, f"@user_{userkey}")
 
     def _replace_user_mention_by_username(
@@ -1305,7 +1575,8 @@ class BasePreprocessor:
             # Fallback: use the username directly
             _replace_with(user_element, f"@{username}")
         except Exception as e:
-            logger.warning(f"Error processing user mention by username: {str(e)}")
+            detail = privacy_safe_exception_detail(e)
+            logger.warning(f"Error processing user mention by username: {detail}")
             _replace_with(user_element, f"@{username}")
 
     def _find_attachment_url(
@@ -1411,6 +1682,35 @@ class BasePreprocessor:
 
             _replace_with(ac_image, img_tag)
 
+    def _neutralise_rendered_user_html(self, text: str) -> str:
+        """Replace rendered user anchors in text that may hold HTML.
+
+        Used while identity privacy is active by callers that convert text
+        without the Confluence page pipeline. Fenced and inline code stay
+        untouched. The text is returned unchanged when it holds no rendered
+        user markup, so other HTML is not reserialised.
+        """
+        if not _contains_html_tag(text):
+            return text
+        code_blocks: list[str] = []
+        inline_codes: list[str] = []
+        protected = _extract_fenced_blocks(text, code_blocks, "HTMLCVTBLOCK")
+        protected = _extract_blocks(
+            protected,
+            r"`[^`]+`",
+            lambda m: m.group(0),
+            inline_codes,
+            "HTMLCVTINLINE",
+        )
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", category=UserWarning)
+            soup = BeautifulSoup(protected, "html.parser")
+        if not soup.find(_is_rendered_user_node):
+            return text
+        self._process_rendered_user_links_in_soup(soup)
+        protected = _restore_blocks(str(soup), inline_codes, "HTMLCVTINLINE")
+        return _restore_blocks(protected, code_blocks, "HTMLCVTBLOCK")
+
     def _convert_html_to_markdown(self, text: str) -> str:
         """Convert HTML content to markdown if needed.
 
@@ -1438,7 +1738,8 @@ class BasePreprocessor:
                     html = str(soup.div.decode_contents()) if soup.div else text
                     text = md(html)
             except Exception as e:
-                logger.warning(f"Error converting HTML to markdown: {str(e)}")
+                detail = privacy_safe_exception_detail(e)
+                logger.warning(f"Error converting HTML to markdown: {detail}")
 
         # Restore in reverse order: inline first, then blocks
         text = _restore_blocks(text, inline_codes, "HTMLCVTINLINE")

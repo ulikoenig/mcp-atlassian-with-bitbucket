@@ -2,7 +2,6 @@
 
 import logging
 import os
-import re
 from typing import Any, Literal
 from urllib.parse import unquote
 
@@ -47,6 +46,7 @@ from mcp_atlassian_with_bitbucket_and_privacy.utils.user_agent import (
 
 from ..models.jira.adf import markdown_to_adf
 from .config import JiraConfig, normalize_project_key
+from .utils import MarkdownImageDetector
 
 # Configure logging
 logger = logging.getLogger("mcp-jira")
@@ -347,8 +347,9 @@ class JiraClient:
         _ = self.config.url if hasattr(self, "config") else ""
         return self.preprocessor.clean_jira_text(text)
 
-    # Regex to detect Markdown image syntax: ![alt](file_or_url)
-    _MD_IMAGE_RE = re.compile(r"!\[[^\]]*\]\([^)]+\)")
+    # Detects Markdown image syntax: ![alt](file_or_url). Linear time, unlike
+    # the equivalent regex, which is quadratic on repeated unterminated "![".
+    _MD_IMAGE_RE = MarkdownImageDetector()
 
     def _markdown_to_jira(self, markdown_text: str) -> str | dict[str, Any]:
         """Convert Markdown to Jira format (ADF for Cloud, wiki markup for Server).

@@ -25,6 +25,9 @@ except ImportError:  # pragma: no cover - exercised without the wpad extra
 from .env import is_env_truthy
 from .logging import log_config_param
 from .ssrf_adapter import _refuse_dot_segments
+from .url_redaction import redact_url as _redact_url
+from .url_redaction import scrub_secret_url as _scrub_secret_url
+from .url_redaction import split_url_credentials as _split_url_credentials
 
 DEFAULT_PROXY_WPAD_URL = "http://wpad/wpad.dat"
 PAC_ALLOWED_CONTENT_TYPES = (
@@ -86,19 +89,32 @@ def _load_pac_file(
         )
         raise ValueError(msg)
 
+    # The credentials go to the HTTP layer via session auth, never through
+    # the URL: pypac logs the URL it downloads from.
+    credential_parts = _split_url_credentials(pac_url)
+    if credential_parts is None:
+        msg = (
+            "The PAC URL is not a valid absolute URL; percent-encode special "
+            "characters (such as '@', '#', '?' or '/') in its credentials"
+        )
+        raise ValueError(msg)
+    fetch_url, username, password = credential_parts
+
     bootstrap_session = Session()
+    if username is not None:
+        bootstrap_session.auth = (username, password or "")
     bootstrap_session.verify = verify
     bootstrap_session.cert = cert
     bootstrap_session.trust_env = trust_env
 
     pac = get_pac(
-        url=pac_url,
+        url=fetch_url,
         session=bootstrap_session,
         timeout=PAC_FETCH_TIMEOUT_SECONDS,
         allowed_content_types=list(PAC_ALLOWED_CONTENT_TYPES),
     )
     if pac is None:
-        msg = f"Unable to fetch PAC file from {pac_url}"
+        msg = f"Unable to fetch PAC file from {_redact_url(fetch_url)}"
         raise ValueError(msg)
     return pac
 
@@ -179,12 +195,12 @@ def apply_proxy_configuration(
         return session
 
     pac_url = config.proxy_wpad_url or DEFAULT_PROXY_WPAD_URL
+    safe_pac_url = _redact_url(pac_url)
     log_config_param(
         logger,
         service_name,
         "PROXY_WPAD_URL",
-        pac_url,
-        sensitive="@" in pac_url,
+        safe_pac_url,
     )
 
     try:
@@ -196,14 +212,17 @@ def apply_proxy_configuration(
         )
         _validate_pac_for_target_url(pac=pac, target_url=target_url)
     except MalformedPacError as e:
-        msg = f"{service_name} PAC file at {pac_url} is malformed: {e}"
-        raise ValueError(msg) from e
-    except ValueError as e:
-        msg = f"{service_name} WPAD/PAC configuration failed for {pac_url}: {e}"
-        raise ValueError(msg) from e
-    except Exception as e:  # pragma: no cover - defensive wrapper around pypac
-        msg = f"{service_name} WPAD/PAC configuration failed for {pac_url}: {e}"
-        raise ValueError(msg) from e
+        # "from None": the chained exception text would carry the raw URL into
+        # logged tracebacks.
+        detail = _scrub_secret_url(str(e), pac_url)
+        msg = f"{service_name} PAC file at {safe_pac_url} is malformed: {detail}"
+        raise ValueError(msg) from None
+    except Exception as e:  # noqa: BLE001 - defensive wrapper around pypac
+        detail = _scrub_secret_url(str(e), pac_url)
+        msg = (
+            f"{service_name} WPAD/PAC configuration failed for {safe_pac_url}: {detail}"
+        )
+        raise ValueError(msg) from None
 
     pac_session = _NoProxyAwarePACSession(pac=pac, no_proxy=config.no_proxy)
     _copy_session_state(source=session, target=pac_session)

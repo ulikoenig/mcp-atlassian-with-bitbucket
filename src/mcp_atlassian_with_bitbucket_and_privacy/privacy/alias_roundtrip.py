@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import math
 import threading
 from collections import OrderedDict
 from collections.abc import Callable
@@ -168,6 +169,8 @@ class AliasRoundtripRegistry:
             tuple[str, str, str, str],
             _AliasRecord,
         ] = OrderedDict()
+        # Never above the smallest ``expires_at`` of the stored records.
+        self._earliest_expiry = math.inf
         self._lock = threading.RLock()
 
     @property
@@ -203,6 +206,7 @@ class AliasRoundtripRegistry:
             while len(self._records) >= self._max_entries:
                 self._records.popitem(last=False)
             self._records[key] = record
+            self._earliest_expiry = min(self._earliest_expiry, record.expires_at)
 
     def resolve(
         self,
@@ -250,11 +254,20 @@ class AliasRoundtripRegistry:
         return float((epoch + 1) * self._rotation_seconds)
 
     def _remove_expired(self, now: float) -> None:
+        # Every register and resolve call comes here; scanning all records each
+        # time made a body with many mentions quadratic. Records expire at
+        # epoch boundaries, so skip the scan until the earliest one is due.
+        if now < self._earliest_expiry:
+            return
         expired = [
             key for key, record in self._records.items() if record.expires_at <= now
         ]
         for key in expired:
             self._records.pop(key, None)
+        self._earliest_expiry = min(
+            (record.expires_at for record in self._records.values()),
+            default=math.inf,
+        )
 
 
 _active_registry: ContextVar[AliasRoundtripRegistry | None] = ContextVar(

@@ -12,12 +12,15 @@ from requests.exceptions import HTTPError
 from ..exceptions import MCPAtlassianAuthenticationError, ScopeViolationError
 from ..models.jira import JiraIssue
 from ..models.jira.adf import merge_adf_with_preserved_media
+from ..models.jira.changelog_identity import mark_identity_changelogs
 from ..models.jira.common import JiraChangelog
 from ..models.jira.issue import restrict_changelogs
 from ..privacy.runtime import is_identity_privacy_runtime_active
 from ..utils import parse_date
 from ..utils.truncation import merge_truncation
+from ..utils.urls import path_segment, single_segment_ids
 from .constants import DEFAULT_READ_JIRA_FIELDS
+from .epics import epic_post_creation_fields
 from .protocols import (
     AttachmentsOperationsProto,
     EpicOperationsProto,
@@ -71,7 +74,7 @@ class IssuesMixin(
         """Preserve existing Cloud description media during Markdown rewrites."""
         try:
             issue_data = self.jira.get(
-                f"rest/api/3/issue/{issue_key}",
+                f"rest/api/3/issue/{path_segment(issue_key)}",
                 params={"fields": "description", "updateHistory": "false"},
             )
             if not isinstance(issue_data, dict):
@@ -97,6 +100,7 @@ class IssuesMixin(
             )
             return description_adf
 
+    @single_segment_ids("issue_key")
     def get_issue(
         self,
         issue_key: str,
@@ -420,7 +424,13 @@ class IssuesMixin(
         """
         if self.allowed_projects() is None:
             return
-        field_id = self._epic_link_field_id()
+        try:
+            field_id = self._epic_link_field_id()
+        except ScopeViolationError:
+            # The Epic Link field is unknown, so its value cannot be told from
+            # other fields: drop every value that names an issue outside.
+            self._drop_unverified_reference_values(fields)
+            return
         if not field_id or not fields.get(field_id):
             return
         try:
@@ -689,6 +699,14 @@ class IssuesMixin(
                     "Provide issue_type like 'Task', 'Story', or 'Bug'."
                 )
 
+            # The __epic_ prefix is reserved for the post-creation Epic update
+            # the server builds itself; callers must not inject entries into it.
+            reserved = sorted(k for k in kwargs if k.lower().startswith("__epic_"))
+            if reserved:
+                raise ValueError(
+                    f"Field names starting with '__epic_' are reserved: {reserved}"
+                )
+
             actual_issue_id = self._resolve_create_issue_type_id(
                 project_key, issue_type
             )
@@ -766,6 +784,8 @@ class IssuesMixin(
 
             # The parent and epic link must not point outside the allowlist.
             self.ensure_issue_relations_allowed(fields)
+            # The post-creation Epic update is checked before anything is created.
+            self.ensure_issue_relations_allowed(epic_post_creation_fields(kwargs))
 
             # Create the issue (use v3 API on Cloud for any ADF field)
             has_adf = self._contains_adf_document(fields)
@@ -803,6 +823,8 @@ class IssuesMixin(
                     )
                     try:
                         return self.update_epic_fields(issue_key, kwargs)
+                    except ScopeViolationError:
+                        raise
                     except Exception as update_error:
                         logger.error(
                             f"Error during post-creation update of Epic {issue_key}: {str(update_error)}"
@@ -1029,7 +1051,15 @@ class IssuesMixin(
         """
         if "parent" in kwargs:
             parent_key = kwargs.get("parent")
+            if isinstance(parent_key, dict) and parent_key.get("key"):
+                # A reference object ({"key": "PROJ-1"}) is not wrapped again.
+                parent_key = str(parent_key["key"])
             if parent_key:
+                if not isinstance(parent_key, str):
+                    raise ValueError(
+                        "Invalid parent value: expected an issue key or "
+                        '{"key": "PROJ-1"}.'
+                    )
                 fields["parent"] = {"key": parent_key}
             # Remove parent from kwargs to avoid double processing
             kwargs.pop("parent", None)
@@ -1057,13 +1087,18 @@ class IssuesMixin(
             fields: The issue fields dict (mutated in place).
             kwargs: Caller-provided keyword arguments (matched alias is popped).
         """
+        aliases = [k for k in kwargs if k.lower() in _EPIC_LINK_ALIASES]
+        if len(aliases) > 1:
+            # A second alias would bypass the relation check through the
+            # post-creation Epic update.
+            raise ValueError(
+                f"Provide the epic link only once; got several aliases: {aliases}"
+            )
         epic_key_value = None
         matched_alias = None
-        for key in list(kwargs.keys()):
-            if key.lower() in _EPIC_LINK_ALIASES:
-                epic_key_value = kwargs.pop(key)
-                matched_alias = key
-                break
+        for key in aliases:
+            epic_key_value = kwargs.pop(key)
+            matched_alias = key
 
         if not epic_key_value:
             return
@@ -1194,6 +1229,20 @@ class IssuesMixin(
                 )
                 continue
 
+            if api_field_id == "parent":
+                # Another spelling of the parent (e.g. "Parent") is handled
+                # like the exact key: only the issue key is sent, never a raw
+                # reference object.
+                if value is None or value == "":
+                    fields["parent"] = None
+                elif isinstance(value, dict) and value.get("key"):
+                    fields["parent"] = {"key": str(value["key"])}
+                elif isinstance(value, str):
+                    fields["parent"] = {"key": value}
+                else:
+                    logger.warning(f"Ignoring invalid parent value from '{key}'.")
+                continue
+
             if api_field_id:
                 # Allow None values to pass through for clearing fields
                 if value is None:
@@ -1319,6 +1368,7 @@ class IssuesMixin(
             "failed": failed,
         }
 
+    @single_segment_ids("issue_key")
     def update_issue(
         self,
         issue_key: str,
@@ -1465,7 +1515,7 @@ class IssuesMixin(
                             )
                         )
                     self._put_api3(
-                        f"issue/{issue_key}",
+                        f"issue/{path_segment(issue_key)}",
                         {"fields": update_fields},
                     )
                 else:
@@ -1577,6 +1627,7 @@ class IssuesMixin(
                 )
         return str(identifier)
 
+    @single_segment_ids("issue_key")
     def assign_issue(
         self,
         issue_key: str,
@@ -1777,6 +1828,7 @@ class IssuesMixin(
             **output_scope_kwargs(self),
         )
 
+    @single_segment_ids("issue_key")
     def delete_issue(self, issue_key: str) -> bool:
         """
         Delete a Jira issue.
@@ -1798,6 +1850,7 @@ class IssuesMixin(
             logger.error(msg)
             raise Exception(msg) from e
 
+    @single_segment_ids("issue_key")
     def move_issue(self, issue_key: str, target_project_key: str) -> JiraIssue:
         """
         Move a Jira issue to a different project.
@@ -2064,6 +2117,7 @@ class IssuesMixin(
                 f"Error getting transitions for issue {issue_key}: {str(e)}"
             ) from e
 
+    @single_segment_ids("issue_key")
     def transition_issue(self, issue_key: str, transition_id: str) -> JiraIssue:
         """
         Transition an issue to a new status.
@@ -2301,6 +2355,10 @@ class IssuesMixin(
             kinds = output_scope_kwargs(self)["changelog_field_kinds"]()
             for changelogs in issue_changelog_results.values():
                 restrict_changelogs(changelogs, allowed, kinds)
+        if is_identity_privacy_runtime_active():
+            identity_kinds = output_scope_kwargs(self)["changelog_identity_kinds"]()
+            for changelogs in issue_changelog_results.values():
+                mark_identity_changelogs(changelogs, identity_kinds)
         issues = [
             JiraIssue(id=issue_id, changelogs=changelogs)
             for issue_id, changelogs in issue_changelog_results.items()

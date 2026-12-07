@@ -11,6 +11,22 @@ from .alias_roundtrip import AliasRoundtripRegistry
 from .classifier import IdentityClassifier
 from .config import IdentityPrivacyConfig
 from .current_user import CurrentIdentity
+from .depth import bound_depth
+from .mentions import (
+    begin_known_emails,
+    collect_known_emails,
+    mask_response_emails,
+    reset_known_emails,
+)
+from .personal_space import (
+    PERSONAL_SPACE_KEY_PLACEHOLDER,
+    PERSONAL_SPACE_NAME_PLACEHOLDER,
+    is_personal_space_key,
+    is_personal_space_mapping,
+    protect_personal_space_mapping,
+    scrub_personal_space_url,
+    title_names_space,
+)
 from .pseudonymizer import Pseudonymizer
 from .registry import ToolResponsePolicy, ToolService
 from .resolver import CanonicalIdentityResolver
@@ -28,6 +44,7 @@ _URL_KEYS = frozenset(
         "profileUrl",
         "avatar",
         "links",
+        "_links",
         "self",
         "url",
     }
@@ -54,16 +71,135 @@ _IDENTITY_FIELDS = frozenset(
         "ownedBy",
         "user",
         "subject",
+        "creator",
+        "owner",
+        "lastOwner",
+        "lastModifier",
+        "modifier",
+        "lastModifiedBy",
+        "modifiedBy",
+        "updatedBy",
+        "lastUpdatedBy",
+        "resolvedBy",
+        "assignee",
+        "reporter",
+        "resolutionLastModifier",
     }
 )
-_DISPLAY_SCALAR_FIELDS = frozenset(
+
+
+def _key_form(key: str) -> str:
+    """Return a key without case, underscores and hyphens for set lookups."""
+    return key.replace("_", "").replace("-", "").casefold()
+
+
+# Keys (in :func:`_key_form`) under which a response names a person by a bare
+# string: a display name, a login or an account ID, so the value has no known
+# type.
+_PERSON_SCALAR_KEYS = frozenset(
     {
         "author",
-        "version_author",
-        "author_display_name",
+        "versionauthor",
+        "authordisplayname",
+        "createdby",
+        "lastmodifiedby",
+        "modifiedby",
+        "updatedby",
+        "lastupdatedby",
+        "resolvedby",
+        "creator",
+        "owner",
+        "lastowner",
+        "lastmodifier",
+        "modifier",
+        "assignee",
+        "reporter",
+        "resolutionlastmodifier",
     }
 )
-_IDENTITY_LIST_FIELDS = frozenset({"users", "members"})
+# Cloud v2 responses name a person by a bare account-ID string under these
+# keys (page, comment, attachment and version objects); no display name or
+# other signature key travels with it.
+_ACCOUNT_ID_SCALAR_KEYS = frozenset(
+    {
+        "authorid",
+        "ownerid",
+        "lastownerid",
+        "creatorid",
+        "resolutionlastmodifierid",
+        "userid",
+        "assigneeid",
+        "reporterid",
+        "createdbyid",
+        "lastmodifiedbyid",
+        "modifiedbyid",
+        "lastmodifierid",
+        "modifierid",
+        "updatedbyid",
+        "lastupdatedbyid",
+        "resolvedbyid",
+        "requesterid",
+    }
+)
+# Lists of bare logins.
+_LOGIN_LIST_KEYS = frozenset({"users", "members", "usernames"})
+# Lists of bare IDs, keys or display names of people.
+_PERSON_LIST_KEYS = frozenset(
+    {
+        "accountids",
+        "userkeys",
+        "userids",
+        "authors",
+        "owners",
+        "creators",
+        "assignees",
+        "watchers",
+        "contributors",
+        "reviewers",
+        "approvers",
+    }
+)
+# Principal types of a space permission that name no person.
+_NON_USER_PRINCIPAL_TYPES = frozenset({"group", "role"})
+# Content types an object under a person key can have when it is no person
+# (a space, page or group that a response calls ``owner`` or ``creator``).
+_NON_USER_OBJECT_TYPES = frozenset(
+    {"space", "page", "blogpost", "group", "role", "template", "folder"}
+)
+# Display-name-like keys of a raw Cloud user object that the model layer does
+# not rename.
+_PUBLIC_NAME_KEYS = frozenset({"publicName", "public_name", "nickname"})
+_EXPLICIT_LOGIN_KEYS = ("username",)
+# Fields that can carry a space key; "id" does for a space-type search hit
+# that Confluence returned without a numeric space id.
+_SPACE_KEY_FIELDS = frozenset(
+    {
+        "id",
+        "space",
+        "space_key",
+        "spaceKey",
+        "target_space_key",
+        "destination_space_key",
+    }
+)
+
+
+def _is_fallback_space_name(space: dict[str, Any]) -> bool:
+    """Return whether a space name is only derived from the key.
+
+    Partial space objects carry no real name (the page model fills in
+    ``Space <key>``), so the owner's home-page title cannot be compared with
+    it and every title in that personal space is masked.
+    """
+    name = space.get("name")
+    key = space.get("key")
+    if not isinstance(name, str) or not name.strip():
+        return True
+    return (
+        name.strip() in {key, f"Space {key}"}
+        or is_personal_space_key(name)
+        or (name.startswith("Space ~"))
+    )
 
 
 class ConfluenceIdentityAdapter:
@@ -101,7 +237,16 @@ class ConfluenceIdentityAdapter:
         """Return a protected copy of structured Confluence identities."""
         if policy.service is not ToolService.CONFLUENCE:
             raise ValueError("Confluence adapter received a non-Confluence policy")
-        return self._walk(value, current_identity=current_identity)
+        value = bound_depth(value)
+        token = begin_known_emails(
+            collect_known_emails(
+                value, current_identity.identifiers if current_identity else ()
+            )
+        )
+        try:
+            return self._walk(value, current_identity=current_identity)
+        finally:
+            reset_known_emails(token)
 
     def _walk(
         self,
@@ -110,7 +255,12 @@ class ConfluenceIdentityAdapter:
         current_identity: CurrentIdentity | None,
         field_name: str | None = None,
     ) -> Any:
+        if isinstance(value, str):
+            return mask_response_emails(scrub_personal_space_url(value))
         if isinstance(value, dict):
+            original = value
+            if is_personal_space_mapping(value):
+                value = protect_personal_space_mapping(value)
             if self._is_user_search_wrapper(value):
                 return self._transform_user_search(
                     value,
@@ -121,14 +271,17 @@ class ConfluenceIdentityAdapter:
                     value,
                     current_identity=current_identity,
                 )
-            return {
-                key: self._walk_field(
-                    key,
-                    item,
-                    current_identity=current_identity,
-                )
-                for key, item in value.items()
-            }
+            return self._protect_space_titles(
+                original,
+                {
+                    key: self._walk_field(
+                        key,
+                        item,
+                        current_identity=current_identity,
+                    )
+                    for key, item in value.items()
+                },
+            )
         if isinstance(value, list):
             return [
                 self._walk(
@@ -147,34 +300,145 @@ class ConfluenceIdentityAdapter:
         *,
         current_identity: CurrentIdentity | None,
     ) -> Any:
-        if key in _DISPLAY_SCALAR_FIELDS and isinstance(value, str):
-            return self._transform_scalar_identity(
+        if key in _SPACE_KEY_FIELDS and is_personal_space_key(value):
+            return PERSONAL_SPACE_KEY_PLACEHOLDER
+        form = _key_form(key)
+        if form in _ACCOUNT_ID_SCALAR_KEYS or form in _PERSON_SCALAR_KEYS:
+            return self._protect_person_value(
                 value,
                 current_identity=current_identity,
                 treat_as_login=False,
             )
-        if key in _IDENTITY_LIST_FIELDS and isinstance(value, list):
-            return [
-                (
-                    self._transform_scalar_identity(
-                        item,
-                        current_identity=current_identity,
-                        treat_as_login=True,
-                    )
-                    if isinstance(item, str)
-                    else self._walk(
-                        item,
-                        current_identity=current_identity,
-                        field_name="user",
-                    )
-                )
-                for item in value
-            ]
+        if form in _LOGIN_LIST_KEYS and isinstance(value, list):
+            return self._protect_person_list(
+                value,
+                current_identity=current_identity,
+                treat_as_login=True,
+                item_field="user",
+            )
+        if form in _PERSON_LIST_KEYS and isinstance(value, list):
+            return self._protect_person_list(
+                value,
+                current_identity=current_identity,
+                treat_as_login=False,
+                item_field="user",
+            )
+        if form == "principals" and isinstance(value, list):
+            return self._protect_person_list(
+                value,
+                current_identity=current_identity,
+                treat_as_login=False,
+                item_field="principal",
+            )
         return self._walk(
             value,
             current_identity=current_identity,
             field_name=key,
         )
+
+    def _protect_person_value(
+        self,
+        value: Any,
+        *,
+        current_identity: CurrentIdentity | None,
+        treat_as_login: bool,
+    ) -> Any:
+        """Protect the value under a person key, whatever its type.
+
+        A bare string or number is an identity of unknown type. A nested
+        object is a user object; a list holds either.
+        """
+        if isinstance(value, str):
+            return self._transform_scalar_identity(
+                value,
+                current_identity=current_identity,
+                treat_as_login=treat_as_login,
+            )
+        if isinstance(value, int | float) and not isinstance(value, bool):
+            return self._transform_scalar_identity(
+                str(value),
+                current_identity=current_identity,
+                treat_as_login=False,
+            )
+        if isinstance(value, list):
+            return self._protect_person_list(
+                value,
+                current_identity=current_identity,
+                treat_as_login=treat_as_login,
+                item_field="user",
+            )
+        if isinstance(value, dict):
+            return self._walk(
+                value, current_identity=current_identity, field_name="user"
+            )
+        return value
+
+    def _protect_person_list(
+        self,
+        value: list[Any],
+        *,
+        current_identity: CurrentIdentity | None,
+        treat_as_login: bool,
+        item_field: str,
+    ) -> list[Any]:
+        return [
+            (
+                self._walk(
+                    item,
+                    current_identity=current_identity,
+                    field_name=item_field,
+                )
+                if isinstance(item, dict)
+                else self._protect_person_value(
+                    item,
+                    current_identity=current_identity,
+                    treat_as_login=treat_as_login,
+                )
+            )
+            for item in value
+        ]
+
+    @staticmethod
+    def _protect_space_titles(
+        original: dict[str, Any],
+        result: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Mask titles that a personal space names after its owner.
+
+        The name of a personal space, the title of its home page and a
+        space-type search hit are the owner's name by default. The home page
+        is the first ancestor of every page below it and the depth-0 root of a
+        page tree.
+        """
+        space = original.get("space")
+        if isinstance(space, dict) and is_personal_space_mapping(space):
+            if (
+                original.get("type") == "space"
+                or _is_fallback_space_name(space)
+                or title_names_space(original.get("title"), space.get("name"))
+            ) and "title" in result:
+                result["title"] = PERSONAL_SPACE_NAME_PLACEHOLDER
+            ancestors = result.get("ancestors")
+            if isinstance(ancestors, list) and ancestors:
+                first = ancestors[0]
+                if isinstance(first, dict) and "title" in first:
+                    ancestors[0] = {
+                        **first,
+                        "title": PERSONAL_SPACE_NAME_PLACEHOLDER,
+                    }
+        pages = result.get("pages")
+        if is_personal_space_key(original.get("space_key")) and isinstance(pages, list):
+            result["pages"] = [
+                (
+                    {**page, "title": PERSONAL_SPACE_NAME_PLACEHOLDER}
+                    if isinstance(page, dict)
+                    and page.get("depth") == 0
+                    and "title" in page
+                    else page
+                )
+                for page in pages
+            ]
+        return result
 
     @staticmethod
     def _is_user_search_wrapper(value: dict[str, Any]) -> bool:
@@ -215,7 +479,23 @@ class ConfluenceIdentityAdapter:
     ) -> bool:
         if set(value).intersection(_USER_SIGNATURE_KEYS):
             return True
+        if field_name == "principal":
+            # A space permission principal is ``{type, id}``; ``id`` is an
+            # account ID unless the principal is a group or a role.
+            principal_type = value.get("type")
+            if (
+                isinstance(principal_type, str)
+                and principal_type.strip().casefold() in _NON_USER_PRINCIPAL_TYPES
+            ):
+                return False
+            return isinstance(value.get("id"), str) and bool(value["id"].strip())
         if field_name not in _IDENTITY_FIELDS:
+            return False
+        object_type = value.get("type")
+        if (
+            isinstance(object_type, str)
+            and object_type.strip().casefold() in _NON_USER_OBJECT_TYPES
+        ):
             return False
         return any(
             isinstance(value.get(key), str) and value[key].strip()
@@ -230,17 +510,30 @@ class ConfluenceIdentityAdapter:
     ) -> dict[str, Any]:
         login = self._extract_login(value)
         local_id = self._extract_local_id(value)
-        identity_class = self._classifier.classify(login)
+        real_login = self._real_login(value)
+        # Without a real login the string is no basis for a human/service
+        # verdict by length: the class stays unknown.
+        identity_class = (
+            self._classifier.classify(real_login)
+            if real_login is not None
+            else IdentityClass()
+        )
         is_current = current_identity is not None and current_identity.matches(
             login,
             local_id,
             *(value.get(key) for key in _EMAIL_KEYS),
         )
-        if self._classifier.may_expose_service_display_name_and_login(identity_class):
+        if (
+            real_login is not None
+            and self._classifier.may_expose_service_display_name_and_login(
+                identity_class
+            )
+        ):
             return self._service_user(
                 value,
                 identity_class=identity_class,
                 is_current=is_current,
+                current_identity=current_identity,
             )
 
         protected_identifier = self._protected_identifier(
@@ -260,10 +553,16 @@ class ConfluenceIdentityAdapter:
         for key in result:
             if key in _LOGIN_KEYS or key in _LOCAL_ID_KEYS:
                 result[key] = protected_identifier
-            elif key in _DISPLAY_KEYS:
+            elif key in _DISPLAY_KEYS or key in _PUBLIC_NAME_KEYS:
                 result[key] = label
             elif key in _EMAIL_KEYS or key in _URL_KEYS:
                 result[key] = None
+            else:
+                result[key] = self._walk_user_extra(
+                    key,
+                    result[key],
+                    current_identity=current_identity,
+                )
         if not set(result).intersection(_DISPLAY_KEYS):
             result["display_name"] = label
         result["identity_class"] = identity_class.to_dict()
@@ -277,6 +576,7 @@ class ConfluenceIdentityAdapter:
         *,
         identity_class: IdentityClass,
         is_current: bool,
+        current_identity: CurrentIdentity | None,
     ) -> dict[str, Any]:
         result = dict(value)
         login_key = self._login_key(value)
@@ -286,8 +586,15 @@ class ConfluenceIdentityAdapter:
                 or key in _LOCAL_ID_KEYS
                 or key in _EMAIL_KEYS
                 or key in _URL_KEYS
+                or key in _PUBLIC_NAME_KEYS
             ) and key != login_key:
                 result[key] = None
+            elif key not in _DISPLAY_KEYS and key != login_key:
+                result[key] = self._walk_user_extra(
+                    key,
+                    result[key],
+                    current_identity=current_identity,
+                )
         result["identity_class"] = identity_class.to_dict()
         if is_current:
             result["is_current_user"] = True
@@ -303,15 +610,14 @@ class ConfluenceIdentityAdapter:
         current_identity: CurrentIdentity | None,
         treat_as_login: bool,
     ) -> str:
+        # A bare string has no known type: it may be a login, a display name
+        # or an account ID. The clear-text service exception needs a login
+        # read from a structured user object, so it never applies here, and
+        # the length of the string gives no human or service verdict.
         login = value if treat_as_login else None
-        identity_class = self._classifier.classify(login)
-        if (
-            treat_as_login
-            and self._classifier.may_expose_service_display_name_and_login(
-                identity_class
-            )
-        ):
-            return value
+        identity_class = IdentityClass(
+            affiliation=self._classifier.classify(login).affiliation
+        )
         if current_identity is not None and current_identity.matches(value):
             return "You"
         return self._protected_identifier(
@@ -390,6 +696,49 @@ class ConfluenceIdentityAdapter:
             if isinstance(candidate, str) and candidate:
                 return candidate
         return "Protected identity"
+
+    def _walk_user_extra(
+        self,
+        key: str,
+        value: Any,
+        *,
+        current_identity: CurrentIdentity | None,
+    ) -> Any:
+        """Protect the extra keys of a raw user object.
+
+        Covers nested objects (a personal space) and the scalars under person
+        keys: a service user keeps its clear-text login, but not a further
+        account ID or name.
+        """
+        return self._walk_field(key, value, current_identity=current_identity)
+
+    @staticmethod
+    def _real_login(value: dict[str, Any]) -> str | None:
+        """Return the login of a user object, or None when it has no real one.
+
+        An explicit ``username`` counts. A ``name`` counts only without an
+        account ID and when it differs from the display name: a Cloud user has
+        no login, and a display name must not pass for one.
+        """
+        for key in _EXPLICIT_LOGIN_KEYS:
+            candidate = value.get(key)
+            if isinstance(candidate, str) and candidate.strip():
+                return candidate
+        name = value.get("name")
+        if not isinstance(name, str) or not name.strip():
+            return None
+        if any(
+            isinstance(value.get(key), str) and value[key].strip()
+            for key in ("account_id", "accountId")
+        ):
+            return None
+        if any(
+            isinstance(value.get(key), str)
+            and value[key].strip().casefold() == name.strip().casefold()
+            for key in (*_DISPLAY_KEYS, *_PUBLIC_NAME_KEYS)
+        ):
+            return None
+        return name
 
     @staticmethod
     def _login_key(value: dict[str, Any]) -> str | None:

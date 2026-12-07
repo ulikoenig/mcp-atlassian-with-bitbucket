@@ -54,14 +54,72 @@ def quote_jql_identifier_if_needed(identifier: str) -> str:
         return identifier
 
 
+# Upper bound for a JQL string handed to the sanitizer. Real queries are far
+# shorter; the bound keeps the work for one request small.
+MAX_JQL_LENGTH = 100_000
+
+_JQL_SPECIAL = re.compile(r"""["'pP]""")
+_JQL_PROJECT_EQ = re.compile(r"(project\s*(?:!=|=)\s*)(\w+)", re.IGNORECASE)
+_JQL_PROJECT_IN = re.compile(r"project\s+(?:NOT\s+)?IN\s*\(", re.IGNORECASE)
+_JQL_WORD = re.compile(r"\w+")
+_JQL_LIST_TOKEN = re.compile(r"""["'\w]""")
+
+
+def _closing_quote_table(text: str, quote: str) -> list[int]:
+    """Return, for every offset, where a quoted string scanned from it ends.
+
+    Entry ``p`` is the index of the closing ``quote`` when scanning from ``p``
+    with backslash escapes (a backslash escapes any character except a line
+    feed), or ``-1`` when the string is unterminated. Filling the table from
+    the right keeps the whole lookup linear in ``len(text)``, whereas
+    re-scanning for each opening quote is quadratic.
+    """
+    length = len(text)
+    table = [-1] * (length + 2)
+    for pos in range(length - 1, -1, -1):
+        char = text[pos]
+        if char == quote:
+            table[pos] = pos
+        elif char == "\\":
+            escaped = pos + 1 < length and text[pos + 1] != "\n"
+            table[pos] = table[pos + 2] if escaped else -1
+        else:
+            table[pos] = table[pos + 1]
+    return table
+
+
+class _QuoteScanner:
+    """Finds quoted string literals in linear time, building tables lazily."""
+
+    def __init__(self, text: str) -> None:
+        self._text = text
+        self._tables: dict[str, list[int]] = {}
+
+    def end_of_literal(self, start: int) -> int:
+        """Return the index of the closing quote of the literal at ``start``.
+
+        Returns ``-1`` when the quote at ``start`` is never closed.
+        """
+        quote = self._text[start]
+        table = self._tables.get(quote)
+        if table is None:
+            table = _closing_quote_table(self._text, quote)
+            self._tables[quote] = table
+        return table[start + 1]
+
+
 def sanitize_jql_reserved_words(jql: str | None) -> str | None:
     """Sanitize JQL by quoting reserved words used as project key values.
 
     Scans for ``project = VALUE`` and ``project IN (...)`` patterns in the JQL
     string and quotes any unquoted values that are JQL reserved words.
 
-    String literals (content inside double quotes) are left untouched so that
-    patterns like ``summary ~ "project = IF"`` are not modified.
+    String literals (content inside double or single quotes) are left untouched
+    so that patterns like ``summary ~ "project = IF"`` are not modified. An
+    unterminated quote is treated as an ordinary character.
+
+    The scan is a single left-to-right pass that takes time linear in the
+    length of the input for every input.
 
     Args:
         jql: Raw JQL query string, or None.
@@ -69,32 +127,67 @@ def sanitize_jql_reserved_words(jql: str | None) -> str | None:
     Returns:
         The sanitized JQL string with reserved project key values quoted,
         or the original value if no changes were needed.
+
+    Raises:
+        ValueError: If the JQL is longer than ``MAX_JQL_LENGTH``.
     """
     if not jql:
         return jql
+    if len(jql) > MAX_JQL_LENGTH:
+        message = f"JQL is too long: {len(jql)} characters (maximum {MAX_JQL_LENGTH})"
+        raise ValueError(message)
 
-    # Use regex alternation so the engine consumes quoted strings before
-    # attempting to match project patterns. This prevents modifying content
-    # inside string literals and correctly handles quoted values within
-    # IN (...) clauses.
-    _pattern = re.compile(
-        r"""("(?:[^"\\]|\\.)*")"""  # group 1: double-quoted string — consume and skip
-        r"|('(?:[^'\\]|\\.)*')"  # group 2: single-quoted string — consume and skip
-        r"|(project\s*(?:!=|=)\s*)(\w+)"  # groups 3,4: project =/!= VALUE
-        r"|(project\s+(?:NOT\s+)?IN\s*\()([^)]*)\)",  # groups 5,6: project [NOT] IN (...)
-        re.IGNORECASE,
-    )
+    scanner = _QuoteScanner(jql)
+    parts: list[str] = []
+    pos = 0
+    length = len(jql)
+    # Offset from which no ")" exists, so IN (...) lists cannot be closed.
+    no_close_from = length + 1
 
-    def _replacer(m: re.Match[str]) -> str:
-        if m.group(1) or m.group(2):  # quoted string — pass through unchanged
-            return m.group(0)
-        if m.group(3):  # project = VALUE
-            return m.group(3) + _quote_if_reserved(m.group(4))
-        if m.group(5):  # project [NOT] IN (...)
-            return m.group(5) + _quote_in_list_values(m.group(6)) + ")"
-        return m.group(0)  # pragma: no cover
+    while pos < length:
+        special = _JQL_SPECIAL.search(jql, pos)
+        if special is None:
+            parts.append(jql[pos:])
+            break
+        start = special.start()
+        parts.append(jql[pos:start])
+        pos = start
+        char = jql[start]
 
-    return _pattern.sub(_replacer, jql)
+        if char in "\"'":
+            end = scanner.end_of_literal(start)
+            if end != -1:  # quoted string — pass through unchanged
+                parts.append(jql[start : end + 1])
+                pos = end + 1
+            else:
+                parts.append(char)
+                pos = start + 1
+            continue
+
+        match_eq = _JQL_PROJECT_EQ.match(jql, start)
+        if match_eq:  # project = VALUE
+            parts.append(match_eq.group(1) + _quote_if_reserved(match_eq.group(2)))
+            pos = match_eq.end()
+            continue
+
+        match_in = _JQL_PROJECT_IN.match(jql, start)
+        if match_in and match_in.end() < no_close_from:
+            close = jql.find(")", match_in.end())
+            if close == -1:
+                no_close_from = match_in.end()
+            else:  # project [NOT] IN (...)
+                parts.append(
+                    match_in.group(0)
+                    + _quote_in_list_values(jql[match_in.end() : close])
+                    + ")"
+                )
+                pos = close + 1
+                continue
+
+        parts.append(char)
+        pos = start + 1
+
+    return "".join(parts)
 
 
 def _quote_if_reserved(value: str) -> str:
@@ -107,16 +200,62 @@ def _quote_if_reserved(value: str) -> str:
 def _quote_in_list_values(values_str: str) -> str:
     """Quote reserved words within an IN (...) value list.
 
-    Handles already-quoted values by leaving them untouched.
+    Handles already-quoted values by leaving them untouched. Runs in time
+    linear in the length of the list.
     """
-    # Match each token: double-quoted, single-quoted, or unquoted word
-    token_pattern = re.compile(r"""("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\w+)""")
+    scanner = _QuoteScanner(values_str)
+    parts: list[str] = []
+    pos = 0
+    length = len(values_str)
 
-    def replace_token(m: re.Match[str]) -> str:
-        token = m.group(0)
-        # Already quoted (single or double) → leave as is
-        if token.startswith('"') or token.startswith("'"):
-            return token
-        return _quote_if_reserved(token)
+    while pos < length:
+        found = _JQL_LIST_TOKEN.search(values_str, pos)
+        if found is None:
+            parts.append(values_str[pos:])
+            break
+        start = found.start()
+        parts.append(values_str[pos:start])
+        char = values_str[start]
+        if char in "\"'":
+            end = scanner.end_of_literal(start)
+            if end != -1:  # already quoted (single or double) → leave as is
+                parts.append(values_str[start : end + 1])
+                pos = end + 1
+            else:
+                parts.append(char)
+                pos = start + 1
+            continue
+        word = _JQL_WORD.match(values_str, start)
+        word_end = word.end() if word else start + 1
+        parts.append(_quote_if_reserved(values_str[start:word_end]))
+        pos = word_end
 
-    return token_pattern.sub(replace_token, values_str)
+    return "".join(parts)
+
+
+class MarkdownImageDetector:
+    r"""Detects Markdown image syntax ``![alt](target)`` in linear time.
+
+    ``search`` answers like ``re.search(r"!\[[^\]]*\]\([^)]+\)", text)`` used
+    as a truth test, but repeated unterminated ``![`` openers cannot drive it
+    quadratic.
+    """
+
+    @staticmethod
+    def search(text: str) -> bool:
+        """Return whether ``text`` contains Markdown image syntax."""
+        opener = text.find("![")
+        close = -1  # last "]" found, still valid while close >= opener + 2
+        while opener != -1:
+            if close < opener + 2:
+                close = text.find("]", opener + 2)
+                if close == -1:
+                    return False  # no later opener can be closed either
+            if text[close + 1 : close + 2] == "(":
+                end = text.find(")", close + 2)
+                if end == -1:
+                    return False  # no later "](...)" can be closed either
+                if end > close + 2:
+                    return True
+            opener = text.find("![", opener + 1)
+        return False

@@ -218,20 +218,21 @@ async def test_registered_raw_tool_passes_through_unchanged() -> None:
 
 
 @pytest.mark.anyio
-async def test_bitbucket_opaque_text_json_string_is_never_parsed() -> None:
+async def test_bitbucket_diff_json_string_reaches_adapter_parsed() -> None:
     adapter = ReplacingAdapter()
     server = _server_with_service_adapter(ToolService.BITBUCKET, adapter)
-    opaque_json = '{"display_name":"CANARY SOURCE CONTENT"}'
 
     @server.tool(name="bitbucket_get_pull_request_diff")
     async def diff() -> str:
-        return opaque_json
+        return json.dumps({"author": {"displayName": "CANARY"}})
 
     result = await server.call_tool("bitbucket_get_pull_request_diff", {})
 
     assert adapter.calls == 1
-    assert result.content[0].text == opaque_json
-    assert result.structured_content == {"result": opaque_json}
+    assert result.structured_content is not None
+    transformed = json.loads(result.structured_content["result"])
+    assert transformed == {"author": {"displayName": "Protected"}}
+    assert json.loads(result.content[0].text) == transformed
 
 
 @pytest.mark.anyio

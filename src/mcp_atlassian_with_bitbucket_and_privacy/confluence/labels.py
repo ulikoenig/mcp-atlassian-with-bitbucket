@@ -4,6 +4,8 @@ import logging
 from typing import Any
 
 from ..models.confluence import ConfluenceLabel
+from ..privacy.runtime import privacy_safe_exception_detail
+from ..utils.urls import single_segment_ids
 from .client import ConfluenceClient
 from .v2_adapter import ConfluenceV2Adapter
 
@@ -30,6 +32,7 @@ class LabelsMixin(ConfluenceClient):
             )
         return None
 
+    @single_segment_ids("page_id")
     def get_page_labels(self, page_id: str) -> list[ConfluenceLabel]:
         """
         Get all labels for a specific page.
@@ -65,11 +68,13 @@ class LabelsMixin(ConfluenceClient):
             return label_models
 
         except Exception as e:
-            logger.error(f"Failed fetching labels from page {page_id}: {str(e)}")
+            detail = privacy_safe_exception_detail(e)
+            logger.error(f"Failed fetching labels from page {page_id}: {detail}")
             raise Exception(
                 f"Failed fetching labels from page {page_id}: {str(e)}"
             ) from e
 
+    @single_segment_ids("page_id")
     def add_page_label(self, page_id: str, name: str) -> list[ConfluenceLabel]:
         """
         Add a label to a Confluence page.
@@ -96,7 +101,8 @@ class LabelsMixin(ConfluenceClient):
             # After update, refresh the page data
             return self.get_page_labels(page_id)
         except Exception as e:
-            logger.error(f"Error adding label '{name}' to page {page_id}: {str(e)}")
+            detail = privacy_safe_exception_detail(e)
+            logger.error(f"Error adding label '{name}' to page {page_id}: {detail}")
             raise Exception(
                 f"Failed to add label '{name}' to page {page_id}: {str(e)}"
             ) from e

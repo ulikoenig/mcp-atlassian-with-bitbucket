@@ -30,7 +30,11 @@ from requests.exceptions import HTTPError
 
 from ..models.jira.adf import adf_to_text, merge_adf_with_preserved_media
 from ..utils import parse_date
-from ..utils.urls import path_segment
+from ..utils.urls import (
+    ensure_single_segment_id,
+    path_segment,
+    single_segment_ids,
+)
 from .client import JiraClient
 from .config import normalize_project_key
 from .scope import allowed_project_keys
@@ -120,6 +124,7 @@ class CommentsMixin(JiraClient):
             )
         return issue_key
 
+    @single_segment_ids("issue_key")
     def get_issue_comments(
         self, issue_key: str, limit: int = 50
     ) -> list[dict[str, Any]]:
@@ -206,7 +211,7 @@ class CommentsMixin(JiraClient):
         """
         try:
             response = self.jira.get(
-                f"rest/servicedeskapi/request/{issue_key}",
+                f"rest/servicedeskapi/request/{path_segment(issue_key)}",
                 headers={
                     **self.jira.default_headers,
                     "X-ExperimentalApi": "opt-in",
@@ -477,6 +482,8 @@ class CommentsMixin(JiraClient):
             # it fails.
             return self._add_servicedesk_comment(issue_key, comment, public)
 
+        # After the internal-only guard, which reports odd spellings itself.
+        ensure_single_segment_id(issue_key, "issue_key")
         try:
             # Convert Markdown to Jira's markup format
             jira_formatted_comment = self._markdown_to_jira(comment)
@@ -544,7 +551,7 @@ class CommentsMixin(JiraClient):
             Exception: If the issue is not a JSM issue or API fails
         """
         try:
-            url = f"rest/servicedeskapi/request/{issue_key}/comment"
+            url = f"rest/servicedeskapi/request/{path_segment(issue_key)}/comment"
             data = {"body": comment, "public": public}
             headers = {
                 **self.jira.default_headers,

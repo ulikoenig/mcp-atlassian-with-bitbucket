@@ -233,7 +233,13 @@ server that has other working credentials. On Cloud, OAuth still outranks
 On Windows the command string is passed to `CreateProcess` unparsed, so use
 double quotes (`op read "op://Vault/Jira PAT/credential"`) — POSIX single
 quotes don't quote there. `.bat`, `.cmd`, and PowerShell helpers need an
-explicit `cmd /c` or `powershell -NoProfile -Command` prefix. On POSIX,
+explicit `cmd /c` or `powershell -NoProfile -Command` prefix. The program is
+looked up only in the absolute `PATH` entries, never in the server's working
+directory (the project folder your MCP client opened); a program path with a
+directory part must be absolute and quoted if it contains spaces. Only `.exe`
+and `.com` programs are started directly (a `.bat` or `.cmd` path is rejected),
+and the helper runs with `NoDefaultCurrentDirectoryInExePath=1` so programs it
+starts do not search the working directory either. On POSIX,
 arguments follow `shlex` rules.
 </Note>
 
@@ -249,14 +255,34 @@ arguments follow `shlex` rules.
 With `JIRA_PROJECTS_FILTER` set, search results are limited to the listed projects,
 and a JQL query is refused when it names an issue of another project where JQL
 expects an issue: the value of `key`, `issuekey`, `issue`, `id`, `parent` or an
-Epic Link or Parent Link field (by name, ID or `cf[N]`), and the issue argument of
-`linkedIssues()` and similar functions. An issue ID in those places is refused as
-well; use issue keys. When the field list cannot be read, a key-shaped or numeric
-value of a custom field is refused too. Jira itself still evaluates saved filters
-(`filter = 123`), JQL functions added by apps, `CHANGED FROM/TO` values, functions
-nested inside function arguments, and project names in the query, so the filter
-does not stop those from selecting in-scope issues by their relation to other
-projects. Use Jira permissions for that.
+Epic Link or Parent Link field (by name, ID or `cf[N]`), `issueLink`, and the issue
+argument of `linkedIssues()` and similar functions. The query is read as Jira reads
+it: escapes in unquoted words, quoted function names and whitespace in `cf [N]` do
+not hide a reference. An issue ID in those places is refused as well; use issue
+keys. A key-shaped or numeric value of a field that is not known to hold no issue
+(a custom field of an unknown type, or any custom field when the field list cannot
+be read) is refused too; number fields (`schema.type` `number`) are not. The
+`FROM` and `TO` values of `CHANGED` count as values of the changed field, and
+functions nested inside function arguments (`linkedIssues(parentEpic(...))`) are
+checked by their own issue arguments. A value that contains a control character
+(from an escape such as `\b` or `\f`, whose decoding by Jira is not confirmed) is
+refused where an issue is expected. Jira itself still evaluates saved filters
+(`filter = 123`), JQL functions added by apps and project names in the query, so
+the filter does not stop those from selecting in-scope issues by their relation to
+other projects. Use Jira permissions for that.
+
+Writes (create, update, transition) are checked the same way: `parent`, issue
+links, the Epic Link and Parent Link fields and every other custom field that the
+field list classifies as an issue reference must name an allowed issue, and a
+Sprint field must name a sprint of an allowed board. A custom field of an app type
+the field list does not describe is checked by the shape of its value: a key must
+be allowed, and a bare number or an object with an `id` (it could be an issue or
+sprint ID) is refused;
+number fields (`schema.type` `number`) hold no reference and are not affected.
+When the Epic Link field cannot be determined because the field list could not be
+read, returned issues drop custom field values that name an issue of another
+project, and writes fall back to that value check. A `parent` object that carries
+more than `key` and `id` is refused; send the key.
 
 ### Jira Key Validation
 
@@ -265,7 +291,13 @@ API. The defaults match the Cloud key format, which cannot be changed. On Server
 Center the format is an instance setting (`jira.projectkey.pattern`), so widen these
 patterns if your instance allows keys the defaults reject — a leading digit, a single
 character, or lowercase. An invalid regex is ignored (a warning is logged) and the
-default is kept. Both are read once at startup.
+default is kept. A pattern that accepts a value able to change the REST path the key
+is placed in is refused the same way (an error is logged): `.+`, an unanchored
+pattern, or one that accepts `..` or a key with any of `/ \ ? # % , ; : @ & = + $`,
+quotes, brackets, `*`, `!`, whitespace or a control character in it. The pattern
+is tested against such samples, not proven; the tool arguments must keep that
+protection, so the default is kept instead.
+Both are read once at startup.
 
 | Variable | Description |
 |----------|-------------|
@@ -332,7 +364,7 @@ never retried. Set `ATLASSIAN_RETRY_TOTAL=0` to turn retries off.
 | `ATLASSIAN_RETRY_MAX_RETRY_AFTER` | Longest wait in seconds taken from a `Retry-After` header; longer values are capped (default: `60`). |
 | `ATLASSIAN_MAX_CONCURRENT_REQUESTS` | Cap for concurrent Jira and Confluence requests to each upstream site. Each site has its own cap, so a slow site does not hold back requests to another. `0` or unset disables the cap. |
 | `ATLASSIAN_REQUESTS_PER_SECOND` | Outbound request rate limit for each upstream site. `0` or unset disables the limit. |
-| `ATLASSIAN_MAX_RESPONSE_BYTES` | Largest Jira or Confluence response body read into memory, counted after decompression (default: `67108864`, 64 MiB). A larger response fails the call. Streamed attachment downloads are not counted here; they keep the attachment size limit. `0` disables the limit. |
+| `ATLASSIAN_MAX_RESPONSE_BYTES` | Largest Jira, Confluence or Bitbucket response body read into memory, counted after decompression (default: `67108864`, 64 MiB). A larger response fails the call. Streamed attachment downloads are not counted here; they keep the attachment size limit. `0` disables the limit. |
 | `ATLASSIAN_MAX_PAGINATION_LIMIT` | Clamp user-supplied page sizes for high-fanout list/search calls. `0` or unset disables clamping. |
 | `ATLASSIAN_CIRCUIT_BREAKER_THRESHOLD` | Open a circuit breaker for an upstream site after this many consecutive `429/503` responses from that site. Each site and credential has its own breaker, so one user's rate limit does not block other users of the same site. `0` or unset disables it. |
 | `ATLASSIAN_CIRCUIT_BREAKER_COOLDOWN` | Circuit breaker cooldown in seconds before allowing a probe request (default: `30.0`). |
@@ -379,6 +411,11 @@ with optional PAC/WPAD auto-configuration.
 
 Service-specific variables override global ones. PAC/WPAD is opt-in and is
 only evaluated when no explicit proxy is configured for that service.
+
+Proxy and PAC URLs may carry `user:password@`. The startup log shows only scheme,
+host, port and path of such a URL, and the log handler and the tool error
+boundary remove the userinfo of any URL that a library error text or traceback
+echoes (it is replaced by `<redacted>`).
 PAC/WPAD support is provided by the optional `wpad` extra. Install it with
 `pip install "mcp-atlassian-with-bitbucket-and-privacy[wpad]"` or `uv add "mcp-atlassian-with-bitbucket-and-privacy[wpad]"` before
 enabling the feature. The published Docker image includes this extra.

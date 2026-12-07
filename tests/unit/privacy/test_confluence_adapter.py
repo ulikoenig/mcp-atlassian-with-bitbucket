@@ -179,7 +179,7 @@ def test_history_and_restriction_shapes_are_protected() -> None:
     assert result["history"]["createdBy"]["name"].startswith("pid:v1:")
     assert result["history"]["lastUpdated"]["by"]["username"].startswith("pid:v1:")
     assert result["read"]["users"][0].startswith("pid:v1:")
-    assert result["read"]["users"][1] == "service-account"
+    assert result["read"]["users"][1].startswith("pid:v1:")
     assert result["read"]["groups"] == ["confluence-users"]
 
 

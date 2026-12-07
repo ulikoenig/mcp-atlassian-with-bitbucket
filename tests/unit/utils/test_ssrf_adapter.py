@@ -48,10 +48,12 @@ def test_rebind_internal_address_refused_with_single_resolution():
         "mcp_atlassian_with_bitbucket_and_privacy.utils.ssrf_adapter.socket.getaddrinfo",
         side_effect=gai,
     ):
-        with pytest.raises(OSError, match="non-global"):
+        with pytest.raises(OSError, match="SSRF blocked") as excinfo:
             _pinned_create_connection(("rebind.attacker.test", 443))
 
     assert calls["n"] == 1
+    # The resolved address stays out of the error a remote caller can read.
+    assert "169.254.169.254" not in str(excinfo.value)
 
 
 @pytest.mark.security_regression
@@ -199,7 +201,7 @@ def test_allowlisted_domain_does_not_waive_loopback_or_metadata(ip, monkeypatch)
         "mcp_atlassian_with_bitbucket_and_privacy.utils.ssrf_adapter.socket.getaddrinfo",
         side_effect=_gai_returning(ip),
     ):
-        with pytest.raises(OSError, match="non-global"):
+        with pytest.raises(OSError, match="SSRF blocked"):
             _pinned_create_connection(("rebind.corp.example.com", 443))
 
 
@@ -241,7 +243,7 @@ def test_untrusted_host_still_refused_when_other_hosts_are_trusted(monkeypatch):
         "mcp_atlassian_with_bitbucket_and_privacy.utils.ssrf_adapter.socket.getaddrinfo",
         side_effect=_gai_returning("169.254.169.254"),
     ):
-        with pytest.raises(OSError, match="non-global"):
+        with pytest.raises(OSError, match="SSRF blocked"):
             _pinned_create_connection(("rebind.attacker.test", 443))
 
 
@@ -575,7 +577,7 @@ def test_other_port_of_configured_host_is_not_trusted(env, monkeypatch):
         "mcp_atlassian_with_bitbucket_and_privacy.utils.ssrf_adapter.socket.getaddrinfo",
         side_effect=_gai_returning("10.0.0.5"),
     ):
-        with pytest.raises(OSError, match="non-global"):
+        with pytest.raises(OSError, match="SSRF blocked"):
             _pinned_create_connection(("jira.internal", 9000))
 
 
@@ -830,3 +832,33 @@ class TestMultiAddressConnectStopsWithTheCall:
             _connect_under(budget, attempts, timeout=3.0)
 
         assert [a["timeout"] for a in attempts] == [3.0] * len(_PUBLIC_IPS)
+
+
+@pytest.mark.security_regression
+@pytest.mark.parametrize("missing", [True, False])
+def test_connect_error_does_not_tell_missing_from_blocked(
+    missing: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A name that does not resolve and one that resolves to a private address
+    give the same error text, with no address in it; the log has the detail."""
+
+    def gai(host, port, *args, **kwargs):
+        if missing:
+            raise socket.gaierror(-2, "Name or service not known")
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.20.30.40", 443))]
+
+    with (
+        patch(
+            "mcp_atlassian_with_bitbucket_and_privacy.utils.http.socket.getaddrinfo",
+            side_effect=gai,
+        ),
+        caplog.at_level("WARNING"),
+        pytest.raises(OSError) as excinfo,
+    ):
+        _pinned_create_connection(("secret.corp.example", 443))
+
+    assert (
+        str(excinfo.value) == "SSRF blocked: connection to secret.corp.example refused"
+    )
+    assert ("Name or service" in caplog.text) is missing
+    assert ("10.20.30.40" in caplog.text) is not missing

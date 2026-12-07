@@ -216,6 +216,19 @@ Registration is rejected with `invalid_redirect_uri` if the two callbacks collid
 preventing a callback loop.
 </Warning>
 
+<Warning>
+The proxy has one upstream, chosen from `ATLASSIAN_OAUTH_INSTANCE_URL`, or else
+the first of `JIRA_URL`, `CONFLUENCE_URL` and `BITBUCKET_URL`, together with the
+client credentials of that same source (`ATLASSIAN_OAUTH_CLIENT_ID`/`_SECRET`, or
+the service's own `*_OAUTH_CLIENT_ID`/`_SECRET`). Mixing one service's URL with
+another service's credentials stops start-up. The upstream's access token is sent
+only to a Jira or Confluence service in the same authorization domain: the same
+Data Center application, or any Atlassian Cloud site. Tools of a service in
+another domain, for example a Confluence Data Center host next to a Jira Cloud
+upstream, are refused for proxy sessions, and the proxy's session token is never
+sent to a service as a PAT.
+</Warning>
+
 ### Bring Your Own Token (BYOT)
 
 If you manage OAuth tokens externally (e.g., through a central identity provider):

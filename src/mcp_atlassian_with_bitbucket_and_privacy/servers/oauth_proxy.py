@@ -45,10 +45,62 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from mcp_atlassian_with_bitbucket_and_privacy.utils.token_verifier import (
     principal_subject,
 )
+from mcp_atlassian_with_bitbucket_and_privacy.utils.urls import (
+    is_atlassian_cloud_url,
+    upstream_key,
+)
 
 logger = logging.getLogger(
     "mcp-atlassian-with-bitbucket-and-privacy.server.oauth_proxy"
 )
+
+
+UPSTREAM_INSTANCE_CLAIM = "mcp_atlassian_upstream_instance_url"
+"""Access-token claim naming the instance that issued the upstream token."""
+
+_ATLASSIAN_CLOUD_DOMAIN = "atlassian-cloud"
+_BITBUCKET_CLOUD_DOMAIN = "bitbucket-cloud"
+
+
+def oauth_authorization_domain(url: str | None) -> str:
+    """Name the authorization domain whose OAuth tokens ``url`` accepts.
+
+    Atlassian Cloud sites share one domain: their tokens are issued by
+    ``auth.atlassian.com`` and used at the ``api.atlassian.com`` gateway.
+    Bitbucket Cloud is a domain of its own. A Data Center application issues
+    tokens for itself only, so its domain is its origin plus its context path.
+
+    Args:
+        url: An instance or gateway URL, or None.
+
+    Returns:
+        The domain name, or an empty string when ``url`` has no usable host.
+    """
+    if not url:
+        return ""
+    try:
+        parsed = urlsplit(url)
+        host = (parsed.hostname or "").lower()
+    except ValueError:
+        return ""
+    if not host:
+        return ""
+    if host == "bitbucket.org" or host.endswith(".bitbucket.org"):
+        return _BITBUCKET_CLOUD_DOMAIN
+    if host == "auth.atlassian.com" or is_atlassian_cloud_url(url):
+        return _ATLASSIAN_CLOUD_DOMAIN
+    origin = upstream_key(url)
+    if not origin:
+        return ""
+    return str(origin) + parsed.path.rstrip("/")
+
+
+def shares_authorization_domain(
+    upstream_url: str | None, target_url: str | None
+) -> bool:
+    """Tell whether a token issued for ``upstream_url`` is valid at ``target_url``."""
+    domain = oauth_authorization_domain(upstream_url)
+    return bool(domain) and domain == oauth_authorization_domain(target_url)
 
 
 def _normalize_list(values: Iterable[str] | None) -> list[str] | None:
@@ -302,9 +354,11 @@ class HardenedOAuthProxy(OAuthProxy):
         redirect_path: str | None = None,
         allowed_grant_types: list[str] | None = None,
         forced_scopes: list[str] | None = None,
+        upstream_instance_url: str | None = None,
         **kwargs: object,
     ) -> None:
         super().__init__(base_url=base_url, redirect_path=redirect_path, **kwargs)
+        self._upstream_instance_url = upstream_instance_url
         self._bound_storage(default_storage=kwargs.get("client_storage") is None)
         self._allowed_grant_types = _normalize_list(allowed_grant_types)
         self._forced_scopes = _normalize_list(forced_scopes)
@@ -337,9 +391,18 @@ class HardenedOAuthProxy(OAuthProxy):
         if mapping is None:
             logger.info("OAuth grant no longer exists; rejecting token")
             return None
-        return access.model_copy(
-            update={"subject": principal_subject(f"grant:{mapping.upstream_token_id}")}
-        )
+        update: dict[str, object] = {
+            "subject": principal_subject(f"grant:{mapping.upstream_token_id}")
+        }
+        if self._upstream_instance_url:
+            # Name the instance that issued the upstream token, so a tool call
+            # can refuse to send it to any other host. Set last: nothing in
+            # the upstream token may overwrite it.
+            update["claims"] = {
+                **(access.claims or {}),
+                UPSTREAM_INSTANCE_CLAIM: self._upstream_instance_url,
+            }
+        return access.model_copy(update=update)
 
     def _bound_storage(self, *, default_storage: bool) -> None:
         """Bound what unauthenticated OAuth requests leave in storage.

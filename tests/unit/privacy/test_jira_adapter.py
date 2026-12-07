@@ -224,6 +224,97 @@ def test_service_cleartext_keeps_only_display_and_login() -> None:
     }
 
 
+_CLOUD_ACCOUNT_ID = "712020:3f9a1c2e-5b7d-4e1f-9a0b-1c2d3e4f5a6b"
+_LONG_DISPLAY_NAME = "Maximilian Mustermann-Beispiel"
+
+
+def test_service_exception_never_exposes_bare_strings() -> None:
+    result = _transform(
+        {
+            "assignee": _LONG_DISPLAY_NAME,
+            "reviewers": [_LONG_DISPLAY_NAME, "service-account"],
+            "user": _CLOUD_ACCOUNT_ID,
+            "children": [{"key": "A-1", "assignee": _LONG_DISPLAY_NAME}],
+            "on_behalf_user": "service-account",
+        }
+    )
+
+    assert _LONG_DISPLAY_NAME not in str(result)
+    assert _CLOUD_ACCOUNT_ID not in str(result)
+    assert "service-account" not in str(result)
+    assert result["assignee"].startswith("pid:v1:")
+    assert all(item.startswith("pid:v1:") for item in result["reviewers"])
+    assert result["user"].startswith("pid:v1:")
+    assert result["children"][0]["assignee"].startswith("pid:v1:")
+
+
+def test_display_name_fallback_is_not_a_login() -> None:
+    from mcp_atlassian_with_bitbucket_and_privacy.models.jira import JiraUser
+
+    user = JiraUser.from_api_response(
+        {"displayName": _LONG_DISPLAY_NAME, "emailAddress": "p@example.test"}
+    ).to_simplified_dict()
+    assert user["name"] == _LONG_DISPLAY_NAME
+
+    result = _transform({"assignee": user})
+
+    assert _LONG_DISPLAY_NAME not in str(result)
+    assert result["assignee"]["name"].startswith("pid:v1:")
+    assert result["assignee"]["display_name"].startswith("Unknown unknown U-")
+    assert result["assignee"]["identity_class"]["actor_type"] == "unknown"
+
+
+def test_display_name_fallback_differing_in_case_is_not_a_login() -> None:
+    result = _transform(
+        {
+            "name": _LONG_DISPLAY_NAME.upper(),
+            "displayName": _LONG_DISPLAY_NAME,
+            "key": "JIRAUSER9",
+        }
+    )
+
+    assert _LONG_DISPLAY_NAME.casefold() not in str(result).casefold()
+    assert result["identity_class"]["actor_type"] == "unknown"
+
+
+def test_explicit_username_with_account_id_keeps_service_exception() -> None:
+    result = _transform(
+        {
+            "accountId": "svc-account-id-0001",
+            "username": "service-account",
+            "displayName": "Technical Sync Service",
+        }
+    )
+
+    assert result["username"] == "service-account"
+    assert result["displayName"] == "Technical Sync Service"
+    assert result["accountId"] is None
+
+
+def test_distinct_name_and_short_login_stays_human() -> None:
+    result = _transform(
+        {"name": "human01", "displayName": _LONG_DISPLAY_NAME, "key": "K1"}
+    )
+
+    assert result["name"].startswith("pid:v1:")
+    assert _LONG_DISPLAY_NAME not in str(result)
+    assert result["identity_class"]["actor_type"] == "human"
+
+
+def test_cloud_user_with_name_key_is_not_exposed() -> None:
+    result = _transform(
+        {
+            "accountId": _CLOUD_ACCOUNT_ID,
+            "name": "long-cloud-looking-name",
+            "displayName": _LONG_DISPLAY_NAME,
+        }
+    )
+
+    assert _CLOUD_ACCOUNT_ID not in str(result)
+    assert _LONG_DISPLAY_NAME not in str(result)
+    assert "long-cloud-looking-name" not in str(result)
+
+
 def test_marks_current_human_without_unmasking() -> None:
     result = _transform(
         {
