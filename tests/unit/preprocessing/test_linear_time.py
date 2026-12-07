@@ -624,7 +624,12 @@ def test_magic_link_pattern_matches_like_stock() -> None:
 #: Inputs whose time grew with the square of their size (or that raised
 #: RecursionError) on 62e2953. Each entry is (entry point, input built from
 #: ``k``, ``k``); ``k`` and ``2 * k`` make complete documents of about 64
-#: and 128 KiB, or nesting depths, that took seconds or minutes before.
+#: and 128 KiB, or nesting depths, that took seconds or minutes before. The
+#: three inputs that make a block per line (headings, quotes) are half that
+#: size: each block costs Python-Markdown about 25 microseconds, so their
+#: larger document alone took over half of ``GROWTH_MAX_SECONDS`` on a CI
+#: runner and a slow run failed the limit with a linear time. At that size a
+#: quadratic scan still takes tens of seconds and fails both checks.
 _GROWTH_CASES = {
     "md_open_brackets": ("conf_write", "'[' * k", 32768),
     "md_open_bracket_before_link": ("conf_write", "'[ [a](b) ' * k", 7000),
@@ -632,15 +637,15 @@ _GROWTH_CASES = {
     "md_open_link_targets": ("conf_write", "'[a](' * k", 8192),
     "md_tilde_after_punctuation": ("conf_write", "'.~a ' * k", 8192),
     "md_open_footnote_refs": ("conf_write", "'[^a ' * k", 8192),
-    "md_heading_lines": ("conf_write", "'# a\\n' * k", 16384),
+    "md_heading_lines": ("conf_write", "'# a\\n' * k", 8192),
     "md_rule_lines": ("conf_write", "'---\\n' * k", 16384),
     "md_fenced_blocks": ("conf_write", "'```\\nx\\n```\\n' * k", 5461),
     "md_open_tags": ("conf_write", "'<a b' * k", 16384),
     "md_inline_html": ("conf_write", "'<b>' * k", 21845),
     "md_code_spans": ("conf_write", "'`c` ' * k", 16384),
     "md_emphases": ("conf_write", "'*e* ' * k", 16384),
-    "md_quoted_headings": ("conf_write", "'> a\\n# b\\n' * k", 8192),
-    "md_headings_after_pipes": ("conf_write", "'|a\\n# h\\n' * k", 9362),
+    "md_quoted_headings": ("conf_write", "'> a\\n# b\\n' * k", 4096),
+    "md_headings_after_pipes": ("conf_write", "'|a\\n# h\\n' * k", 4681),
     "md_admonitions": ("conf_write", "'!!! note\\n# h\\n' * k", 4681),
     "md_deep_indentation": (
         "conf_write",
@@ -695,17 +700,19 @@ make = eval("lambda k: " + sys.argv[2])
 def best(k):
     value = make(k)
     times = []
-    for _ in range(3):
-        start = time.perf_counter()
+    for _ in range(5):
+        start = time.process_time()
         call(value)
-        times.append(time.perf_counter() - start)
+        times.append(time.process_time() - start)
     return min(times)
 
 print(best(int(sys.argv[3])), best(2 * int(sys.argv[3])))
 """
 
 #: Linear work takes about twice as long at twice the size, quadratic work
-#: four times as long. Times this short are mostly noise.
+#: four times as long. Times this short are mostly noise. The time is the CPU
+#: time of the child process, so a runner that pauses it for other jobs does
+#: not count as slow code.
 GROWTH_RATIO_LIMIT = 2.5
 GROWTH_NOISE_SECONDS = 0.1
 GROWTH_MAX_SECONDS = 2.0
