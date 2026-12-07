@@ -556,3 +556,24 @@ def test_build_auth_provider_logs_services_outside_the_upstream(monkeypatch, cap
 
     assert "CONFLUENCE_URL is outside" in caplog.text
     assert "JIRA_URL is outside" not in caplog.text
+
+
+def test_misconfigured_proxy_ends_the_start_with_a_message_not_a_traceback(
+    monkeypatch, capsys
+):
+    from mcp_atlassian_with_bitbucket_and_privacy.servers.main import (
+        _build_auth_provider_or_exit,
+    )
+
+    _clean_proxy_env(
+        monkeypatch,
+        JIRA_URL="https://jira.example.com",
+        CONFLUENCE_URL="https://confluence.example.com",
+        CONFLUENCE_OAUTH_CLIENT_ID="confluence-id",
+        CONFLUENCE_OAUTH_CLIENT_SECRET="confluence-secret",
+    )
+
+    with pytest.raises(SystemExit) as exit_info:
+        _build_auth_provider_or_exit()
+
+    assert "credentials of another service" in str(exit_info.value)

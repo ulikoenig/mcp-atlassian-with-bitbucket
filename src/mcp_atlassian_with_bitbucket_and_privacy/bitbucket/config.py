@@ -4,6 +4,7 @@ import logging
 import os
 from dataclasses import dataclass
 from typing import Literal
+from urllib.parse import urlsplit
 
 from ..utils.env import get_custom_headers, is_env_ssl_verify
 from ..utils.oauth import (
@@ -26,8 +27,14 @@ def _is_bitbucket_cloud_url(url: str | None) -> bool:
     """
     if not url:
         return False
-    url_lower = url.lower().rstrip("/")
-    return "bitbucket.org" in url_lower
+    try:
+        host = urlsplit(url.strip() if "://" in url else f"//{url.strip()}").hostname
+    except ValueError:
+        return False
+    host = (host or "").lower().rstrip(".")
+    # A host comparison: ``evil-bitbucket.org.example`` and a path or query
+    # naming bitbucket.org are not Bitbucket Cloud.
+    return host == "bitbucket.org" or host.endswith(".bitbucket.org")
 
 
 @dataclass
