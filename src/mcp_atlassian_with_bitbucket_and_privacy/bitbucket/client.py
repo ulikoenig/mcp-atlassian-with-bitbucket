@@ -55,6 +55,11 @@ _DIFF_DIR_NAME = "bitbucket-diffs"
 # Saved diffs older than this are removed on the next save
 _DIFF_MAX_AGE_SECONDS = 24 * 60 * 60
 _DIFF_CREATE_ATTEMPTS = 5
+# Ceilings for everything in the diff directory; the oldest files go first.
+_DIFF_MAX_BYTES_ENV = "BITBUCKET_DIFF_MAX_BYTES"
+_DIFF_MAX_FILES_ENV = "BITBUCKET_DIFF_MAX_FILES"
+_DIFF_MAX_BYTES_DEFAULT = 256 * 1024 * 1024
+_DIFF_MAX_FILES_DEFAULT = 200
 
 # Pagination follows at most this many pages per call
 _MAX_PAGES = 100
@@ -250,23 +255,62 @@ def _open_private_diff_dir() -> tuple[Path, int]:
     return directory, fd
 
 
-def _prune_saved_diffs(directory: Path, dir_fd: int, suffix: str) -> None:
-    """Remove saved diff files older than ``_DIFF_MAX_AGE_SECONDS``."""
+def _diff_limits() -> tuple[int, int]:
+    """Return the ceiling of saved diff bytes and files; ``0`` turns one off."""
+    return (
+        max(get_int_env(_DIFF_MAX_BYTES_ENV, _DIFF_MAX_BYTES_DEFAULT), 0),
+        max(get_int_env(_DIFF_MAX_FILES_ENV, _DIFF_MAX_FILES_DEFAULT), 0),
+    )
+
+
+def _prune_saved_diffs(
+    directory: Path, dir_fd: int, suffix: str, incoming_bytes: int = 0
+) -> None:
+    """Make room for one more saved diff of ``incoming_bytes``.
+
+    Removes files older than ``_DIFF_MAX_AGE_SECONDS``, then the oldest files
+    until the directory, with the new file, stays within the byte and file
+    ceilings of ``_diff_limits``.
+
+    Raises:
+        ValueError: If the new diff alone is larger than the byte ceiling.
+    """
+    max_bytes, max_files = _diff_limits()
+    if max_bytes and incoming_bytes > max_bytes:
+        msg = (
+            f"Diff of {incoming_bytes} bytes is larger than the {max_bytes} "
+            f"byte limit for saved diffs ({_DIFF_MAX_BYTES_ENV})"
+        )
+        raise ValueError(msg)
     cutoff = time.time() - _DIFF_MAX_AGE_SECONDS
+    kept: list[tuple[float, str, int]] = []
+    stale: list[str] = []
     try:
         with (
             os.scandir(dir_fd) if dir_fd >= 0 else os.scandir(str(directory))
         ) as entries:
-            stale = [
-                entry.name
-                for entry in entries
-                if entry.name.startswith("bitbucket-")
-                and entry.name.endswith(suffix)
-                and entry.is_file(follow_symlinks=False)
-                and entry.stat(follow_symlinks=False).st_mtime < cutoff
-            ]
+            for entry in entries:
+                if not entry.name.startswith("bitbucket-") or not entry.is_file(
+                    follow_symlinks=False
+                ):
+                    continue
+                info = entry.stat(follow_symlinks=False)
+                if entry.name.endswith(suffix) and info.st_mtime < cutoff:
+                    stale.append(entry.name)
+                else:
+                    kept.append((info.st_mtime, entry.name, info.st_size))
     except OSError:
         return
+    kept.sort()
+    total = sum(size for _, _, size in kept)
+    # Oldest first, until the new file fits within both ceilings.
+    while kept and (
+        (max_files and len(kept) + 1 > max_files)
+        or (max_bytes and total + incoming_bytes > max_bytes)
+    ):
+        _, name, size = kept.pop(0)
+        total -= size
+        stale.append(name)
     for name in stale:
         try:
             if dir_fd >= 0:
@@ -1092,13 +1136,15 @@ class BitbucketClient:
         directory. Its name carries a random part and it is created
         exclusively with owner-only permissions, so it is neither guessable nor
         written through a pre-existing file or link, and no two saves share
-        one. Files older than a day are removed on the next save.
+        one. Files older than a day are removed on the next save, and so are the
+        oldest files once the directory would pass the ceilings of
+        ``BITBUCKET_DIFF_MAX_BYTES`` and ``BITBUCKET_DIFF_MAX_FILES``.
         """
         directory, dir_fd = _open_private_diff_dir()
         try:
-            _prune_saved_diffs(directory, dir_fd, suffix)
-            safe_prefix = re.sub(r"[^A-Za-z0-9._-]", "_", prefix)
             data = content.encode("utf-8")
+            _prune_saved_diffs(directory, dir_fd, suffix, len(data))
+            safe_prefix = re.sub(r"[^A-Za-z0-9._-]", "_", prefix)
             flags = (
                 os.O_WRONLY
                 | os.O_CREAT
