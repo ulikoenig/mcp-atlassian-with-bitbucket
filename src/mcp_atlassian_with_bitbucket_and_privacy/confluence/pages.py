@@ -1897,9 +1897,12 @@ class PagesMixin(ConfluenceClient):
         diff_string = "\n".join(diff_lines)
 
         title: str | None = to_page.title
-        if is_identity_privacy_runtime_active() and to_page.space:
-            # A home page is titled after the owner of a personal space.
-            title = hide_owner_title(title, to_page.space.key)
+        if is_identity_privacy_runtime_active():
+            # A home page is titled after the owner of a personal space; a
+            # page whose space is unknown keeps no title either.
+            title = hide_owner_title(
+                title, to_page.space.key if to_page.space else None
+            )
 
         return {
             "page_id": page_id,

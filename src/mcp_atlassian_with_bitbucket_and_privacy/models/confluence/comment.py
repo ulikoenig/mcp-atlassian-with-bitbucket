@@ -9,6 +9,7 @@ from typing import Any
 from mcp_atlassian_with_bitbucket_and_privacy.privacy.personal_space import (
     PERSONAL_SPACE_NAME_PLACEHOLDER,
     is_personal_space_key,
+    is_resolved_space_key,
 )
 from mcp_atlassian_with_bitbucket_and_privacy.privacy.runtime import (
     is_identity_privacy_runtime_active,
@@ -55,7 +56,7 @@ def _title_under_privacy(
         if isinstance(space_key, str) and space_key.strip()
         else _space_key_of(container) or _space_key_of(data)
     )
-    if key is None or is_personal_space_key(key):
+    if is_personal_space_key(key) or not is_resolved_space_key(key):
         return str(PERSONAL_SPACE_NAME_PLACEHOLDER)
     return title
 
