@@ -6135,3 +6135,35 @@ async def test_every_write_tool_with_comment_or_worklog_arguments_is_gated():
         if carries and "write" in tool.tags and not owners & set(tool.tags):
             found.add(tool.name)
     assert found == gated, found ^ gated
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("field", "toolset"),
+    [
+        ("issuelinks", "jira_links"),
+        ("sprint", "jira_agile"),
+        ("comment", "jira_comments"),
+        ("worklog", "jira_worklog"),
+    ],
+)
+async def test_update_issue_fields_of_other_toolsets_are_refused(
+    jira_client, mock_jira_fetcher, monkeypatch, field, toolset
+):
+    """A field that performs another tool's operation follows its toolset."""
+    monkeypatch.setenv("TOOLSETS", "jira_issues")
+    monkeypatch.delenv("ENABLED_TOOLS", raising=False)
+
+    response = await jira_client.call_tool(
+        "jira_update_issue",
+        {
+            "issue_key": "TEST-123",
+            "fields": json.dumps({"summary": "New", field: [{"x": 1}]}),
+        },
+    )
+    result = json.loads(response.content[0].text)
+
+    kwargs = mock_jira_fetcher.update_issue.call_args.kwargs
+    assert kwargs["summary"] == "New"
+    assert field not in kwargs
+    assert any(toolset in failed for failed in result["operations_failed"])
