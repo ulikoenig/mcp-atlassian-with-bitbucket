@@ -113,6 +113,9 @@ _OWNER_TOKEN_KEYS = (
 # Strings under these keys carry a login, slug or key in clear text.
 _IDENTIFIER_KEYS = frozenset({"key", "project_key", "projectKey"})
 _FULL_NAME_KEYS = frozenset({"full_name", "fullName"})
+# Plain ``workspace/repo`` strings of compact output (a pull request's
+# ``source.repo``) and a group's ``full_slug`` carry the workspace in clear text.
+_WORKSPACE_STRING_KEYS = frozenset({"repo", "full_slug"})
 _KEY_PREFIX = re.compile(r"^(?:~|%7e)", re.IGNORECASE)
 
 
@@ -490,6 +493,10 @@ class BitbucketIdentityAdapter:
             scrub.stub_heads.append(self._full_name_head(value))
         elif self._should_transform_user(value, field_name):
             self._collect_user(value, scrub, current_identity=current_identity)
+        compact_repo = value.get("repo")
+        if "branch" in value and isinstance(compact_repo, str) and "/" in compact_repo:
+            # Compact pull-request output: the same workspace as a bare string.
+            scrub.stub_heads.append(compact_repo.partition("/")[0])
         if value.get("type") == "workspace" and isinstance(value.get("slug"), str):
             workspaces.append(value)
         for key, item in value.items():
@@ -615,7 +622,12 @@ class BitbucketIdentityAdapter:
         if isinstance(value, str):
             if field_name in _FULL_NAME_KEYS:
                 return scrub.apply_full_name(value)
-            if in_links or field_name in _IDENTIFIER_KEYS or looks_like_url(value):
+            if (
+                in_links
+                or field_name in _IDENTIFIER_KEYS
+                or field_name in _WORKSPACE_STRING_KEYS
+                or looks_like_url(value)
+            ):
                 return scrub.apply(value)
             return value
         if isinstance(value, list):
