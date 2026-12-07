@@ -346,6 +346,16 @@ def _isolate_files_dir(tmp_path_factory, monkeypatch):
     io_mod.set_remote_transport(False)
 
 
+@pytest.fixture(autouse=True)
+def _fresh_url_check_cache():
+    """Passed URL checks are remembered briefly; no test may see another's."""
+    from mcp_atlassian_with_bitbucket_and_privacy.servers import async_utils
+
+    async_utils._reset_url_check_cache()
+    yield
+    async_utils._reset_url_check_cache()
+
+
 @pytest.fixture(scope="session", autouse=True)
 def validate_test_environment():
     """
