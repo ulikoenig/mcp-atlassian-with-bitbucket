@@ -6,6 +6,7 @@ import re
 from typing import Any
 
 from ..preprocessing.jira import JiraPreprocessor
+from ..privacy.runtime import privacy_safe_exception_detail
 from .client import JiraClient
 from .protocols import (
     EpicOperationsProto,
@@ -73,7 +74,9 @@ class FormattingMixin(
             return self.preprocessor.markdown_to_jira(markdown_text)
 
         except Exception as e:
-            logger.warning(f"Error converting markdown to Jira format: {str(e)}")
+            logger.warning(
+                f"Error converting markdown to Jira format: {privacy_safe_exception_detail(e)}"
+            )
             # Return the original text if conversion fails
             return markdown_text
 
@@ -240,10 +243,14 @@ Description:
                             epic_info["epic_name"] = epic_fields[epic_name_field]
 
                     except Exception as e:
-                        logger.warning(f"Error getting epic details: {str(e)}")
+                        logger.warning(
+                            f"Error getting epic details: {privacy_safe_exception_detail(e)}"
+                        )
 
         except Exception as e:
-            logger.warning(f"Error extracting epic information: {str(e)}")
+            logger.warning(
+                f"Error extracting epic information: {privacy_safe_exception_detail(e)}"
+            )
 
         return epic_info
 
@@ -271,7 +278,7 @@ Description:
             return plain_text
 
         except Exception as e:
-            logger.warning(f"Error sanitizing HTML: {str(e)}")
+            logger.warning(f"Error sanitizing HTML: {privacy_safe_exception_detail(e)}")
             return html_content
 
     def sanitize_transition_fields(self, fields: dict[str, Any]) -> dict[str, Any]:
@@ -310,7 +317,7 @@ Description:
                             sanitized_fields[key] = {"accountId": account_id}
                     except Exception as e:
                         logger.warning(
-                            f"Error getting account ID for {value}: {str(e)}"
+                            f"Error getting account ID for {value}: {privacy_safe_exception_detail(e)}"
                         )
             # All other fields pass through as is
             else:

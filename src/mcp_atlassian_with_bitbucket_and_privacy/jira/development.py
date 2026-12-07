@@ -6,6 +6,7 @@ from typing import Any
 
 from requests import RequestException
 
+from ..privacy.runtime import privacy_safe_exception_detail
 from ..utils.urls import ensure_single_segment_id, single_segment_ids
 from .client import JiraClient
 
@@ -124,7 +125,7 @@ class DevelopmentMixin(JiraClient):
                         # Log but continue trying other combinations
                         logger.debug(
                             f"No dev info for {issue_key} "
-                            f"from {app_type}/{dt}: {str(e)}"
+                            f"from {app_type}/{dt}: {privacy_safe_exception_detail(e)}"
                         )
                 if merged_result.get("error"):
                     break
@@ -132,7 +133,7 @@ class DevelopmentMixin(JiraClient):
             return merged_result
 
         except Exception as e:
-            error_msg = str(e)
+            error_msg = privacy_safe_exception_detail(e)
             logger.error(
                 f"Error retrieving development info for {issue_key}: {error_msg}"
             )
@@ -524,12 +525,12 @@ class DevelopmentMixin(JiraClient):
                 results.append(info)
             except Exception as e:
                 logger.warning(
-                    f"Failed to get development info for {issue_key}: {str(e)}"
+                    f"Failed to get development info for {issue_key}: {privacy_safe_exception_detail(e)}"
                 )
                 results.append(
                     {
                         "issue_key": issue_key,
-                        "error": str(e),
+                        "error": privacy_safe_exception_detail(e),
                         "pullRequests": [],
                         "branches": [],
                         "commits": [],

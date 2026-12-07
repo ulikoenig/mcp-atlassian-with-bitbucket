@@ -8,6 +8,7 @@ from ..models.jira import (
     JiraServiceDesk,
     JiraServiceDeskQueuesResult,
 )
+from ..privacy.runtime import privacy_safe_exception_detail
 from ..utils.urls import path_segment
 from .client import JiraClient
 from .scope import allowed_project_keys, output_scope_kwargs
@@ -80,7 +81,9 @@ class QueuesMixin(JiraClient):
             return None
         except Exception as e:
             logger.error(
-                "Error getting service desk for project %s: %s", project_key, str(e)
+                "Error getting service desk for project %s: %s",
+                project_key,
+                privacy_safe_exception_detail(e),
             )
             return None
 
@@ -135,7 +138,9 @@ class QueuesMixin(JiraClient):
             )
         except Exception as e:
             logger.error(
-                "Error getting queues for service desk %s: %s", service_desk_id, str(e)
+                "Error getting queues for service desk %s: %s",
+                service_desk_id,
+                privacy_safe_exception_detail(e),
             )
             return JiraServiceDeskQueuesResult(service_desk_id=service_desk_id)
 
@@ -184,7 +189,7 @@ class QueuesMixin(JiraClient):
                 "Unable to fetch queue metadata for service desk %s queue %s: %s",
                 service_desk_id,
                 queue_id,
-                str(e),
+                privacy_safe_exception_detail(e),
             )
 
         scope = output_scope_kwargs(self)
@@ -225,7 +230,7 @@ class QueuesMixin(JiraClient):
                 "Error getting queue issues for service desk %s queue %s: %s",
                 service_desk_id,
                 queue_id,
-                str(e),
+                privacy_safe_exception_detail(e),
             )
             return JiraQueueIssuesResult(
                 service_desk_id=service_desk_id,

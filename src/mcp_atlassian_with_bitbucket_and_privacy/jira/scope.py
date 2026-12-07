@@ -17,6 +17,7 @@ from typing import Any
 from ..exceptions import ScopeViolationError
 from ..models.jira.changelog_identity import field_metadata_identity_kinds
 from ..models.jira.issue import field_metadata_kinds, normalize_field_name
+from ..privacy.runtime import privacy_safe_exception_detail
 from ..utils.urls import ensure_single_segment_id, path_segment
 from .client import JiraClient
 
@@ -175,7 +176,9 @@ def board_project_keys(jira: Any, board_id: object) -> frozenset[str] | None:
                 return None
             start += len(values)
     except Exception as e:  # noqa: BLE001 - any failure denies
-        logger.warning(f"Could not list projects of Jira board {board_id!r}: {e}")
+        logger.warning(
+            f"Could not list projects of Jira board {board_id!r}: {privacy_safe_exception_detail(e)}"
+        )
         return None
     return None
 
@@ -752,7 +755,9 @@ class ScopeMixin(JiraClient):
             project = self._get_json(f"rest/api/2/project/{path_segment(project_id)}")
             key = project.get("key")
         except Exception as e:  # noqa: BLE001 - any failure denies
-            logger.warning(f"Could not resolve Jira project {project_id!r}: {e}")
+            logger.warning(
+                f"Could not resolve Jira project {project_id!r}: {privacy_safe_exception_detail(e)}"
+            )
             raise _denied("project", project_id) from e
         if not isinstance(key, str):
             raise _denied("project", project_id)
@@ -773,7 +778,9 @@ class ScopeMixin(JiraClient):
             project = ((issue or {}).get("fields") or {}).get("project") or {}
             project_key = project.get("key")
         except Exception as e:  # noqa: BLE001 - any failure denies
-            logger.warning(f"Could not resolve Jira issue {issue_key!r}: {e}")
+            logger.warning(
+                f"Could not resolve Jira issue {issue_key!r}: {privacy_safe_exception_detail(e)}"
+            )
             raise _denied("issue", issue_key) from e
         if not isinstance(project_key, str) or project_key.upper() not in allowed:
             raise _denied("issue", issue_key)
@@ -791,7 +798,9 @@ class ScopeMixin(JiraClient):
                 raise_errors=True
             )
         except Exception as e:  # noqa: BLE001 - any failure is "unknown"
-            logger.warning(f"Could not discover the Epic Link field: {e}")
+            logger.warning(
+                f"Could not discover the Epic Link field: {privacy_safe_exception_detail(e)}"
+            )
             raise _denied("custom field", "Epic Link") from e
         field_id = field_ids.get("epic_link") if isinstance(field_ids, dict) else None
         return field_id if isinstance(field_id, str) and field_id else None
@@ -939,7 +948,9 @@ class ScopeMixin(JiraClient):
                     kinds[key] = "plain"
             return kinds
         except Exception as e:  # noqa: BLE001 - any failure means "unknown"
-            logger.warning(f"Could not read the Jira field metadata: {e}")
+            logger.warning(
+                f"Could not read the Jira field metadata: {privacy_safe_exception_detail(e)}"
+            )
             return None
 
     def ensure_issues_allowed(self, issue_keys: object) -> None:
@@ -972,7 +983,9 @@ class ScopeMixin(JiraClient):
             board = self._get_json(f"rest/agile/1.0/board/{path_segment(board_id)}")
             project_key = (board.get("location") or {}).get("projectKey")
         except Exception as e:  # noqa: BLE001 - any failure denies
-            logger.warning(f"Could not resolve Jira board {board_id!r}: {e}")
+            logger.warning(
+                f"Could not resolve Jira board {board_id!r}: {privacy_safe_exception_detail(e)}"
+            )
             raise _denied("board", board_id) from e
         if isinstance(project_key, str):
             with _denied_as("board", board_id):
@@ -990,7 +1003,9 @@ class ScopeMixin(JiraClient):
             sprint = self._get_json(f"rest/agile/1.0/sprint/{path_segment(sprint_id)}")
             board_id = sprint.get("originBoardId")
         except Exception as e:  # noqa: BLE001 - any failure denies
-            logger.warning(f"Could not resolve Jira sprint {sprint_id!r}: {e}")
+            logger.warning(
+                f"Could not resolve Jira sprint {sprint_id!r}: {privacy_safe_exception_detail(e)}"
+            )
             raise _denied("sprint", sprint_id) from e
         if board_id is None:
             raise _denied("sprint", sprint_id)
@@ -1005,7 +1020,9 @@ class ScopeMixin(JiraClient):
             version = self._get_json(f"rest/api/2/version/{path_segment(version_id)}")
             project_id = version.get("projectId")
         except Exception as e:  # noqa: BLE001 - any failure denies
-            logger.warning(f"Could not resolve Jira version {version_id!r}: {e}")
+            logger.warning(
+                f"Could not resolve Jira version {version_id!r}: {privacy_safe_exception_detail(e)}"
+            )
             raise _denied("version", version_id) from e
         if project_id is None:
             raise _denied("version", version_id)
@@ -1023,7 +1040,9 @@ class ScopeMixin(JiraClient):
                 for side in ("inwardIssue", "outwardIssue")
             ]
         except Exception as e:  # noqa: BLE001 - any failure denies
-            logger.warning(f"Could not resolve Jira issue link {link_id!r}: {e}")
+            logger.warning(
+                f"Could not resolve Jira issue link {link_id!r}: {privacy_safe_exception_detail(e)}"
+            )
             raise _denied("issue link", link_id) from e
         with _denied_as("issue link", link_id):
             for key in keys:
@@ -1039,7 +1058,9 @@ class ScopeMixin(JiraClient):
             )
             project_key = desk.get("projectKey")
         except Exception as e:  # noqa: BLE001 - any failure denies
-            logger.warning(f"Could not resolve service desk {service_desk_id!r}: {e}")
+            logger.warning(
+                f"Could not resolve service desk {service_desk_id!r}: {privacy_safe_exception_detail(e)}"
+            )
             raise _denied("service desk", service_desk_id) from e
         if not isinstance(project_key, str):
             raise _denied("service desk", service_desk_id)

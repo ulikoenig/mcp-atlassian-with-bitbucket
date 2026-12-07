@@ -7,6 +7,7 @@ import requests
 from requests.exceptions import HTTPError
 
 from ..models.jira import JiraSearchResult
+from ..privacy.runtime import privacy_safe_exception_detail
 from ..utils.decorators import handle_auth_errors
 from ..utils.pagination import clamp_limit
 from ..utils.query_scope import and_scope_clause
@@ -230,8 +231,12 @@ class SearchMixin(JiraClient, IssueOperationsProto):
         except HTTPError:
             raise  # let decorator handle auth errors
         except Exception as e:
-            logger.error(f"Error searching issues with JQL '{jql}': {str(e)}")
-            raise Exception(f"Error searching issues: {str(e)}") from e
+            logger.error(
+                f"Error searching issues with JQL '{jql}': {privacy_safe_exception_detail(e)}"
+            )
+            raise Exception(
+                f"Error searching issues: {privacy_safe_exception_detail(e)}"
+            ) from e
 
     @single_segment_ids("board_id")
     def get_board_issues(
@@ -306,9 +311,11 @@ class SearchMixin(JiraClient, IssueOperationsProto):
                 f"Error searching issues for board with JQL: {str(e.response.content)}"
             ) from e
         except Exception as e:
-            logger.error(f"Error searching issues for board with JQL '{jql}': {str(e)}")
+            logger.error(
+                f"Error searching issues for board with JQL '{jql}': {privacy_safe_exception_detail(e)}"
+            )
             raise Exception(
-                f"Error searching issues for board with JQL {str(e)}"
+                f"Error searching issues for board with JQL {privacy_safe_exception_detail(e)}"
             ) from e
 
     @single_segment_ids("sprint_id")
@@ -355,5 +362,9 @@ class SearchMixin(JiraClient, IssueOperationsProto):
                 limit=limit,
             )
         except Exception as e:
-            logger.error(f"Error searching issues for sprint '{sprint_id}': {str(e)}")
-            raise Exception(f"Error searching issues for sprint: {str(e)}") from e
+            logger.error(
+                f"Error searching issues for sprint '{sprint_id}': {privacy_safe_exception_detail(e)}"
+            )
+            raise Exception(
+                f"Error searching issues for sprint: {privacy_safe_exception_detail(e)}"
+            ) from e

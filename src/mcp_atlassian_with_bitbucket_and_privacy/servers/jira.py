@@ -514,7 +514,7 @@ def _parse_request_field_values(
     try:
         return _parse_additional_fields(request_field_values)
     except ValueError as e:
-        msg = f"request_field_values is not valid JSON: {e}"
+        msg = f"request_field_values is not valid JSON: {privacy_safe_exception_detail(e)}"
         raise ValueError(msg) from e
 
 
@@ -713,11 +713,13 @@ async def get_user_profile(
         log_level = logging.ERROR
         if isinstance(e, ValueError) and "not found" in str(e).lower():
             log_level = logging.WARNING
-            error_message = str(e)
+            error_message = privacy_safe_exception_detail(e)
         elif isinstance(e, MCPAtlassianAuthenticationError):
-            error_message = f"Authentication/Permission Error: {str(e)}"
+            error_message = (
+                f"Authentication/Permission Error: {privacy_safe_exception_detail(e)}"
+            )
         elif isinstance(e, OSError | HTTPError):
-            error_message = f"Network or API Error: {str(e)}"
+            error_message = f"Network or API Error: {privacy_safe_exception_detail(e)}"
         else:
             error_message = (
                 "An unexpected error occurred while fetching the user profile."
@@ -727,7 +729,7 @@ async def get_user_profile(
             )
         error_result = {
             "success": False,
-            "error": str(e),
+            "error": privacy_safe_exception_detail(e),
             "user_identifier": user_identifier,
         }
         logger.log(
@@ -857,9 +859,11 @@ async def search_assignable_users(
         error_message = ""
         log_level = logging.ERROR
         if isinstance(e, MCPAtlassianAuthenticationError):
-            error_message = f"Authentication/Permission Error: {str(e)}"
+            error_message = (
+                f"Authentication/Permission Error: {privacy_safe_exception_detail(e)}"
+            )
         elif isinstance(e, OSError | HTTPError):
-            error_message = f"Network or API Error: {str(e)}"
+            error_message = f"Network or API Error: {privacy_safe_exception_detail(e)}"
         else:
             error_message = "An unexpected error occurred while searching users."
             logger.exception(
@@ -870,7 +874,7 @@ async def search_assignable_users(
         )
         response_data = {
             "success": False,
-            "error": str(e),
+            "error": privacy_safe_exception_detail(e),
             "query": query,
         }
     return json.dumps(response_data, indent=2, ensure_ascii=False)
@@ -3175,8 +3179,13 @@ async def assign_issue(
             ensure_ascii=False,
         )
     except Exception as e:
-        logger.error(f"Error assigning issue {issue_key}: {str(e)}", exc_info=True)
-        raise ValueError(f"Failed to assign issue {issue_key}: {str(e)}")
+        logger.error(
+            f"Error assigning issue {issue_key}: {privacy_safe_exception_detail(e)}",
+            exc_info=True,
+        )
+        raise ValueError(
+            f"Failed to assign issue {issue_key}: {privacy_safe_exception_detail(e)}"
+        )
 
 
 @jira_mcp.tool(
@@ -3280,10 +3289,12 @@ async def move_issue(
         raise
     except Exception as e:
         logger.error(
-            f"Error moving issue {issue_key} to project {target_project_key}: {str(e)}",
+            f"Error moving issue {issue_key} to project {target_project_key}: {privacy_safe_exception_detail(e)}",
             exc_info=True,
         )
-        raise ValueError(f"Failed to move issue {issue_key}: {str(e)}")
+        raise ValueError(
+            f"Failed to move issue {issue_key}: {privacy_safe_exception_detail(e)}"
+        )
 
 
 @jira_mcp.tool(
@@ -4283,11 +4294,13 @@ async def get_all_projects(
         error_message = ""
         log_level = logging.ERROR
         if isinstance(e, MCPAtlassianAuthenticationError):
-            error_message = f"Authentication/Permission Error: {str(e)}"
+            error_message = (
+                f"Authentication/Permission Error: {privacy_safe_exception_detail(e)}"
+            )
         elif isinstance(e, OSError | HTTPError):
-            error_message = f"Network or API Error: {str(e)}"
+            error_message = f"Network or API Error: {privacy_safe_exception_detail(e)}"
         elif isinstance(e, ValueError):
-            error_message = f"Configuration Error: {str(e)}"
+            error_message = f"Configuration Error: {privacy_safe_exception_detail(e)}"
 
         error_result = {
             "success": False,
@@ -4381,11 +4394,13 @@ async def search_projects(
         error_message = ""
         log_level = logging.ERROR
         if isinstance(e, MCPAtlassianAuthenticationError):
-            error_message = f"Authentication/Permission Error: {str(e)}"
+            error_message = (
+                f"Authentication/Permission Error: {privacy_safe_exception_detail(e)}"
+            )
         elif isinstance(e, OSError | HTTPError):
-            error_message = f"Network or API Error: {str(e)}"
+            error_message = f"Network or API Error: {privacy_safe_exception_detail(e)}"
         elif isinstance(e, ValueError):
-            error_message = f"Configuration Error: {str(e)}"
+            error_message = f"Configuration Error: {privacy_safe_exception_detail(e)}"
 
         error_result = {
             "success": False,
@@ -4435,11 +4450,13 @@ async def get_project_fields(
         error_message = ""
         log_level = logging.ERROR
         if isinstance(e, MCPAtlassianAuthenticationError):
-            error_message = f"Authentication/Permission Error: {str(e)}"
+            error_message = (
+                f"Authentication/Permission Error: {privacy_safe_exception_detail(e)}"
+            )
         elif isinstance(e, OSError | HTTPError):
-            error_message = f"Network or API Error: {str(e)}"
+            error_message = f"Network or API Error: {privacy_safe_exception_detail(e)}"
         elif isinstance(e, ValueError):
-            error_message = f"Configuration Error: {str(e)}"
+            error_message = f"Configuration Error: {privacy_safe_exception_detail(e)}"
         logger.log(
             log_level, f"get_project_fields failed for '{project_key}': {error_message}"
         )
@@ -4818,10 +4835,13 @@ async def create_version(
         return json.dumps(version, indent=2, ensure_ascii=False)
     except Exception as e:
         logger.error(
-            f"Error creating version in project {project_key}: {str(e)}", exc_info=True
+            f"Error creating version in project {project_key}: {privacy_safe_exception_detail(e)}",
+            exc_info=True,
         )
         return json.dumps(
-            {"success": False, "error": str(e)}, indent=2, ensure_ascii=False
+            {"success": False, "error": privacy_safe_exception_detail(e)},
+            indent=2,
+            ensure_ascii=False,
         )
 
 
@@ -4903,10 +4923,16 @@ async def batch_create_versions(
             results.append({"success": True, "version": version})
         except Exception as e:
             logger.error(
-                f"Error creating version in batch for project {project_key}: {str(e)}",
+                f"Error creating version in batch for project {project_key}: {privacy_safe_exception_detail(e)}",
                 exc_info=True,
             )
-            results.append({"success": False, "error": str(e), "input": v})
+            results.append(
+                {
+                    "success": False,
+                    "error": privacy_safe_exception_detail(e),
+                    "input": v,
+                }
+            )
     return json.dumps(results, indent=2, ensure_ascii=False)
 
 
@@ -4981,9 +5007,14 @@ async def update_version(
         )
         return json.dumps(version, indent=2, ensure_ascii=False)
     except Exception as e:
-        logger.error(f"Error updating version {version_id}: {str(e)}", exc_info=True)
+        logger.error(
+            f"Error updating version {version_id}: {privacy_safe_exception_detail(e)}",
+            exc_info=True,
+        )
         return json.dumps(
-            {"success": False, "error": str(e)}, indent=2, ensure_ascii=False
+            {"success": False, "error": privacy_safe_exception_detail(e)},
+            indent=2,
+            ensure_ascii=False,
         )
 
 
@@ -5022,11 +5053,13 @@ async def get_issue_proforma_forms(
         log_level = logging.ERROR
         if isinstance(e, ValueError) and "not found" in str(e).lower():
             log_level = logging.WARNING
-            error_message = str(e)
+            error_message = privacy_safe_exception_detail(e)
         elif isinstance(e, MCPAtlassianAuthenticationError):
-            error_message = f"Authentication/Permission Error: {str(e)}"
+            error_message = (
+                f"Authentication/Permission Error: {privacy_safe_exception_detail(e)}"
+            )
         elif isinstance(e, OSError | HTTPError):
-            error_message = f"Network or API Error: {str(e)}"
+            error_message = f"Network or API Error: {privacy_safe_exception_detail(e)}"
         else:
             error_message = (
                 "An unexpected error occurred while fetching ProForma forms."
@@ -5036,7 +5069,7 @@ async def get_issue_proforma_forms(
             )
         error_result = {
             "success": False,
-            "error": str(e),
+            "error": privacy_safe_exception_detail(e),
             "issue_key": issue_key,
         }
         logger.log(
@@ -5097,11 +5130,13 @@ async def get_proforma_form_details(
         log_level = logging.ERROR
         if isinstance(e, ValueError) and "not found" in str(e).lower():
             log_level = logging.WARNING
-            error_message = str(e)
+            error_message = privacy_safe_exception_detail(e)
         elif isinstance(e, MCPAtlassianAuthenticationError):
-            error_message = f"Authentication/Permission Error: {str(e)}"
+            error_message = (
+                f"Authentication/Permission Error: {privacy_safe_exception_detail(e)}"
+            )
         elif isinstance(e, OSError | HTTPError):
-            error_message = f"Network or API Error: {str(e)}"
+            error_message = f"Network or API Error: {privacy_safe_exception_detail(e)}"
         else:
             error_message = (
                 "An unexpected error occurred while fetching ProForma form details."
@@ -5111,7 +5146,7 @@ async def get_proforma_form_details(
             )
         error_result = {
             "success": False,
-            "error": str(e),
+            "error": privacy_safe_exception_detail(e),
             "issue_key": issue_key,
             "form_id": form_id,
         }
@@ -5235,11 +5270,13 @@ async def update_proforma_form_answers(
         log_level = logging.ERROR
         if isinstance(e, ValueError) and "not found" in str(e).lower():
             log_level = logging.WARNING
-            error_message = str(e)
+            error_message = privacy_safe_exception_detail(e)
         elif isinstance(e, MCPAtlassianAuthenticationError):
-            error_message = f"Authentication/Permission Error: {str(e)}"
+            error_message = (
+                f"Authentication/Permission Error: {privacy_safe_exception_detail(e)}"
+            )
         elif isinstance(e, OSError | HTTPError):
-            error_message = f"Network or API Error: {str(e)}"
+            error_message = f"Network or API Error: {privacy_safe_exception_detail(e)}"
         else:
             error_message = (
                 "An unexpected error occurred while updating ProForma form answers."
@@ -5249,7 +5286,7 @@ async def update_proforma_form_answers(
             )
         error_result = {
             "success": False,
-            "error": str(e),
+            "error": privacy_safe_exception_detail(e),
             "issue_key": issue_key,
             "form_id": form_id,
         }
@@ -5314,8 +5351,14 @@ async def get_issue_dates(
         )
         return json.dumps(result.to_simplified_dict(), indent=2, ensure_ascii=False)
     except Exception as e:
-        logger.error(f"Error getting issue dates for {issue_key}: {str(e)}")
-        error_result = {"success": False, "error": str(e), "issue_key": issue_key}
+        logger.error(
+            f"Error getting issue dates for {issue_key}: {privacy_safe_exception_detail(e)}"
+        )
+        error_result = {
+            "success": False,
+            "error": privacy_safe_exception_detail(e),
+            "issue_key": issue_key,
+        }
         return json.dumps(error_result, indent=2, ensure_ascii=False)
 
 
@@ -5396,8 +5439,14 @@ async def get_issue_sla(
         )
         return json.dumps(result.to_simplified_dict(), indent=2, ensure_ascii=False)
     except Exception as e:
-        logger.error(f"Error calculating SLA for {issue_key}: {str(e)}")
-        error_result = {"success": False, "error": str(e), "issue_key": issue_key}
+        logger.error(
+            f"Error calculating SLA for {issue_key}: {privacy_safe_exception_detail(e)}"
+        )
+        error_result = {
+            "success": False,
+            "error": privacy_safe_exception_detail(e),
+            "issue_key": issue_key,
+        }
         return json.dumps(error_result, indent=2, ensure_ascii=False)
 
 
@@ -5464,8 +5513,14 @@ async def get_issue_development_info(
         )
         return json.dumps(result, indent=2, ensure_ascii=False)
     except Exception as e:
-        logger.error(f"Error getting development info for {issue_key}: {str(e)}")
-        error_result = {"success": False, "error": str(e), "issue_key": issue_key}
+        logger.error(
+            f"Error getting development info for {issue_key}: {privacy_safe_exception_detail(e)}"
+        )
+        error_result = {
+            "success": False,
+            "error": privacy_safe_exception_detail(e),
+            "issue_key": issue_key,
+        }
         return json.dumps(error_result, indent=2, ensure_ascii=False)
 
 
@@ -5529,8 +5584,10 @@ async def get_issues_development_info(
         )
         return json.dumps(results, indent=2, ensure_ascii=False)
     except Exception as e:
-        logger.error(f"Error getting development info for issues: {str(e)}")
-        error_result = {"success": False, "error": str(e)}
+        logger.error(
+            f"Error getting development info for issues: {privacy_safe_exception_detail(e)}"
+        )
+        error_result = {"success": False, "error": privacy_safe_exception_detail(e)}
         return json.dumps(error_result, indent=2, ensure_ascii=False)
 
 

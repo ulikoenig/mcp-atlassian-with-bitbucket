@@ -6,6 +6,7 @@ from typing import Any
 from ..models import JiraProject
 from ..models.jira.search import JiraSearchResult
 from ..models.jira.version import JiraVersion
+from ..privacy.runtime import privacy_safe_exception_detail
 from ..utils.urls import path_segment, single_segment_ids
 from .client import JiraClient
 from .protocols import SearchOperationsProto
@@ -49,7 +50,9 @@ class ProjectsMixin(JiraClient, SearchOperationsProto):
             ]
 
         except Exception as e:
-            logger.error(f"Error getting all projects: {str(e)}")
+            logger.error(
+                f"Error getting all projects: {privacy_safe_exception_detail(e)}"
+            )
             return []
 
     def search_projects(
@@ -113,7 +116,9 @@ class ProjectsMixin(JiraClient, SearchOperationsProto):
             return projects
 
         except Exception as e:
-            logger.error(f"Error searching projects with query '{query}': {str(e)}")
+            logger.error(
+                f"Error searching projects with query '{query}': {privacy_safe_exception_detail(e)}"
+            )
             return []
 
     @single_segment_ids("project_key")
@@ -135,7 +140,9 @@ class ProjectsMixin(JiraClient, SearchOperationsProto):
                 raise TypeError(msg)
             return project_data
         except Exception as e:
-            logger.warning(f"Error getting project {project_key}: {e}")
+            logger.warning(
+                f"Error getting project {project_key}: {privacy_safe_exception_detail(e)}"
+            )
             return None
 
     @single_segment_ids("project_key")
@@ -190,7 +197,7 @@ class ProjectsMixin(JiraClient, SearchOperationsProto):
 
         except Exception as e:
             logger.error(
-                f"Error getting components for project {project_key}: {str(e)}"
+                f"Error getting components for project {project_key}: {privacy_safe_exception_detail(e)}"
             )
             return []
 
@@ -215,7 +222,9 @@ class ProjectsMixin(JiraClient, SearchOperationsProto):
                 versions.append(ver.to_simplified_dict())
             return versions
         except Exception as e:
-            logger.error(f"Error getting versions for project {project_key}: {str(e)}")
+            logger.error(
+                f"Error getting versions for project {project_key}: {privacy_safe_exception_detail(e)}"
+            )
             return []
 
     @single_segment_ids("project_key")
@@ -234,7 +243,9 @@ class ProjectsMixin(JiraClient, SearchOperationsProto):
             return roles if isinstance(roles, dict) else {}
 
         except Exception as e:
-            logger.error(f"Error getting roles for project {project_key}: {str(e)}")
+            logger.error(
+                f"Error getting roles for project {project_key}: {privacy_safe_exception_detail(e)}"
+            )
             return {}
 
     @single_segment_ids("project_key", "role_id")
@@ -263,7 +274,7 @@ class ProjectsMixin(JiraClient, SearchOperationsProto):
 
         except Exception as e:
             logger.error(
-                f"Error getting role members for project {project_key}, role {role_id}: {str(e)}"
+                f"Error getting role members for project {project_key}, role {role_id}: {privacy_safe_exception_detail(e)}"
             )
             return []
 
@@ -290,7 +301,7 @@ class ProjectsMixin(JiraClient, SearchOperationsProto):
 
         except Exception as e:
             logger.error(
-                f"Error getting permission scheme for project {project_key}: {str(e)}"
+                f"Error getting permission scheme for project {project_key}: {privacy_safe_exception_detail(e)}"
             )
             return None
 
@@ -319,7 +330,7 @@ class ProjectsMixin(JiraClient, SearchOperationsProto):
 
         except Exception as e:
             logger.error(
-                f"Error getting notification scheme for project {project_key}: {str(e)}"
+                f"Error getting notification scheme for project {project_key}: {privacy_safe_exception_detail(e)}"
             )
             return None
 
@@ -384,7 +395,7 @@ class ProjectsMixin(JiraClient, SearchOperationsProto):
 
         except Exception as e:
             logger.error(
-                f"Error getting issue types for project {project_key}: {str(e)}"
+                f"Error getting issue types for project {project_key}: {privacy_safe_exception_detail(e)}"
             )
             return []
 
@@ -454,7 +465,7 @@ class ProjectsMixin(JiraClient, SearchOperationsProto):
             return fields
         except Exception as e:
             logger.error(
-                f"Error getting create fields for {project_key}/{issue_type_id}: {e}"
+                f"Error getting create fields for {project_key}/{issue_type_id}: {privacy_safe_exception_detail(e)}"
             )
             return []
 
@@ -525,7 +536,9 @@ class ProjectsMixin(JiraClient, SearchOperationsProto):
             return list(merged.values())
 
         except Exception as e:
-            logger.error(f"Error getting fields for project {project_key}: {str(e)}")
+            logger.error(
+                f"Error getting fields for project {project_key}: {privacy_safe_exception_detail(e)}"
+            )
             return []
 
     @single_segment_ids("project_key")
@@ -557,7 +570,7 @@ class ProjectsMixin(JiraClient, SearchOperationsProto):
 
         except Exception as e:
             logger.error(
-                f"Error getting issue count for project {project_key}: {str(e)}"
+                f"Error getting issue count for project {project_key}: {privacy_safe_exception_detail(e)}"
             )
             return 0
 
@@ -583,7 +596,9 @@ class ProjectsMixin(JiraClient, SearchOperationsProto):
             return self.search_issues(jql, start=start, limit=limit)
 
         except Exception as e:
-            logger.error(f"Error getting issues for project {project_key}: {str(e)}")
+            logger.error(
+                f"Error getting issues for project {project_key}: {privacy_safe_exception_detail(e)}"
+            )
             return JiraSearchResult(issues=[], total=0)
 
     def get_project_keys(self) -> list[str]:
@@ -606,7 +621,9 @@ class ProjectsMixin(JiraClient, SearchOperationsProto):
             return project_keys
 
         except Exception as e:
-            logger.error(f"Error getting project keys: {str(e)}")
+            logger.error(
+                f"Error getting project keys: {privacy_safe_exception_detail(e)}"
+            )
             return []
 
     def get_project_leads(self) -> dict[str, str]:
@@ -638,7 +655,9 @@ class ProjectsMixin(JiraClient, SearchOperationsProto):
             return leads
 
         except Exception as e:
-            logger.error(f"Error getting project leads: {str(e)}")
+            logger.error(
+                f"Error getting project leads: {privacy_safe_exception_detail(e)}"
+            )
             return {}
 
     def get_user_accessible_projects(self, username: str) -> list[dict[str, Any]]:
@@ -689,7 +708,7 @@ class ProjectsMixin(JiraClient, SearchOperationsProto):
 
         except Exception as e:
             logger.error(
-                f"Error getting accessible projects for user {username}: {str(e)}"
+                f"Error getting accessible projects for user {username}: {privacy_safe_exception_detail(e)}"
             )
             return []
 

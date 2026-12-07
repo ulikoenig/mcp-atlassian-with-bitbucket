@@ -134,7 +134,7 @@ class EpicsMixin(
                             )
                     except Exception as e:
                         logger.debug(
-                            f"Error analyzing potential Epic Link field: {str(e)}"
+                            f"Error analyzing potential Epic Link field: {privacy_safe_exception_detail(e)}"
                         )
 
             logger.debug(
@@ -142,7 +142,9 @@ class EpicsMixin(
             )
 
         except Exception as e:
-            logger.error(f"Error discovering fields from existing Epic: {str(e)}")
+            logger.error(
+                f"Error discovering fields from existing Epic: {privacy_safe_exception_detail(e)}"
+            )
 
     def prepare_epic_fields(
         self,
@@ -177,7 +179,9 @@ class EpicsMixin(
                         f"Required fields for Epic in project {project_key}: {list(required_fields.keys())}"
                     )
                 except Exception as e:
-                    logger.warning(f"Could not check field requirements: {e}")
+                    logger.warning(
+                        f"Could not check field requirements: {privacy_safe_exception_detail(e)}"
+                    )
 
             # Extract and handle epic_name
             epic_name_field = self._get_epic_name_field_id(field_ids)
@@ -257,7 +261,9 @@ class EpicsMixin(
                 )
 
         except Exception as e:
-            logger.error(f"Error preparing Epic-specific fields: {str(e)}")
+            logger.error(
+                f"Error preparing Epic-specific fields: {privacy_safe_exception_detail(e)}"
+            )
 
     def _get_epic_name_field_id(self, field_ids: dict[str, str]) -> str | None:
         """
@@ -498,7 +504,7 @@ class EpicsMixin(
                     return self.get_issue(issue_key)
                 except Exception as e:
                     logger.info(
-                        f"Couldn't link using parent field: {str(e)}. Trying discovered fields..."
+                        f"Couldn't link using parent field: {privacy_safe_exception_detail(e)}. Trying discovered fields..."
                     )
 
             # Try using the discovered Epic Link field
@@ -516,7 +522,7 @@ class EpicsMixin(
                     return self.get_issue(issue_key)
                 except Exception as e:
                     logger.info(
-                        f"Couldn't link using discovered epic_link field: {str(e)}. Trying fallback methods..."
+                        f"Couldn't link using discovered epic_link field: {privacy_safe_exception_detail(e)}. Trying fallback methods..."
                     )
 
             # Fallback to common custom fields if dynamic discovery didn't work
@@ -544,7 +550,9 @@ class EpicsMixin(
                     self._field_ids_cache.append({"id": field_id, "name": "epic_link"})
                     return self.get_issue(issue_key)
                 except Exception as e:
-                    logger.info(f"Couldn't link using fields {fields}: {str(e)}")
+                    logger.info(
+                        f"Couldn't link using fields {fields}: {privacy_safe_exception_detail(e)}"
+                    )
                     continue
 
             # Method 2: Try to use direct issue linking (relates to, etc.)
@@ -563,7 +571,9 @@ class EpicsMixin(
                 )
                 return self.get_issue(issue_key)
             except Exception as link_error:
-                logger.error(f"Error creating issue link: {str(link_error)}")
+                logger.error(
+                    f"Error creating issue link: {privacy_safe_exception_detail(link_error)}"
+                )
 
             # If we get here, none of our attempts worked
             raise ValueError(
@@ -574,10 +584,14 @@ class EpicsMixin(
             # Re-raise ValueError as is
             raise
         except Exception as e:
-            logger.error(f"Error linking {issue_key} to epic {epic_key}: {str(e)}")
+            logger.error(
+                f"Error linking {issue_key} to epic {epic_key}: {privacy_safe_exception_detail(e)}"
+            )
             # Ensure exception messages follow the expected format for tests
             if "API error" in str(e):
-                raise Exception(f"Error linking issue to epic: {str(e)}")
+                raise Exception(
+                    f"Error linking issue to epic: {privacy_safe_exception_detail(e)}"
+                )
             raise
 
     @single_segment_ids("epic_key")
@@ -665,7 +679,9 @@ class EpicsMixin(
                     raise
                 except Exception as e:
                     # If JQL fails, stick with our previous determination
-                    logger.debug(f"JQL verification failed: {e}")
+                    logger.debug(
+                        f"JQL verification failed: {privacy_safe_exception_detail(e)}"
+                    )
 
                 if not is_epic:
                     error_msg = (
@@ -716,7 +732,7 @@ class EpicsMixin(
                     # Log exception but continue with fallback
                     last_error = e
                     logger.warning(
-                        f"Error searching epic issues with issueFunction: {str(e)}"
+                        f"Error searching epic issues with issueFunction: {privacy_safe_exception_detail(e)}"
                     )
 
             # METHOD 2: Try using parent relationship - common in many Jira setups
@@ -741,7 +757,7 @@ class EpicsMixin(
                 except Exception as parent_error:
                     last_error = parent_error
                     logger.warning(
-                        f"Error with parent relationship approach: {str(parent_error)}"
+                        f"Error with parent relationship approach: {privacy_safe_exception_detail(parent_error)}"
                     )
 
             # METHOD 2b: Epic Link fields found by field TYPE, queried as
@@ -790,7 +806,7 @@ class EpicsMixin(
                 except Exception as e:
                     last_error = e
                     logger.warning(
-                        f"Error using epic link field {epic_link_field}: {str(e)}"
+                        f"Error using epic link field {epic_link_field}: {privacy_safe_exception_detail(e)}"
                     )
 
             # METHOD 4: Try using 'Epic Link' as a textual field name
@@ -814,7 +830,9 @@ class EpicsMixin(
                     raise
                 except Exception as e:
                     last_error = e
-                    logger.warning(f"Error using 'Epic Link' field name: {str(e)}")
+                    logger.warning(
+                        f"Error using 'Epic Link' field name: {privacy_safe_exception_detail(e)}"
+                    )
 
             # METHOD 5: Try using issue links with a specific link type
             if "issueLinks" not in tried_methods:
@@ -847,7 +865,9 @@ class EpicsMixin(
                     raise
                 except Exception as e:
                     last_error = e
-                    logger.warning(f"Error using issue links approach: {str(e)}")
+                    logger.warning(
+                        f"Error using issue links approach: {privacy_safe_exception_detail(e)}"
+                    )
 
             # METHOD 6: Last resort - try each common Epic Link field ID directly
             if "commonFields" not in tried_methods:
@@ -928,8 +948,12 @@ class EpicsMixin(
             raise
         except Exception as e:
             # Wrap other exceptions
-            logger.error(f"Error getting issues for epic {epic_key}: {str(e)}")
-            raise Exception(f"Error getting epic issues: {str(e)}") from e
+            logger.error(
+                f"Error getting issues for epic {epic_key}: {privacy_safe_exception_detail(e)}"
+            )
+            raise Exception(
+                f"Error getting epic issues: {privacy_safe_exception_detail(e)}"
+            ) from e
 
     def _fetch_epic_children(
         self, epic_key: str, max_children: int
@@ -1095,7 +1119,9 @@ class EpicsMixin(
             # operational child-fetch failures become reason: "fetch_failed".
             raise
         except Exception as e:  # noqa: BLE001
-            logger.warning(f"Could not fetch children for epic {epic_key}: {e}")
+            logger.warning(
+                f"Could not fetch children for epic {epic_key}: {privacy_safe_exception_detail(e)}"
+            )
             return {
                 "total_children": None,
                 "by_status": {},
@@ -1301,7 +1327,9 @@ class EpicsMixin(
                             )
                             return field_id
         except Exception as e:
-            logger.warning(f"Error detecting epic link field from issues: {str(e)}")
+            logger.warning(
+                f"Error detecting epic link field from issues: {privacy_safe_exception_detail(e)}"
+            )
 
         # As a last resort, look for any customfield that starts with customfield_
         # and has "epic" in its schema name or description
@@ -1327,7 +1355,7 @@ class EpicsMixin(
                     return field_id
         except Exception as e:
             logger.warning(
-                f"Error during schema inspection for Epic Link field: {str(e)}"
+                f"Error during schema inspection for Epic Link field: {privacy_safe_exception_detail(e)}"
             )
 
         # No Epic Link field found
@@ -1353,7 +1381,9 @@ class EpicsMixin(
             if response and "issues" in response and response["issues"]:
                 return response["issues"]
         except Exception as e:
-            logger.warning(f"Error finding sample epic: {str(e)}")
+            logger.warning(
+                f"Error finding sample epic: {privacy_safe_exception_detail(e)}"
+            )
         return []
 
     def _find_issues_linked_to_epic(self, epic_key: str) -> list[dict]:
@@ -1386,7 +1416,9 @@ class EpicsMixin(
                     # Try next query format
                     continue
         except Exception as e:
-            logger.warning(f"Error finding issues linked to epic {epic_key}: {str(e)}")
+            logger.warning(
+                f"Error finding issues linked to epic {epic_key}: {privacy_safe_exception_detail(e)}"
+            )
         return []
 
     def _get_epic_issues_result_by_jql(
@@ -1490,7 +1522,7 @@ class EpicsMixin(
                 except Exception as update_error:
                     # Log the error but don't raise yet - try alternative approaches
                     logger.warning(
-                        f"Error updating Epic with primary method: {str(update_error)}"
+                        f"Error updating Epic with primary method: {privacy_safe_exception_detail(update_error)}"
                     )
 
                     # Try updating fields one by one as fallback
@@ -1506,7 +1538,7 @@ class EpicsMixin(
                             success = True
                         except Exception as field_error:
                             logger.warning(
-                                f"Failed to update Epic field {field_id}: {str(field_error)}"
+                                f"Failed to update Epic field {field_id}: {privacy_safe_exception_detail(field_error)}"
                             )
 
                     # If even individual updates failed, log but continue
@@ -1522,7 +1554,9 @@ class EpicsMixin(
         except ScopeViolationError:
             raise
         except Exception as e:
-            logger.error(f"Error in update_epic_fields: {str(e)}")
+            logger.error(
+                f"Error in update_epic_fields: {privacy_safe_exception_detail(e)}"
+            )
             # Return the Epic even if the update failed
             return self.get_issue(issue_key)
 

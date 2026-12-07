@@ -20,6 +20,7 @@ from requests.auth import HTTPBasicAuth
 from requests.exceptions import HTTPError
 
 from ..models.jira import ProFormaForm
+from ..privacy.runtime import privacy_safe_exception_detail
 from ..utils.ssrf_adapter import bind_credentials_to_host, mount_ssrf_pinning
 from ..utils.urls import make_ssrf_redirect_hook, path_segment
 from .client import JiraClient
@@ -157,14 +158,14 @@ class FormsApiMixin(JiraClient):
                     return json_response
                 except HTTPError as e:
                     logger.error(
-                        f"HTTP error in Forms API (OAuth): {e} - Response: {e.response.text[:500]}"
+                        f"HTTP error in Forms API (OAuth): {privacy_safe_exception_detail(e)} - Response: {e.response.text[:500]}"
                     )
                     raise handle_forms_http_error(
                         e, "Forms API request", endpoint
                     ) from e
                 except requests.RequestException as e:
                     logger.error(
-                        f"Request error making Forms API request to {endpoint}: {str(e)}"
+                        f"Request error making Forms API request to {endpoint}: {privacy_safe_exception_detail(e)}"
                     )
                     raise
             else:
@@ -204,12 +205,12 @@ class FormsApiMixin(JiraClient):
 
             except HTTPError as e:
                 logger.error(
-                    f"HTTP error in Forms API ({self.config.auth_type}): {e} - Response: {e.response.text[:500]}"
+                    f"HTTP error in Forms API ({self.config.auth_type}): {privacy_safe_exception_detail(e)} - Response: {e.response.text[:500]}"
                 )
                 raise handle_forms_http_error(e, "Forms API request", endpoint) from e
             except requests.RequestException as e:
                 logger.error(
-                    f"Request error making Forms API request to {endpoint}: {str(e)}"
+                    f"Request error making Forms API request to {endpoint}: {privacy_safe_exception_detail(e)}"
                 )
                 raise
 
@@ -246,7 +247,9 @@ class FormsApiMixin(JiraClient):
                     )
                     forms.append(form)
                 except (KeyError, TypeError, ValueError) as e:
-                    logger.error(f"Error parsing form data: {str(e)}")
+                    logger.error(
+                        f"Error parsing form data: {privacy_safe_exception_detail(e)}"
+                    )
                     continue
 
             return forms
@@ -258,7 +261,9 @@ class FormsApiMixin(JiraClient):
             # 404 - no forms found, return empty list
             return []
         except Exception as e:
-            logger.error(f"Error getting forms for issue {issue_key}: {str(e)}")
+            logger.error(
+                f"Error getting forms for issue {issue_key}: {privacy_safe_exception_detail(e)}"
+            )
             raise
 
     def get_form_details(self, issue_key: str, form_id: str) -> ProFormaForm | None:
@@ -290,7 +295,7 @@ class FormsApiMixin(JiraClient):
             return None
         except Exception as e:
             logger.error(
-                f"Error getting form details for {issue_key}/{form_id}: {str(e)}"
+                f"Error getting form details for {issue_key}/{form_id}: {privacy_safe_exception_detail(e)}"
             )
             raise
 
@@ -372,7 +377,9 @@ class FormsApiMixin(JiraClient):
             return response
 
         except Exception as e:
-            logger.error(f"Error updating form {form_id} for {issue_key}: {str(e)}")
+            logger.error(
+                f"Error updating form {form_id} for {issue_key}: {privacy_safe_exception_detail(e)}"
+            )
             raise
 
     def add_form_template(self, issue_key: str, template_id: str) -> dict[str, Any]:
@@ -399,7 +406,9 @@ class FormsApiMixin(JiraClient):
             return response
 
         except Exception as e:
-            logger.error(f"Error adding form template to {issue_key}: {str(e)}")
+            logger.error(
+                f"Error adding form template to {issue_key}: {privacy_safe_exception_detail(e)}"
+            )
             raise
 
     def delete_form(self, issue_key: str, form_id: str) -> None:
@@ -419,7 +428,9 @@ class FormsApiMixin(JiraClient):
             logger.info(f"Successfully deleted form {form_id} from issue {issue_key}")
 
         except Exception as e:
-            logger.error(f"Error deleting form {form_id} from {issue_key}: {str(e)}")
+            logger.error(
+                f"Error deleting form {form_id} from {issue_key}: {privacy_safe_exception_detail(e)}"
+            )
             raise
 
     def get_form_attachments(
@@ -452,5 +463,7 @@ class FormsApiMixin(JiraClient):
             # 404 - no attachments
             return []
         except Exception as e:
-            logger.error(f"Error getting attachments for form {form_id}: {str(e)}")
+            logger.error(
+                f"Error getting attachments for form {form_id}: {privacy_safe_exception_detail(e)}"
+            )
             raise
