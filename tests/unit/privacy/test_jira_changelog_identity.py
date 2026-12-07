@@ -434,3 +434,73 @@ def test_app_field_with_plain_string_schema_is_unknown() -> None:
 
     assert kinds["customfield_7"] == "unknown"
     assert kinds["customfield_8"] == "other"
+
+
+def _kind_of(item: dict[str, Any], fields: list[dict[str, Any]]) -> str | None:
+    from mcp_atlassian_with_bitbucket_and_privacy.models.jira.changelog_identity import (
+        mark_identity_changelogs,
+    )
+    from mcp_atlassian_with_bitbucket_and_privacy.models.jira.common import (
+        JiraChangelog,
+    )
+
+    changelog = JiraChangelog.from_api_response({"id": "1", "items": [item]})
+    mark_identity_changelogs([changelog], field_metadata_identity_kinds(fields))
+    return changelog.items[0].identity_kind
+
+
+_TEXT_FIELD = {
+    "id": "customfield_20001",
+    "name": "Former Owner",
+    "schema": {
+        "type": "string",
+        "custom": "com.atlassian.jira.plugin.system.customfieldtypes:textfield",
+    },
+}
+
+
+def test_item_tied_to_a_text_field_by_name_only_is_not_plain() -> None:
+    item = {
+        "field": "Former Owner",
+        "fieldtype": "custom",
+        "from": "canary-login",
+        "to": "canary-login2",
+        "fromString": "Canary Person",
+        "toString": "Canary Person Two",
+    }
+
+    assert _kind_of(item, [_TEXT_FIELD]) == "unknown"
+    assert "Canary Person" not in json.dumps(_transform(_marked(item)))
+
+
+def test_item_whose_field_id_left_the_metadata_is_not_plain() -> None:
+    item = {
+        "field": "Former Owner",
+        "fieldId": "customfield_99999",
+        "fieldtype": "custom",
+        "fromString": "Canary Person",
+    }
+
+    assert _kind_of(item, [_TEXT_FIELD]) == "unknown"
+
+
+def test_item_matched_by_field_id_to_a_text_field_stays_plain() -> None:
+    item = {
+        "field": "Former Owner",
+        "fieldId": "customfield_20001",
+        "fieldtype": "custom",
+        "fromString": "old text",
+    }
+
+    assert _kind_of(item, [_TEXT_FIELD]) == "other"
+
+
+def test_system_field_matched_by_name_stays_plain() -> None:
+    item = {"field": "Status", "fieldtype": "jira", "fromString": "Open"}
+    fields = [{"id": "status", "name": "Status", "schema": {"type": "status"}}]
+
+    assert _kind_of(item, fields) == "other"
+
+
+def _marked(item: dict[str, Any]) -> dict[str, Any]:
+    return {**item, "_identity_kind": "unknown"}
