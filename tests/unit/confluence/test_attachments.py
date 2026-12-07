@@ -71,6 +71,14 @@ from mcp_atlassian_with_bitbucket_and_privacy.utils.oauth import (
 #      - Empty results
 
 
+def _content_is(mixin, content_type: str) -> None:
+    """Make the v1 content lookup report ``content_type`` for any ID."""
+    response = Mock()
+    response.raise_for_status.return_value = None
+    response.json.return_value = {"type": content_type}
+    mixin.confluence._session.get.return_value = response
+
+
 class TestAttachmentsMixin:
     """Tests for the AttachmentsMixin class."""
 
@@ -1666,6 +1674,7 @@ class TestAttachmentsMixin:
         """Test successful deletion using v1 API (non-OAuth)."""
         # Ensure non-OAuth (v1 path)
         attachments_mixin.config.auth_type = "basic"
+        _content_is(attachments_mixin, "attachment")
 
         # Mock the session delete call
         mock_response = Mock()
@@ -1684,6 +1693,7 @@ class TestAttachmentsMixin:
     def _capture_delete_url(self, attachments_mixin, config_url: str) -> str:
         """Run a v1 delete with the given config URL and return the request URL."""
         attachments_mixin.config.auth_type = "basic"  # force v1 path
+        _content_is(attachments_mixin, "attachment")
         attachments_mixin.config.url = config_url
 
         mock_response = Mock()
@@ -1759,6 +1769,7 @@ class TestAttachmentsMixin:
         """Test deletion fails with HTTP error using v1 API."""
         # Ensure non-OAuth (v1 path)
         attachments_mixin.config.auth_type = "basic"
+        _content_is(attachments_mixin, "attachment")
 
         # Mock session delete to raise HTTPError
         mock_response = Mock()
@@ -1802,6 +1813,7 @@ class TestAttachmentsMixin:
         """Test deletion handles network errors gracefully."""
         # Ensure non-OAuth (v1 path)
         attachments_mixin.config.auth_type = "basic"
+        _content_is(attachments_mixin, "attachment")
 
         # Mock session delete to raise connection error
         attachments_mixin.confluence._session.delete.side_effect = Exception(
@@ -1814,6 +1826,20 @@ class TestAttachmentsMixin:
         # Assertions
         assert result["success"] is False
         assert "Connection timeout" in result["error"]
+
+    @pytest.mark.parametrize("other", ["page", "blogpost", "comment"])
+    def test_delete_attachment_v1_refuses_other_content_types(
+        self, attachments_mixin: AttachmentsMixin, other: str
+    ):
+        """An ID of a page, blog post or comment is never deleted here."""
+        attachments_mixin.config.auth_type = "basic"
+        _content_is(attachments_mixin, other)
+
+        result = attachments_mixin.delete_attachment("123")
+
+        assert result["success"] is False
+        assert "not an attachment" in result["error"]
+        attachments_mixin.confluence._session.delete.assert_not_called()
 
 
 class TestDownloadAttachmentServerTool:
