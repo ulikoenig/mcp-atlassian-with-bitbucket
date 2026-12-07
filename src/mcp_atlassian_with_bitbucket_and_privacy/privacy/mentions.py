@@ -10,6 +10,7 @@ adapter and the text preprocessors (and later ADF or HTML mention handling).
 
 from __future__ import annotations
 
+import html
 import json
 import re
 from collections.abc import Callable, Iterable
@@ -410,6 +411,12 @@ def protect_mailto_links(text: str) -> str:
     Returns:
         The text without any mail link target.
     """
+    if "&" in text and not _MAILTO_PATTERN.search(text):
+        # A scheme written with character references (``&#109;ailto:``) is
+        # the same link once a browser or Markdown renderer reads it.
+        decoded = html.unescape(text)
+        if decoded != text and _MAILTO_PATTERN.search(decoded):
+            text = decoded
     if not _MAILTO_PATTERN.search(text):
         return text
     parts: list[str] = []
