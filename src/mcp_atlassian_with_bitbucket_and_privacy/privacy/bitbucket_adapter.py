@@ -9,6 +9,7 @@ from datetime import datetime
 from pathlib import PurePosixPath, PureWindowsPath
 from typing import Any
 
+from ..utils.url_redaction import scrub_url_userinfo
 from .alias_roundtrip import AliasRoundtripRegistry
 from .bitbucket_scrub import (
     PERSONAL_PROJECT_NAME_PLACEHOLDER,
@@ -115,6 +116,17 @@ _FULL_NAME_KEYS = frozenset({"full_name", "fullName"})
 _KEY_PREFIX = re.compile(r"^(?:~|%7e)", re.IGNORECASE)
 
 
+def _strip_url_userinfo(value: Any) -> Any:
+    """Return a copy of ``value`` whose URL strings carry no userinfo."""
+    if isinstance(value, str):
+        return scrub_url_userinfo(value) if "://" in value and "@" in value else value
+    if isinstance(value, list):
+        return [_strip_url_userinfo(item) for item in value]
+    if isinstance(value, dict):
+        return {key: _strip_url_userinfo(item) for key, item in value.items()}
+    return value
+
+
 def _strip_tilde(key: Any) -> str:
     """Return the login part of a personal project key (``~login``)."""
     return _KEY_PREFIX.sub("", key.strip()) if isinstance(key, str) else ""
@@ -159,9 +171,11 @@ class BitbucketIdentityAdapter:
         result = self._walk(value, current_identity=current_identity)
         scrub = IdentityScrub()
         self._collect_personal(value, scrub, current_identity=current_identity)
-        if not scrub:
-            return result
-        return self._scrub(result, scrub)
+        if scrub:
+            result = self._scrub(result, scrub)
+        # A clone link carries the caller's login as ``<login>@`` whether or
+        # not anything was collected, so the userinfo goes in every response.
+        return _strip_url_userinfo(result)
 
     def _walk(
         self,
