@@ -30,6 +30,7 @@ from urllib.parse import unquote, urlparse, urlsplit
 
 from requests import PreparedRequest, Request, Session
 from requests.adapters import HTTPAdapter
+from requests.utils import select_proxy
 from urllib3.connection import HTTPConnection, HTTPSConnection
 from urllib3.connectionpool import HTTPConnectionPool, HTTPSConnectionPool
 from urllib3.exceptions import NewConnectionError
@@ -336,6 +337,12 @@ class SsrfPinningAdapter(HTTPAdapter):
             cert = None
         if proxies and not is_operator_trusted_url(url, self._trusted_origins):
             proxies = {}
+        if not select_proxy(url, proxies or {}):
+            # The request goes out without a proxy (untrusted destination or a
+            # NO_PROXY bypass, also after a redirect: requests rebuilds this
+            # header from the proxy URL), so the proxy credential must not
+            # travel to the origin server, even when that is the service origin.
+            request.headers.pop("Proxy-Authorization", None)
         if verify is False and url_origin(url) not in self._credential_origins:
             # *_SSL_VERIFY=false is for this session's own service origin
             # (exact scheme, host and port). Other service URLs, other hosts
