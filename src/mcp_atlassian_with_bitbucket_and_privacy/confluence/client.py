@@ -22,7 +22,7 @@ from ..utils.oauth import configure_oauth_session
 from ..utils.proxy import apply_proxy_configuration
 from ..utils.ssl import configure_ssl_verification
 from ..utils.ssrf_adapter import bind_credentials_to_host, mount_ssrf_pinning
-from ..utils.urls import make_ssrf_redirect_hook
+from ..utils.urls import make_ssrf_redirect_hook, path_segment
 from ..utils.user_agent import get_default_user_agent
 from .config import ConfluenceConfig
 
@@ -286,6 +286,31 @@ class ConfluenceClient:
         if self.config.is_cloud and not base_url.endswith("/wiki"):
             base_url = f"{base_url}/wiki"
         return base_url
+
+    def _require_content_type(
+        self, content_id: str, allowed: frozenset[str], tool_label: str
+    ) -> None:
+        """Refuse a delete of content whose type the tool is not meant for.
+
+        The v1 content endpoint deletes pages, blog posts, comments and
+        attachments alike, so the type behind the ID is read first.
+
+        Args:
+            content_id: ID the caller supplied.
+            allowed: Content types the tool may delete.
+            tool_label: Name of the content kind, for the error message.
+
+        Raises:
+            ValueError: The ID addresses content of another type.
+        """
+        url = f"{self._v1_rest_base_url()}/rest/api/content/{path_segment(content_id)}"
+        response = self.confluence._session.get(url)
+        response.raise_for_status()
+        data = response.json()
+        content_type = data.get("type") if isinstance(data, dict) else None
+        if content_type not in allowed:
+            msg = f"ID {content_id} is not {tool_label}; nothing was deleted"
+            raise ValueError(msg)
 
     def _validate_authentication(self) -> None:
         """Validate authentication by making a simple API call."""

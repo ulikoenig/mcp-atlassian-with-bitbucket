@@ -1599,6 +1599,9 @@ class PagesMixin(ConfluenceClient):
                 logger.debug(
                     f"Using v1 API for token/basic authentication to delete page '{page_id}'"
                 )
+                self._require_content_type(
+                    page_id, frozenset({"page", "blogpost"}), "a page"
+                )
                 response = self.confluence.remove_page(page_id=page_id)
 
                 # The Atlassian library's remove_page returns the raw response from

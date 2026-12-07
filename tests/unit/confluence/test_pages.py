@@ -13,6 +13,14 @@ from mcp_atlassian_with_bitbucket_and_privacy.confluence.utils import (
 from mcp_atlassian_with_bitbucket_and_privacy.models.confluence import ConfluencePage
 
 
+def _content_is(mixin, content_type: str) -> None:
+    """Make the v1 content lookup report ``content_type`` for any ID."""
+    response = MagicMock()
+    response.raise_for_status.return_value = None
+    response.json.return_value = {"type": content_type}
+    mixin.confluence._session.get.return_value = response
+
+
 class TestPagesMixin:
     """Tests for the PagesMixin class."""
 
@@ -782,6 +790,7 @@ class TestPagesMixin:
         """Test successfully deleting a page."""
         # Arrange
         page_id = "987654321"
+        _content_is(pages_mixin, "page")
         pages_mixin.confluence.remove_page.return_value = True
 
         # Act
@@ -795,11 +804,22 @@ class TestPagesMixin:
         """Test error handling when deleting a page."""
         # Arrange
         page_id = "987654321"
+        _content_is(pages_mixin, "page")
         pages_mixin.confluence.remove_page.side_effect = Exception("API Error")
 
         # Act/Assert
         with pytest.raises(Exception, match="Failed to delete page"):
             pages_mixin.delete_page(page_id)
+
+    @pytest.mark.parametrize("other", ["attachment", "comment"])
+    def test_delete_page_refuses_other_content_types(self, pages_mixin, other):
+        """An attachment or comment ID is never deleted by the page tool."""
+        _content_is(pages_mixin, other)
+
+        with pytest.raises(Exception, match="Failed to delete page"):
+            pages_mixin.delete_page("987654321")
+
+        pages_mixin.confluence.remove_page.assert_not_called()
 
     def test_get_page_children_success(self, pages_mixin):
         """Test successfully getting child pages and folders."""

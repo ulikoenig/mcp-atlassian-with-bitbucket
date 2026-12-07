@@ -442,6 +442,9 @@ def _confluence_router(method: str, path: str) -> Any:
                 "version": {"number": 1},
                 "body": {"storage": {"value": "<p>x</p>"}},
             }
+    if method == "GET" and path.endswith("/rest/api/content/123456"):
+        # The type lookup that precedes a v1 delete.
+        return {"id": "123456", "type": "page"}
     if path.endswith("/api/v2/spaces/1"):
         return {"id": "1", "key": "ALLOWED"}
     if path.endswith("/api/v2/spaces/2"):
