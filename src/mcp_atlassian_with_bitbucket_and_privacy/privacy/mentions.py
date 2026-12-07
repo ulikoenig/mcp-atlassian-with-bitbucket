@@ -28,6 +28,29 @@ USER_PROFILE_URL = re.compile(
 )
 
 
+_JIRA_PROFILE_PREFIX = re.compile(r"secure/viewprofile\.jspa\?")
+_JIRA_PROFILE_PREFIX_ANY_CASE = re.compile(_JIRA_PROFILE_PREFIX.pattern, re.IGNORECASE)
+
+
+def jira_profile_login(url: str, *, ignore_case: bool = False) -> str | None:
+    """Return the raw ``name`` parameter of a Jira ``viewprofile.jspa`` URL.
+
+    The query of the first profile prefix is read once and split on ``&``, so
+    the time is linear in the URL length however often the prefix repeats. The
+    last ``name=`` parameter wins, as in the pattern this replaces.
+    """
+    prefix = _JIRA_PROFILE_PREFIX_ANY_CASE if ignore_case else _JIRA_PROFILE_PREFIX
+    match = prefix.search(url)
+    if match is None:
+        return None
+    query = url[match.end() :].partition("#")[0]
+    for param in reversed(query.split("&")):
+        key, sep, value = param.partition("=")
+        if sep and value and (key.casefold() if ignore_case else key) == "name":
+            return value
+    return None
+
+
 def is_user_profile_url(value: Any) -> bool:
     """Tell whether a value is a string that is a user profile page URL."""
     return isinstance(value, str) and bool(
