@@ -237,6 +237,43 @@ class TestUnsafePathReason:
 
         assert unsafe_path_reason(raw, frozenset({"c:"}), windows=True) is None
 
+    @pytest.mark.parametrize(
+        "raw",
+        [
+            "NUL",
+            "nul.txt",
+            "sub/CON",
+            "sub\\aux.log",
+            "COM1",
+            "lpt9.x",
+            "C:/base/PRN",
+            "NUL .txt",
+            "COM¹",
+        ],
+    )
+    def test_reserved_device_names_refused_on_windows(self, raw: str) -> None:
+        from mcp_atlassian_with_bitbucket_and_privacy.utils.io import (
+            unsafe_path_reason,
+        )
+
+        reason = unsafe_path_reason(raw, frozenset({"c:"}), windows=True)
+        assert reason == "reserved device name"
+
+    @pytest.mark.parametrize("raw", ["console.txt", "nullable", "com10", "a/lpt.txt"])
+    def test_names_that_only_resemble_devices_pass(self, raw: str) -> None:
+        from mcp_atlassian_with_bitbucket_and_privacy.utils.io import (
+            unsafe_path_reason,
+        )
+
+        assert unsafe_path_reason(raw, frozenset({"c:"}), windows=True) is None
+
+    def test_reserved_device_names_are_ordinary_names_on_posix(self) -> None:
+        from mcp_atlassian_with_bitbucket_and_privacy.utils.io import (
+            unsafe_path_reason,
+        )
+
+        assert unsafe_path_reason("nul", frozenset(), windows=False) is None
+
     def test_unc_root_allows_its_own_share_only(self) -> None:
         from mcp_atlassian_with_bitbucket_and_privacy.utils.io import (
             unsafe_path_reason,
