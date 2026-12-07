@@ -8,6 +8,7 @@ from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from ..models.jira import JiraAttachment
+from ..privacy.runtime import privacy_safe_exception_detail
 from ..utils.io import (
     get_file_root,
     is_in_cwd_root,
@@ -540,7 +541,7 @@ class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
                 }
 
         except Exception as e:
-            error_msg = str(e)
+            error_msg = privacy_safe_exception_detail(e)
             logger.error(f"Error uploading attachment: {error_msg}")
             return {"success": False, "error": error_msg}
 
@@ -671,7 +672,7 @@ class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
             }
 
         except Exception as e:
-            error_msg = str(e)
+            error_msg = privacy_safe_exception_detail(e)
             logger.error(f"Error uploading attachment from content: {error_msg}")
             return {"success": False, "error": error_msg}
 

@@ -29,6 +29,7 @@ from typing import Any
 from requests.exceptions import HTTPError
 
 from ..models.jira.adf import adf_to_text, merge_adf_with_preserved_media
+from ..privacy.runtime import privacy_safe_exception_detail
 from ..utils import parse_date
 from ..utils.urls import (
     ensure_single_segment_id,
@@ -172,8 +173,12 @@ class CommentsMixin(JiraClient):
 
             return processed_comments
         except Exception as e:
-            logger.error(f"Error getting comments for issue {issue_key}: {str(e)}")
-            raise Exception(f"Error getting comments: {str(e)}") from e
+            logger.error(
+                f"Error getting comments for issue {issue_key}: {privacy_safe_exception_detail(e)}"
+            )
+            raise Exception(
+                f"Error getting comments: {privacy_safe_exception_detail(e)}"
+            ) from e
 
     def _is_servicedesk_request(self, issue_key: str) -> bool:
         """Check whether an issue is a JSM customer request.
@@ -226,13 +231,13 @@ class CommentsMixin(JiraClient):
                 return False
             logger.warning(
                 f"Could not establish whether {issue_key} is a JSM customer "
-                f"request; treating it as one (fail closed): {exc}"
+                f"request; treating it as one (fail closed): {privacy_safe_exception_detail(exc)}"
             )
             return True
         except Exception as exc:
             logger.warning(
                 f"Could not establish whether {issue_key} is a JSM customer "
-                f"request; treating it as one (fail closed): {exc}"
+                f"request; treating it as one (fail closed): {privacy_safe_exception_detail(exc)}"
             )
             return True
 
@@ -330,7 +335,7 @@ class CommentsMixin(JiraClient):
             raise Exception(
                 f"Could not verify the visibility of comment {comment_id} "
                 f"on {issue_key} via the ServiceDesk API (required because "
-                f"{issue_key} is in an internal-only project): {e}"
+                f"{issue_key} is in an internal-only project): {privacy_safe_exception_detail(e)}"
             ) from e
 
     def _ensure_comment_on_issue(self, issue_key: str, comment_id: str) -> None:
@@ -356,7 +361,9 @@ class CommentsMixin(JiraClient):
             owner = re.search(r"/issue/([^/]+)/comment/", str(comment["self"]))
             issue_refs = {str(issue.get("id")), str(issue.get("key"))}
         except Exception as e:  # noqa: BLE001 - any failure refuses the edit
-            logger.warning(f"Could not resolve comment {comment_id!r}: {e}")
+            logger.warning(
+                f"Could not resolve comment {comment_id!r}: {privacy_safe_exception_detail(e)}"
+            )
             raise not_found from None
         if owner is None or owner.group(1) not in issue_refs:
             raise not_found
@@ -516,8 +523,12 @@ class CommentsMixin(JiraClient):
                 "author": result.get("author", {}).get("displayName", "Unknown"),
             }
         except Exception as e:
-            logger.error(f"Error adding comment to issue {issue_key}: {str(e)}")
-            raise Exception(f"Error adding comment: {str(e)}") from e
+            logger.error(
+                f"Error adding comment to issue {issue_key}: {privacy_safe_exception_detail(e)}"
+            )
+            raise Exception(
+                f"Error adding comment: {privacy_safe_exception_detail(e)}"
+            ) from e
 
     def _add_servicedesk_comment(
         self,
@@ -589,10 +600,10 @@ class CommentsMixin(JiraClient):
                 "public": response.get("public", public),
             }
         except Exception as e:
-            error_msg = str(e)
+            error_msg = privacy_safe_exception_detail(e)
             # Prefer the status carried on the exception. Matching on the
             # message alone misses a status whose response body is empty:
-            # str(e) is then "", and the caller gets the generic message
+            # privacy_safe_exception_detail(e) is then "", and the caller gets the generic message
             # below with nothing after the colon.
             status = _http_status(e)
             if status == 403 or "403" in error_msg or "forbidden" in error_msg.lower():
@@ -724,6 +735,8 @@ class CommentsMixin(JiraClient):
             }
         except Exception as e:
             logger.error(
-                f"Error editing comment {comment_id} on issue {issue_key}: {str(e)}"
+                f"Error editing comment {comment_id} on issue {issue_key}: {privacy_safe_exception_detail(e)}"
             )
-            raise Exception(f"Error editing comment: {str(e)}") from e
+            raise Exception(
+                f"Error editing comment: {privacy_safe_exception_detail(e)}"
+            ) from e

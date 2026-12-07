@@ -6,6 +6,7 @@ from typing import Any
 
 from ..models import JiraWorklog
 from ..models.jira.adf import adf_to_text
+from ..privacy.runtime import privacy_safe_exception_detail
 from ..utils import parse_date
 from ..utils.truncation import mark_truncated
 from ..utils.urls import path_segment, single_segment_ids
@@ -113,7 +114,7 @@ class WorklogMixin(JiraClient):
                 except Exception as e:  # noqa: BLE001 - Intentional fallback with logging
                     logger.error(
                         f"Failed to update original estimate for issue {issue_key}: "
-                        f"{str(e)}"
+                        f"{privacy_safe_exception_detail(e)}"
                     )
                     # Continue with worklog creation even if estimate update fails
 
@@ -168,8 +169,12 @@ class WorklogMixin(JiraClient):
                 "remaining_estimate_updated": remaining_estimate_updated,
             }
         except Exception as e:
-            logger.error(f"Error adding worklog to issue {issue_key}: {str(e)}")
-            raise Exception(f"Error adding worklog: {str(e)}") from e
+            logger.error(
+                f"Error adding worklog to issue {issue_key}: {privacy_safe_exception_detail(e)}"
+            )
+            raise Exception(
+                f"Error adding worklog: {privacy_safe_exception_detail(e)}"
+            ) from e
 
     @single_segment_ids("issue_key")
     def get_worklog(self, issue_key: str) -> dict[str, Any]:
@@ -185,7 +190,9 @@ class WorklogMixin(JiraClient):
         try:
             return self.jira.worklog(issue_key)  # type: ignore[attr-defined]
         except Exception as e:
-            logger.warning(f"Error getting worklog for {issue_key}: {e}")
+            logger.warning(
+                f"Error getting worklog for {issue_key}: {privacy_safe_exception_detail(e)}"
+            )
             return {"worklogs": []}
 
     @single_segment_ids("issue_key")
@@ -273,5 +280,9 @@ class WorklogMixin(JiraClient):
 
             return worklogs
         except Exception as e:
-            logger.error(f"Error getting worklogs for issue {issue_key}: {str(e)}")
-            raise Exception(f"Error getting worklogs: {str(e)}") from e
+            logger.error(
+                f"Error getting worklogs for issue {issue_key}: {privacy_safe_exception_detail(e)}"
+            )
+            raise Exception(
+                f"Error getting worklogs: {privacy_safe_exception_detail(e)}"
+            ) from e

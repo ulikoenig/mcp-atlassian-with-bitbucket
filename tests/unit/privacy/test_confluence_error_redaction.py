@@ -282,6 +282,10 @@ async def test_delete_attachment_failure_is_reduced_only_under_privacy(
     *, privacy: bool
 ) -> None:
     fetcher = _attachments_fetcher()
+    # The type lookup that precedes a v1 delete names an attachment.
+    fetcher.confluence._session.get.return_value.json.return_value = {
+        "type": "attachment"
+    }
     fetcher.confluence._session.delete.side_effect = RuntimeError(_CANARY)
 
     result = await _call_with_privacy_runtime(

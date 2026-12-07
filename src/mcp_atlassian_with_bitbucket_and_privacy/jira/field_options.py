@@ -3,6 +3,7 @@
 import logging
 
 from ..models.jira.field_option import FieldContext, FieldOption
+from ..privacy.runtime import privacy_safe_exception_detail
 from ..utils.urls import path_segment
 from .client import JiraClient
 
@@ -49,7 +50,9 @@ class FieldOptionsMixin(JiraClient):
                 if isinstance(ctx, dict)
             ]
         except Exception as e:
-            logger.error(f"Error getting field contexts for {field_id}: {e}")
+            logger.error(
+                f"Error getting field contexts for {field_id}: {privacy_safe_exception_detail(e)}"
+            )
             return []
 
     def get_field_options(
@@ -139,7 +142,7 @@ class FieldOptionsMixin(JiraClient):
 
             except Exception as e:
                 logger.error(
-                    f"Error getting options for {field_id} context {context_id}: {e}"
+                    f"Error getting options for {field_id} context {context_id}: {privacy_safe_exception_detail(e)}"
                 )
                 break
 
@@ -233,5 +236,7 @@ class FieldOptionsMixin(JiraClient):
         except ValueError:
             raise
         except Exception as e:
-            logger.error(f"Error getting options for {field_id} via createmeta: {e}")
+            logger.error(
+                f"Error getting options for {field_id} via createmeta: {privacy_safe_exception_detail(e)}"
+            )
             return []

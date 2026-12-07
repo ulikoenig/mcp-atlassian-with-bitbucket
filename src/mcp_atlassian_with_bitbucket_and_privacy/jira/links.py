@@ -6,6 +6,7 @@ from typing import Any
 from requests.exceptions import HTTPError
 
 from ..models.jira import JiraIssueLinkType
+from ..privacy.runtime import privacy_safe_exception_detail
 from ..utils.decorators import handle_auth_errors
 from ..utils.urls import path_segment
 from .client import JiraClient
@@ -48,7 +49,7 @@ class LinksMixin(JiraClient):
         except HTTPError:
             raise  # let decorator handle auth errors
         except Exception as e:
-            error_msg = str(e)
+            error_msg = privacy_safe_exception_detail(e)
             logger.error(
                 f"Error getting issue link types: {error_msg}",
                 exc_info=True,
@@ -150,7 +151,7 @@ class LinksMixin(JiraClient):
         except HTTPError:
             raise  # let decorator handle auth errors
         except Exception as e:
-            error_msg = str(e)
+            error_msg = privacy_safe_exception_detail(e)
             logger.error(
                 f"Error creating issue link: {error_msg}",
                 exc_info=True,
@@ -218,7 +219,7 @@ class LinksMixin(JiraClient):
         except HTTPError:
             raise  # let decorator handle auth errors
         except Exception as e:
-            error_msg = str(e)
+            error_msg = privacy_safe_exception_detail(e)
             logger.error(
                 f"Error creating remote issue link: {error_msg}",
                 exc_info=True,
@@ -252,7 +253,7 @@ class LinksMixin(JiraClient):
         except HTTPError:
             raise  # let decorator handle auth errors
         except Exception as e:
-            error_msg = str(e)
+            error_msg = privacy_safe_exception_detail(e)
             logger.error(
                 f"Error getting remote links for {issue_key}: {error_msg}",
                 exc_info=True,
@@ -296,7 +297,7 @@ class LinksMixin(JiraClient):
         except HTTPError:
             raise  # let decorator handle auth errors
         except Exception as e:
-            error_msg = str(e)
+            error_msg = privacy_safe_exception_detail(e)
             logger.error(
                 f"Error removing issue link: {error_msg}",
                 exc_info=True,

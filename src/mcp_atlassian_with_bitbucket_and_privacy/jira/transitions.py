@@ -6,6 +6,7 @@ from typing import Any
 from requests.exceptions import HTTPError
 
 from ..models import JiraIssue, JiraTransition
+from ..privacy.runtime import privacy_safe_exception_detail
 from ..utils.decorators import handle_auth_errors
 from ..utils.urls import path_segment, single_segment_ids
 from .protocols import IssueOperationsProto, UsersOperationsProto
@@ -119,9 +120,11 @@ class TransitionsMixin(ScopeMixin, IssueOperationsProto, UsersOperationsProto):
         except HTTPError:
             raise  # let decorator handle auth errors
         except Exception as e:
-            error_msg = f"Error getting transitions for {issue_key}: {str(e)}"
+            error_msg = f"Error getting transitions for {issue_key}: {privacy_safe_exception_detail(e)}"
             logger.error(error_msg)
-            raise Exception(f"Error getting transitions: {str(e)}") from e
+            raise Exception(
+                f"Error getting transitions: {privacy_safe_exception_detail(e)}"
+            ) from e
 
     @staticmethod
     def _extract_required_fields(
@@ -370,7 +373,9 @@ class TransitionsMixin(ScopeMixin, IssueOperationsProto, UsersOperationsProto):
             # Return the updated issue
             return self.get_issue(issue_key)
         except ValueError as e:
-            logger.error(f"Value error transitioning issue {issue_key}: {str(e)}")
+            logger.error(
+                f"Value error transitioning issue {issue_key}: {privacy_safe_exception_detail(e)}"
+            )
             raise
         except HTTPError:
             raise  # let decorator handle auth errors
@@ -378,7 +383,7 @@ class TransitionsMixin(ScopeMixin, IssueOperationsProto, UsersOperationsProto):
             error_msg = (
                 f"Error transitioning issue {issue_key}"
                 f" with transition ID"
-                f" {transition_id}: {str(e)}"
+                f" {transition_id}: {privacy_safe_exception_detail(e)}"
             )
             logger.error(error_msg)
             raise ValueError(error_msg) from e
@@ -475,7 +480,7 @@ class TransitionsMixin(ScopeMixin, IssueOperationsProto, UsersOperationsProto):
             else:
                 return str_value
         except Exception as e:
-            msg = f"Failed to convert transition_id: {str(e)}"
+            msg = f"Failed to convert transition_id: {privacy_safe_exception_detail(e)}"
             logger.error(msg)
             raise ValueError(msg) from e
 
@@ -502,7 +507,7 @@ class TransitionsMixin(ScopeMixin, IssueOperationsProto, UsersOperationsProto):
                     account_id = self._get_account_id(value)
                     sanitized_fields[key] = {"accountId": account_id}
                 except Exception as e:  # noqa: BLE001 - Intentional fallback with logging
-                    error_msg = f"Could not resolve assignee '{value}': {str(e)}"
+                    error_msg = f"Could not resolve assignee '{value}': {privacy_safe_exception_detail(e)}"
                     logger.warning(error_msg)
                     # Skip this field
                     continue
