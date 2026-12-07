@@ -649,6 +649,12 @@ def _get_header_pat_network_config(
             urlparse(url).hostname or "<no host>",
         )
         settings["ssl_verify"] = True
+    if not is_operator_trusted_url(url, own_origins):
+        # The operator's proxy URLs may carry credentials; a session for a
+        # caller-chosen host connects directly and must not hold them.
+        for key in ("http_proxy", "https_proxy", "socks_proxy"):
+            settings[key] = None
+        settings["proxy_wpad_enable"] = False
     return settings
 
 
