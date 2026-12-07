@@ -135,6 +135,11 @@ class UpstreamCallAborted(Exception):  # noqa: N818 - public name reads as an ev
 _STOP_POLL_SECONDS = 0.05
 
 
+#: Ceiling of all response bytes one call may read, as a multiple of the
+#: per-response limit.
+CALL_BYTES_FACTOR = 4
+
+
 class CallBudget:
     """Wall-clock budget of one offloaded fetcher call.
 
@@ -151,6 +156,30 @@ class CallBudget:
         self._aborted = threading.Event()
         self._lock = threading.Lock()
         self._conns: set[Any] = set()
+        self._bytes_read = 0
+
+    def add_bytes(self, count: int) -> None:
+        """Count decoded response bytes read by this call.
+
+        ``ATLASSIAN_MAX_RESPONSE_BYTES`` bounds each response. A call that
+        pages through an upstream reads many responses, so the sum is bounded
+        too, at a small fixed multiple of the per-response limit.
+
+        Raises:
+            ResponseTooLargeError: The call read more than the ceiling.
+        """
+        limit = max_response_bytes()
+        if not limit:
+            return
+        with self._lock:
+            self._bytes_read += count
+            total = self._bytes_read
+        if total > limit * CALL_BYTES_FACTOR:
+            raise ResponseTooLargeError(
+                "Upstream responses of one call passed "
+                f"{CALL_BYTES_FACTOR} times the {limit} byte response limit "
+                "(set ATLASSIAN_MAX_RESPONSE_BYTES to change it)"
+            )
 
     @property
     def aborted(self) -> bool:
@@ -1121,6 +1150,12 @@ def _limit_body(response: Any, limit: int) -> None:
         seen += len(data)
         if seen > limit:
             refuse(_too_large_message(limit))
+        budget = current_call_budget()
+        if budget is not None:
+            try:
+                budget.add_bytes(len(data))
+            except ResponseTooLargeError as error:
+                refuse(str(error))
         return data
 
     def limited_read(

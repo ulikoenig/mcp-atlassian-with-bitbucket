@@ -10,6 +10,9 @@ from ..utils.urls import path_segment, single_segment_ids
 from .client import JiraClient
 from .protocols import SearchOperationsProto
 
+# A createmeta read follows at most this many pages, whatever the upstream says
+_MAX_CREATEMETA_PAGES = 100
+
 logger = logging.getLogger("mcp-jira")
 
 
@@ -336,7 +339,7 @@ class ProjectsMixin(JiraClient, SearchOperationsProto):
             start_at = 0
             page_size = 50
 
-            while True:
+            for _page_number in range(_MAX_CREATEMETA_PAGES):
                 meta = self.jira.issue_createmeta_issuetypes(
                     project=project_key,
                     start=start_at,
@@ -407,7 +410,7 @@ class ProjectsMixin(JiraClient, SearchOperationsProto):
             start_at = 0
             page_size = 50
 
-            while True:
+            for _page_number in range(_MAX_CREATEMETA_PAGES):
                 meta = self.jira.issue_createmeta_fieldtypes(
                     project=path_segment(project_key),
                     issue_type_id=path_segment(issue_type_id),
@@ -482,7 +485,7 @@ class ProjectsMixin(JiraClient, SearchOperationsProto):
                 if not it_id:
                     continue
                 start_at = 0
-                while True:
+                for _page_number in range(_MAX_CREATEMETA_PAGES):
                     meta = self.jira.issue_createmeta_fieldtypes(
                         project=project_key,
                         issue_type_id=it_id,

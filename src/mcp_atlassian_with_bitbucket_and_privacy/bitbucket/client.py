@@ -56,7 +56,7 @@ _DIFF_DIR_NAME = "bitbucket-diffs"
 _DIFF_MAX_AGE_SECONDS = 24 * 60 * 60
 _DIFF_CREATE_ATTEMPTS = 5
 
-# Cloud pagination follows at most this many pages per call
+# Pagination follows at most this many pages per call
 _MAX_PAGES = 100
 
 # Server/DC search returns at most this many hits per request
@@ -530,7 +530,9 @@ class BitbucketClient:
             params.setdefault("limit", min(max_results, 25))
             start = params.get("start", 0)
 
-            while len(results) < max_results:
+            pages = 0
+            while len(results) < max_results and pages < _MAX_PAGES:
+                pages += 1
                 params["start"] = start
                 data = self._request("GET", path, params=params, base_url=base_url)
 
@@ -543,7 +545,10 @@ class BitbucketClient:
                 if data.get("isLastPage", True):
                     break
 
-                start = data.get("nextPageStart", start + len(values))
+                next_start = data.get("nextPageStart", start + len(values))
+                if not isinstance(next_start, int) or next_start <= start:
+                    break
+                start = next_start
 
         return results[:max_results]
 
@@ -2732,7 +2737,9 @@ class BitbucketClient:
 
         results: list[dict[str, Any]] = []
         start = 0
-        while len(results) < max_results:
+        pages = 0
+        while len(results) < max_results and pages < _MAX_PAGES:
+            pages += 1
             payload = {
                 "query": search_query,
                 "entities": {
@@ -2760,7 +2767,7 @@ class BitbucketClient:
                 break
 
             next_start = code.get("nextStart")
-            if next_start is None or next_start <= start:
+            if not isinstance(next_start, int) or next_start <= start:
                 break
             start = next_start
 
