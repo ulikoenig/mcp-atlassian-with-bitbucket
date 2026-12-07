@@ -214,6 +214,57 @@ def _drop_worklog_data(issue: Any) -> None:
         rendered.pop("worklog", None)
 
 
+def _drop_denied_issue_data(ctx: Context, subject: Any) -> None:
+    """Remove the embedded worklog from issues when its toolset is denied.
+
+    The embedded ``worklog`` field reproduces ``jira_get_worklog``. Every tool
+    that returns issues the caller chose fields for applies the same toolset
+    and ``ENABLED_TOOLS`` decision, so no result carries it while that tool is
+    off.
+
+    Args:
+        ctx: The FastMCP context.
+        subject: A ``JiraIssue``, a search result with ``issues``, or a list of
+            issues.
+    """
+    if not _operation_unavailable_reason(ctx, _WORKLOG_TOOLSET, "jira_get_worklog"):
+        return
+    if isinstance(subject, list):
+        items = subject
+    else:
+        issues = getattr(subject, "issues", None)
+        items = issues if isinstance(issues, list) else [subject]
+    for item in items:
+        if item is not None:
+            _drop_worklog_data(item)
+
+
+def _refuse_denied_writes(
+    ctx: Context, *, comment: bool = False, worklog: bool = False
+) -> None:
+    """Refuse a call that would add a comment or worklog its toolset denies.
+
+    A tool that carries a comment or worklog in an argument performs the
+    operation of ``jira_add_comment`` or ``jira_add_worklog`` and follows the
+    same toolset and ``ENABLED_TOOLS`` decision as those tools.
+
+    Raises:
+        ValueError: A requested comment or worklog is not allowed.
+    """
+    if comment and (
+        reason := _operation_unavailable_reason(
+            ctx, "jira_comments", "jira_add_comment"
+        )
+    ):
+        raise ValueError(f"A comment cannot be added: {reason}")
+    if worklog and (
+        reason := _operation_unavailable_reason(
+            ctx, _WORKLOG_TOOLSET, "jira_add_worklog"
+        )
+    ):
+        raise ValueError(f"A worklog cannot be added: {reason}")
+
+
 def _operation_unavailable_reason(
     ctx: Context, toolset: str, tool_name: str | None = None
 ) -> str | None:
@@ -1387,6 +1438,7 @@ async def search(
         projects_filter=projects_filter,
         page_token=page_token,
     )
+    _drop_denied_issue_data(ctx, search_result)
     if use_display_names:
         result = search_result.to_display_name_dict()
     else:
@@ -1655,6 +1707,7 @@ async def get_project_issues(
     search_result = await run_fetcher_call(
         jira.get_project_issues, project_key=project_key, start=start_at, limit=limit
     )
+    _drop_denied_issue_data(ctx, search_result)
     result = search_result.to_simplified_dict()
     return json.dumps(result, indent=2, ensure_ascii=False)
 
@@ -2153,6 +2206,7 @@ async def get_board_issues(
         limit=limit,
         expand=expand,
     )
+    _drop_denied_issue_data(ctx, search_result)
     result = search_result.to_simplified_dict()
     return json.dumps(result, indent=2, ensure_ascii=False)
 
@@ -2260,6 +2314,7 @@ async def get_sprint_issues(
         start=start_at,
         limit=limit,
     )
+    _drop_denied_issue_data(ctx, search_result)
     result = search_result.to_simplified_dict()
     return json.dumps(result, indent=2, ensure_ascii=False)
 
@@ -2432,6 +2487,7 @@ async def create_issue(
     issue = await run_fetcher_call(
         jira.create_issue, **params, components=merged_components, **extra_fields
     )
+    _drop_denied_issue_data(ctx, issue)
     result = issue.to_simplified_dict()
     return json.dumps(
         {"message": "Issue created successfully", "issue": result},
@@ -2510,6 +2566,7 @@ async def batch_create_issues(
         if validate_only
         else "Issues created successfully"
     )
+    _drop_denied_issue_data(ctx, created_issues)
     result = {
         "message": message,
         "issues": [issue.to_simplified_dict() for issue in created_issues],
@@ -3110,6 +3167,7 @@ async def assign_issue(
         issue = await run_fetcher_call(
             jira.assign_issue, issue_key=issue_key, assignee=parsed_assignee
         )
+        _drop_denied_issue_data(ctx, issue)
         result = issue.to_simplified_dict()
         return json.dumps(
             {"message": f"Issue {issue_key} assigned successfully", "issue": result},
@@ -3206,6 +3264,7 @@ async def move_issue(
 
     try:
         result = await run_fetcher_call(jira.move_issue, issue_key, target_project_key)
+        _drop_denied_issue_data(ctx, result)
         return json.dumps(
             {
                 "message": (
@@ -3505,6 +3564,7 @@ async def link_to_epic(
     """
     jira = await get_jira_fetcher(ctx)
     issue = await run_fetcher_call(jira.link_issue_to_epic, issue_key, epic_key)
+    _drop_denied_issue_data(ctx, issue)
     result = {
         "message": f"Issue {issue_key} has been linked to epic {epic_key}.",
         "issue": issue.to_simplified_dict(),
@@ -3587,6 +3647,7 @@ async def create_issue_link(
             "link_type, inward_issue_key, and outward_issue_key are required."
         )
 
+    _refuse_denied_writes(ctx, comment=bool(comment))
     visibility_dict = _parse_visibility(comment_visibility, "comment_visibility")
 
     link_data = {
@@ -3826,6 +3887,13 @@ async def transition_issue(
         else None
     )
 
+    carried = [update_fields or {}, update_ops or {}]
+    _refuse_denied_writes(
+        ctx,
+        comment=bool(comment) or any("comment" in c for c in carried),
+        worklog=any("worklog" in c for c in carried),
+    )
+
     available_transitions = await run_fetcher_call(
         jira.get_available_transitions, issue_key
     )
@@ -3840,6 +3908,7 @@ async def transition_issue(
         update_data=update_ops,
     )
 
+    _drop_denied_issue_data(ctx, issue)
     result = {
         "message": f"Issue {issue_key} transitioned successfully",
         "issue": issue.to_simplified_dict() if issue else None,
