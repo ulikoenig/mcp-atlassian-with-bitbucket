@@ -3600,7 +3600,9 @@ class TestHeaderPatSslVerifyBound:
             mock_request,
             self._proxy_app(service, config_factory),
         )
-        assert config.https_proxy == "http://svc:" + "pw" + "@proxy.operator.example:3128"
+        assert (
+            config.https_proxy == "http://svc:" + "pw" + "@proxy.operator.example:3128"
+        )
 
     @pytest.mark.parametrize("service", ["Jira", "Confluence"])
     @pytest.mark.parametrize(

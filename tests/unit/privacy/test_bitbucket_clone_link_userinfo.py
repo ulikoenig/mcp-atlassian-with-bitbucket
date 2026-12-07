@@ -60,7 +60,11 @@ _HTTP = f"https://{_LOGIN}@bb.example/scm/proj/repo.git"
                 {"links": {"clone": [{"href": _HTTP}]}, "origin": {"href": _HTTP}}
             ]
         },
-        {"links": {"clone": [{"href": f"https://{_LOGIN}:" + "pw" + "@bb.example/r.git"}]}},
+        {
+            "links": {
+                "clone": [{"href": f"https://{_LOGIN}:" + "pw" + "@bb.example/r.git"}]
+            }
+        },
     ],
 )
 def test_clone_link_userinfo_is_removed(shape: dict[str, Any]) -> None:
