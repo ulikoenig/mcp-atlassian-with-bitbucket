@@ -260,9 +260,7 @@ def test_oldest_file_is_removed_first(client, files_root, monkeypatch):
 
 
 @pytest.mark.security_regression
-def test_single_diff_over_the_byte_ceiling_is_refused(
-    client, files_root, monkeypatch
-):
+def test_single_diff_over_the_byte_ceiling_is_refused(client, files_root, monkeypatch):
     monkeypatch.setenv("BITBUCKET_DIFF_MAX_BYTES", "10")
     with pytest.raises(ValueError, match="byte limit"):
         _save(client, content="x" * 11)
