@@ -19,7 +19,12 @@ from markdownify import (  # type: ignore[attr-defined]
     should_remove_whitespace_outside,
 )
 
-from ..privacy.mentions import NEUTRAL_EMAIL, USER_PROFILE_URL, is_mailto_url
+from ..privacy.mentions import (
+    NEUTRAL_EMAIL,
+    USER_PROFILE_URL,
+    is_mailto_url,
+    jira_profile_login,
+)
 from ..privacy.runtime import (
     is_identity_privacy_runtime_active,
     privacy_safe_exception_detail,
@@ -50,9 +55,6 @@ _RENDERED_USER_IMAGE = re.compile(
     r"aa-avatar|profilepics|userlogo|user-avatar|secure/useravatar"
 )
 _RENDERED_USER_LOGIN = re.compile(r"/(?:display|spaces)/~([^/?#]+)")
-_RENDERED_JIRA_PROFILE_LOGIN = re.compile(
-    r"secure/viewprofile\.jspa\?(?:[^#]*&)?name=([^&#]+)"
-)
 _RESOURCE_ATTRS = (
     ("ri:page", "ri:content-title"),
     ("ri:attachment", "ri:filename"),
@@ -1289,10 +1291,9 @@ class BasePreprocessor:
         username = element.get("data-username")
         if not (isinstance(username, str) and username.strip()):
             href = _rendered_user_href(element)
-            match = _RENDERED_USER_LOGIN.search(
-                href
-            ) or _RENDERED_JIRA_PROFILE_LOGIN.search(href)
-            username = urllib.parse.unquote(match.group(1)) if match else None
+            match = _RENDERED_USER_LOGIN.search(href)
+            raw_login = match.group(1) if match else jira_profile_login(href)
+            username = urllib.parse.unquote(raw_login) if raw_login else None
         if username:
             alias = self._alias_once(username.strip().lstrip("~"), aliases)
             if alias:

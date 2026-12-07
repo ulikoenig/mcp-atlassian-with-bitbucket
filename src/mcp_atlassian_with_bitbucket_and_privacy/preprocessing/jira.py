@@ -11,6 +11,7 @@ from urllib.parse import unquote
 from ..privacy.mentions import (
     NEUTRAL_MENTION,
     is_user_profile_url,
+    jira_profile_login,
     protect_jira_mentions,
     protect_mailto_links,
 )
@@ -358,16 +359,13 @@ _PROFILE_MARKERS = (
 #: Longest link target checked for a profile URL; keeps the scan linear.
 _MAX_PROFILE_TARGET = 2048
 _URL_TOKEN = re.compile(r"""[^\s()\[\]<>|"']+""")
-_PROFILE_LOGIN = re.compile(
-    r"secure/viewprofile\.jspa\?(?:[^#]*&)?name=([^&#]+)", re.IGNORECASE
-)
 
 
 def _profile_mention(url: str, aliases: dict[str, str | None]) -> str:
     """Return the protected text for a link to a user profile page."""
-    match = _PROFILE_LOGIN.search(url)
-    if match:
-        login = unquote(match.group(1))
+    raw_login = jira_profile_login(url, ignore_case=True)
+    if raw_login:
+        login = unquote(raw_login)
         if login not in aliases:
             aliases[login] = resolve_mention_alias(login)
         if aliases[login]:
@@ -419,6 +417,8 @@ def _sub_profile_links(text: str) -> str:
             return None
         end = wiki_end(bar + 1)
         if end == len(text) or text[end] != "]":
+            return None
+        if end - bar > _MAX_PROFILE_TARGET:
             return None
         target = text[bar + 1 : end]
         if not is_user_profile_url(target):
