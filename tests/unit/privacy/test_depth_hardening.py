@@ -207,3 +207,15 @@ def test_deep_json_string_in_structured_wrapper_is_withheld(
     assert _CANARY not in result.structured_content["result"]
     assert _CANARY not in result.content[0].text
     assert DEPTH_WITHHELD in result.structured_content["result"]
+
+
+def test_shared_helper_bounds_nesting_that_runs_through_tuples() -> None:
+    value: object = _CANARY
+    for _ in range(MAX_DEPTH + 50):
+        value = ({"k": value},)
+
+    result = bound_depth({"key": "T-1", "deep": value})
+
+    assert result["key"] == "T-1"
+    assert _CANARY not in json.dumps(result)
+    assert DEPTH_WITHHELD in json.dumps(result)

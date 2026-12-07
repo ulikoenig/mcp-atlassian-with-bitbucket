@@ -35,12 +35,14 @@ def bound_depth(value: Any) -> Any:
             break
         if isinstance(item, dict):
             children: Any = item.values()
-        elif isinstance(item, list):
+        elif isinstance(item, list | tuple):
             children = item
         else:
             continue
         stack.extend(
-            (child, depth + 1) for child in children if isinstance(child, dict | list)
+            (child, depth + 1)
+            for child in children
+            if isinstance(child, dict | list | tuple)
         )
     if not too_deep:
         return value
@@ -50,7 +52,7 @@ def bound_depth(value: Any) -> Any:
         source, target, depth = pending.pop()
         entries = source.items() if isinstance(source, dict) else enumerate(source)
         for key, child in entries:
-            if isinstance(child, dict | list):
+            if isinstance(child, dict | list | tuple):
                 if depth + 1 > MAX_DEPTH:
                     copy: Any = DEPTH_WITHHELD
                 else:
