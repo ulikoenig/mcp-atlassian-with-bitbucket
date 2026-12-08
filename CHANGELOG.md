@@ -86,6 +86,11 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- `jira_get_field_options` now lists the child options of cascading select
+  fields on Jira Server/Data Center. Their createmeta `allowedValues` name the
+  children `children`, not `cascadingOptions` as the Cloud option API does, so
+  the children were dropped and callers could not see that a parent value needs
+  a child (Jira then rejects the create with the field reported as required).
 - The JQL scope check under `JIRA_PROJECTS_FILTER` now reads the `FROM` and `TO`
   operands of `CHANGED` (`parent CHANGED FROM SECRET-1`) as values of the changed
   field and checks the arguments of functions nested in function arguments
