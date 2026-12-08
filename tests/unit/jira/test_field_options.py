@@ -160,6 +160,21 @@ class TestFieldOptionModel:
         assert opt.child_options[0].value == "United States"
         assert opt.child_options[1].value == "Canada"
 
+    def test_cascading_options_server_children(self):
+        """Server/DC createmeta allowedValues carry child options as "children"."""
+        data = {
+            "id": "19012",
+            "value": "Health",
+            "children": [
+                {"id": "19013", "value": "Bestand"},
+                {"id": "19014", "value": "Leistung"},
+            ],
+        }
+        opt = FieldOption.from_api_response(data)
+        assert opt.value == "Health"
+        assert [c.value for c in opt.child_options] == ["Bestand", "Leistung"]
+        assert opt.child_options[0].id == "19013"
+
     def test_to_simplified_dict_with_children(self):
         opt = FieldOption(
             id="1",

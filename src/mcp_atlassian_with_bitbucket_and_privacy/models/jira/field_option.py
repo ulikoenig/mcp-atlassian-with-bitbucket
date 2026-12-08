@@ -77,10 +77,12 @@ class FieldOption(ApiModel):
         if not data or not isinstance(data, dict):
             return cls(id="", value="")
 
+        # Cloud (field context option API) names the child options
+        # "cascadingOptions"; Server/DC createmeta allowedValues name them
+        # "children".
+        raw_children = data.get("cascadingOptions") or data.get("children") or []
         children = [
-            cls.from_api_response(c)
-            for c in data.get("cascadingOptions", [])
-            if isinstance(c, dict)
+            cls.from_api_response(c) for c in raw_children if isinstance(c, dict)
         ]
 
         return cls(
