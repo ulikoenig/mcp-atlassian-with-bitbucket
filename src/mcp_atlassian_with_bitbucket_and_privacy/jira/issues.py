@@ -15,7 +15,10 @@ from ..models.jira.adf import merge_adf_with_preserved_media
 from ..models.jira.changelog_identity import mark_identity_changelogs
 from ..models.jira.common import JiraChangelog
 from ..models.jira.issue import restrict_changelogs
-from ..privacy.runtime import is_identity_privacy_runtime_active
+from ..privacy.runtime import (
+    is_identity_privacy_runtime_active,
+    privacy_safe_exception_detail,
+)
 from ..utils import parse_date
 from ..utils.truncation import merge_truncation
 from ..utils.urls import path_segment, single_segment_ids
@@ -109,11 +112,14 @@ class IssuesMixin(
         fields: str | list[str] | tuple[str, ...] | set[str] | None = None,
         properties: str | list[str] | None = None,
         update_history: bool = True,
+        description_format: str | None = "markdown",
     ) -> JiraIssue:
         """
         Get a Jira issue by key.
 
         Args:
+            description_format: ``markdown`` (default) converts the description
+                and comment bodies; ``wiki`` returns them exactly as stored.
             issue_key: The issue key (e.g., PROJECT-123)
             expand: Fields to expand in the response
             comment_limit: Maximum number of comments to include, or "all"
@@ -235,10 +241,11 @@ class IssuesMixin(
 
             # Extract fields data, safely handling None
             fields_data = issue.get("fields", {}) or {}
+            keep_raw_text = self.normalize_text_format(description_format) == "wiki"
 
             # Clean description field (convert Jira wiki markup to Markdown)
             # Note: ADF format (dict) is handled in the model layer
-            if "description" in fields_data:
+            if "description" in fields_data and not keep_raw_text:
                 raw_description = fields_data["description"]
                 # Only clean string descriptions (wiki markup)
                 # Dict descriptions (ADF) are handled by the model
@@ -264,7 +271,11 @@ class IssuesMixin(
                             raw_body = comment["body"]
                             # Only clean string bodies (wiki markup/HTML)
                             # Dict bodies (ADF) are handled by the model
-                            if isinstance(raw_body, str) and raw_body:
+                            if (
+                                isinstance(raw_body, str)
+                                and raw_body
+                                and not keep_raw_text
+                            ):
                                 comment["body"] = self._clean_text(raw_body)
 
             # An epic outside the allowlist is neither fetched nor returned.
@@ -651,6 +662,23 @@ class IssuesMixin(
 
         return metadata
 
+    def _pop_epic_link_for_later(self, fields: dict[str, Any]) -> str | None:
+        """Remove the Epic Link from create ``fields`` and return its epic key."""
+        # Provided by EpicsMixin in the composed JiraFetcher.
+        epics: Any = self
+        candidates = set(epics._epic_link_field_ids_by_type())
+        discovered = self.get_field_ids_to_epic().get("epic_link")
+        if discovered:
+            candidates.add(discovered)
+        epic: str | None = None
+        for field_id in candidates & set(fields):
+            value = fields.pop(field_id)
+            if isinstance(value, dict):
+                value = value.get("key")
+            if isinstance(value, str) and value:
+                epic = value
+        return epic
+
     def create_issue(
         self,
         project_key: str,
@@ -659,6 +687,7 @@ class IssuesMixin(
         description: str = "",
         assignee: str | dict[str, Any] | None = None,
         components: list[str | dict[str, Any]] | None = None,
+        description_format: str | None = "markdown",
         **kwargs: Any,  # noqa: ANN401 - Dynamic field types are necessary for Jira API
     ) -> JiraIssue:
         """
@@ -673,6 +702,8 @@ class IssuesMixin(
                 Jira user reference from additional fields.
             components: Components to assign, as names (e.g., ["Frontend", "API"])
                 or {"id": ...} / {"name": ...} objects
+            description_format: ``markdown`` (default) converts the description;
+                ``wiki`` stores it unchanged as Jira wiki markup
             **kwargs: Additional fields to set on the issue
 
         Returns:
@@ -722,7 +753,9 @@ class IssuesMixin(
 
             # Add description if provided (convert from Markdown to Jira format)
             if description:
-                fields["description"] = self._markdown_to_jira(description)
+                fields["description"] = self._text_to_jira(
+                    description, description_format
+                )
 
             # Resolve and set assignee in the create fields, and also store
             # the identifier for a post-creation assign_issue() call.
@@ -787,6 +820,13 @@ class IssuesMixin(
             # The post-creation Epic update is checked before anything is created.
             self.ensure_issue_relations_allowed(epic_post_creation_fields(kwargs))
 
+            # Server/DC: the Epic Link is often not on the create screen, and
+            # Jira then refuses the whole create. Set it right after creation
+            # (verified by reading it back) instead.
+            deferred_epic: str | None = None
+            if not self.config.is_cloud:
+                deferred_epic = self._pop_epic_link_for_later(fields)
+
             # Create the issue (use v3 API on Cloud for any ADF field)
             has_adf = self._contains_adf_document(fields)
             if has_adf and self.config.is_cloud:
@@ -812,6 +852,20 @@ class IssuesMixin(
                     logger.warning(
                         f"Could not assign issue {issue_key} to {assignee}: {e}"
                     )
+
+            if deferred_epic:
+                try:
+                    epics: Any = self
+                    epics.link_issue_to_epic(issue_key, deferred_epic)
+                except ScopeViolationError:
+                    raise
+                except Exception as link_error:
+                    raise ValueError(
+                        f"Issue {issue_key} was created, but it could not be "
+                        f"linked to epic {deferred_epic}: "
+                        f"{privacy_safe_exception_detail(link_error)}. Link it "
+                        "with jira_link_to_epic; do not create it again."
+                    ) from link_error
 
             # For Epics, perform the second step: update Epic-specific fields
             if self._is_epic_issue_type(issue_type):
@@ -1374,6 +1428,7 @@ class IssuesMixin(
         issue_key: str,
         fields: dict[str, Any] | None = None,
         return_fields: str | list[str] | tuple[str, ...] | set[str] | None = None,
+        description_format: str | None = "markdown",
         **kwargs: Any,  # noqa: ANN401 - Dynamic field types are necessary for Jira API
     ) -> JiraIssue:
         """
@@ -1381,6 +1436,8 @@ class IssuesMixin(
 
         Args:
             issue_key: The key of the issue to update
+            description_format: ``markdown`` (default) converts a description;
+                ``wiki`` stores it unchanged as Jira wiki markup
             fields: Dictionary of fields to update
             return_fields: Fields to include on the issue returned after the
                 update (comma-separated string, collection, or ``"*all"``).
@@ -1417,8 +1474,8 @@ class IssuesMixin(
                 update_fields["description"], str
             ):
                 preserve_description_media = bool(update_fields["description"].strip())
-                update_fields["description"] = self._markdown_to_jira(
-                    update_fields["description"]
+                update_fields["description"] = self._text_to_jira(
+                    update_fields["description"], description_format
                 )
 
             # Resolve epic link aliases before processing kwargs
@@ -1495,7 +1552,9 @@ class IssuesMixin(
                     preserve_description_media = isinstance(value, str) and bool(
                         value.strip()
                     )
-                    update_fields["description"] = self._markdown_to_jira(value)
+                    update_fields["description"] = self._text_to_jira(
+                        value, description_format
+                    )
                 else:
                     # Process regular fields using _process_additional_fields
                     # Create a temporary dict with just this field

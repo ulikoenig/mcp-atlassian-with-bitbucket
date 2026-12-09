@@ -142,6 +142,55 @@ def _jira_create_validation_detail(exc: Exception) -> str | None:
     return None
 
 
+# Jira JQL errors that name only a field or function, never a person. Other
+# messages can echo identities from the query and stay redacted.
+_JQL_SAFE_ERRORS = (
+    re.compile(
+        r"Field '[^'\n]{1,80}' does not exist or you do not have permission"
+        r" to view it\.?"
+    ),
+    re.compile(r"Feld '[^'\n]{1,80}' existiert nicht\.?"),
+    re.compile(
+        r"The function '[^'\n]{1,80}' (?:could not be found|does not exist)"
+        r"[^\n]{0,80}"
+    ),
+    re.compile(r"JQL-Funktion '[^'\n]{1,80}' kann nicht gefunden werden\.?"),
+)
+
+
+def _jira_query_error_detail(exc: Exception) -> str | None:
+    """Say why Jira refused a search, without echoing identity-bearing text.
+
+    Returns the HTTP status and, for closed identity-free JQL error templates,
+    the message; any other message is shown as ``<redacted>``. Without this the
+    caller only sees that "identity privacy was enabled" and cannot tell a bad
+    query from a privacy block.
+    """
+    for error in _error_chain(exc):
+        if not isinstance(error, HTTPError) or error.response is None:
+            continue
+        status = error.response.status_code
+        shown: list[str] = []
+        try:
+            payload = error.response.json()
+        except ValueError:
+            payload = None
+        if isinstance(payload, dict):
+            messages = payload.get("errorMessages", [])
+            if isinstance(messages, list):
+                for message in messages[:3]:
+                    if isinstance(message, str) and any(
+                        pattern.fullmatch(message.strip())
+                        for pattern in _JQL_SAFE_ERRORS
+                    ):
+                        shown.append(message.strip())
+                    else:
+                        shown.append("<redacted>")
+        suffix = f": {'; '.join(dict.fromkeys(shown))}" if shown else ""
+        return f"Jira rejected the query (HTTP {status}){suffix}"
+    return None
+
+
 @dataclass(frozen=True, slots=True)
 class _CanonicalStructured:
     value: Any
@@ -247,6 +296,10 @@ class PrivacyFilterMiddleware(Middleware):
                 )
                 if validation_detail is not None:
                     message = f"Tool '{tool_name}' failed: {validation_detail}"
+                elif tool_name == "jira_search":
+                    query_detail = _jira_query_error_detail(exc)
+                    if query_detail is not None:
+                        message = f"Tool '{tool_name}' failed: {query_detail}"
                 hint = _error_hint(exc)
                 if hint:
                     message = f"{message}. {hint}"

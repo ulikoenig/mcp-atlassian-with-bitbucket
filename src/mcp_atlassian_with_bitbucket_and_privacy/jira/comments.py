@@ -398,12 +398,14 @@ class CommentsMixin(JiraClient):
         comment: str,
         visibility: dict[str, str] | None = None,
         public: bool | None = None,
+        description_format: str | None = "markdown",
     ) -> dict[str, Any]:
         """Add a comment to an issue.
 
         Args:
             issue_key: The issue key (e.g. 'PROJ-123')
-            comment: Comment text to add (in Markdown format)
+            comment: Comment text to add (in Markdown format, or unchanged
+                wiki markup when ``description_format`` is ``wiki``)
             visibility: (optional) Restrict comment visibility
                 (e.g. {"type":"group","value":"jira-users"})
             public: (optional) For JSM customer requests. True for
@@ -485,8 +487,8 @@ class CommentsMixin(JiraClient):
         # After the internal-only guard, which reports odd spellings itself.
         ensure_single_segment_id(issue_key, "issue_key")
         try:
-            # Convert Markdown to Jira's markup format
-            jira_formatted_comment = self._markdown_to_jira(comment)
+            # Convert Markdown to Jira's markup format (wiki passes unchanged)
+            jira_formatted_comment = self._text_to_jira(comment, description_format)
 
             # Use v3 API on Cloud for ADF comments
             if isinstance(jira_formatted_comment, dict) and self.config.is_cloud:
@@ -655,6 +657,7 @@ class CommentsMixin(JiraClient):
         comment_id: str,
         comment: str,
         visibility: dict[str, str] | None = None,
+        description_format: str | None = "markdown",
     ) -> dict[str, Any]:
         """
         Edit an existing comment on an issue.
@@ -662,7 +665,9 @@ class CommentsMixin(JiraClient):
         Args:
             issue_key: The issue key (e.g. 'PROJ-123')
             comment_id: The ID of the comment to edit
-            comment: Updated comment text (in Markdown format)
+            comment: Updated comment text (in Markdown format, or unchanged
+                wiki markup when ``description_format`` is ``wiki``)
+            description_format: ``markdown`` (default) or ``wiki``
             visibility: (optional) Restrict comment visibility (e.g. {"type":"group","value":"jira-users"})
 
         Returns:
@@ -680,8 +685,8 @@ class CommentsMixin(JiraClient):
         self._enforce_internal_only_edit(issue_key, comment_id)
 
         try:
-            # Convert Markdown to Jira's markup format
-            jira_formatted_comment = self._markdown_to_jira(comment)
+            # Convert Markdown to Jira's markup format (wiki passes unchanged)
+            jira_formatted_comment = self._text_to_jira(comment, description_format)
 
             # Use v3 API on Cloud for ADF comments
             if isinstance(jira_formatted_comment, dict) and self.config.is_cloud:

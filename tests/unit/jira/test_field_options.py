@@ -424,6 +424,49 @@ class TestFieldOptionsMixin:
             project="TEST", issue_type_id="10001", start=0, limit=50
         )
 
+    def test_options_server_cascading_includes_children(self, mixin):
+        """Regression: Server/DC lists the child options of a cascading select."""
+        mixin.config.is_cloud = False
+        mixin.get_project_issue_types = MagicMock(
+            return_value=[{"id": "10001", "name": "Bug"}]
+        )
+        mixin.jira.issue_createmeta_fieldtypes = MagicMock(
+            return_value={
+                "maxResults": 50,
+                "startAt": 0,
+                "total": 1,
+                "isLast": True,
+                "values": [
+                    {
+                        "fieldId": "customfield_10020",
+                        "allowedValues": [
+                            {
+                                "id": "1",
+                                "value": "Parent",
+                                "children": [
+                                    {"id": "11", "value": "Child A"},
+                                    {"id": "12", "value": "Child B"},
+                                ],
+                            }
+                        ],
+                    }
+                ],
+            }
+        )
+
+        result = mixin.get_field_options(
+            "customfield_10020", project_key="TEST", issue_type="Bug"
+        )
+
+        assert [child.value for child in result[0].child_options] == [
+            "Child A",
+            "Child B",
+        ]
+        assert result[0].to_simplified_dict()["child_options"] == [
+            {"id": "11", "value": "Child A"},
+            {"id": "12", "value": "Child B"},
+        ]
+
     def test_options_server_missing_params(self, mixin):
         mixin.config.is_cloud = False
         with pytest.raises(ValueError, match="project_key.*issue_type"):

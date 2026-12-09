@@ -351,6 +351,39 @@ class JiraClient:
     # the equivalent regex, which is quadratic on repeated unterminated "![".
     _MD_IMAGE_RE = MarkdownImageDetector()
 
+    TEXT_FORMATS = ("markdown", "wiki")
+
+    @classmethod
+    def normalize_text_format(cls, text_format: str | None) -> str:
+        """Validate a ``description_format`` value; ``None`` means ``markdown``.
+
+        Raises:
+            ValueError: If the value is neither ``markdown`` nor ``wiki``.
+        """
+        if text_format is None:
+            return "markdown"
+        normalized = str(text_format).strip().lower()
+        if normalized not in cls.TEXT_FORMATS:
+            raise ValueError(
+                f"Invalid description_format {text_format!r}: "
+                "use 'markdown' (default) or 'wiki'."
+            )
+        return normalized
+
+    def _text_to_jira(
+        self, text: str, text_format: str | None = "markdown"
+    ) -> str | dict[str, Any]:
+        """Prepare text for a Jira write.
+
+        ``markdown`` converts as :meth:`_markdown_to_jira` does. ``wiki`` passes
+        the string through byte-identical, so callers that already hold Jira
+        wiki markup (``{code}``, ``!file.png!``, ``||header||``, ``h2.``) or
+        literal underscores in URLs are not altered by the conversion.
+        """
+        if self.normalize_text_format(text_format) == "wiki":
+            return text
+        return self._markdown_to_jira(text)
+
     def _markdown_to_jira(self, markdown_text: str) -> str | dict[str, Any]:
         """Convert Markdown to Jira format (ADF for Cloud, wiki markup for Server).
 
