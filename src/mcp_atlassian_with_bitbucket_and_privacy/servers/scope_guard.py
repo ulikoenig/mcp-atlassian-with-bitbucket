@@ -158,6 +158,7 @@ JIRA_SCOPE_POLICY = ScopePolicy(
             "summary",
             "assignee",
             "description",
+            "description_format",
             "components",
             "additional_fields",
             "validate_only",

@@ -1,11 +1,13 @@
 """Module for Jira epic operations."""
 
 import logging
+import re
 from collections import Counter
 from typing import Any
 
 from ..exceptions import MCPAtlassianAuthenticationError, ScopeViolationError
 from ..models.jira import JiraIssue, JiraSearchResult
+from ..privacy.runtime import privacy_safe_exception_detail
 from ..utils.pagination import clamp_limit
 from ..utils.urls import single_segment_ids
 from .client import JiraClient
@@ -22,6 +24,9 @@ logger = logging.getLogger("mcp-jira")
 # library (not just the MCP parameter) so a direct call cannot fan out
 # unbounded; clamp_limit() is a no-op unless separately configured.
 _MAX_EPIC_SUMMARY_CHILDREN = 500
+
+# Field type of the Epic Link custom field (Jira Software).
+_EPIC_LINK_TYPE = "com.pyxis.greenhopper.jira:gh-epic-link"
 
 
 def epic_post_creation_fields(kwargs: dict[str, Any]) -> dict[str, Any]:
@@ -345,6 +350,63 @@ class EpicsMixin(
             issue_type_name
         )
 
+    def _epic_link_field_ids_by_type(self) -> list[str]:
+        """Return the ids of the Epic Link fields, found by field type.
+
+        The field type is the same in every language; the name is not (the
+        German instance calls it "Epic-Link"). Only when no field has the
+        type, fields named like an Epic Link are returned.
+        """
+        try:
+            fields = self.jira.get_all_fields()
+        except Exception as e:  # noqa: BLE001 - discovery is best effort
+            logger.warning(
+                f"Could not read field metadata: {privacy_safe_exception_detail(e)}"
+            )
+            return []
+        if not isinstance(fields, list):
+            return []
+        by_type: list[str] = []
+        by_name: list[str] = []
+        for field in fields:
+            if not isinstance(field, dict):
+                continue
+            field_id = field.get("id")
+            if not isinstance(field_id, str) or not field_id.startswith("customfield_"):
+                continue
+            schema = field.get("schema")
+            custom = schema.get("custom") if isinstance(schema, dict) else None
+            name = str(field.get("name", "")).strip().lower()
+            if custom == _EPIC_LINK_TYPE:
+                by_type.append(field_id)
+            elif re.fullmatch(r"epic[\s_-]*link", name):
+                by_name.append(field_id)
+        return by_type or by_name
+
+    @staticmethod
+    def _jql_custom_field(field_id: str) -> str:
+        """Return the language-independent JQL name ``cf[N]`` of a custom field."""
+        number = field_id.removeprefix("customfield_")
+        return f"cf[{number}]" if number.isdigit() else f'"{field_id}"'
+
+    def _epic_link_value(self, issue_key: str, field_ids: list[str]) -> str | None:
+        """Read the Epic Link of an issue back from Jira (key, or None)."""
+        if not field_ids:
+            return None
+        data = self.jira.get_issue(
+            issue_key, fields=",".join(field_ids), update_history=False
+        )
+        if not isinstance(data, dict):
+            return None
+        fields = data.get("fields") or {}
+        for field_id in field_ids:
+            value = fields.get(field_id)
+            if isinstance(value, dict):
+                value = value.get("key")
+            if isinstance(value, str) and value:
+                return value
+        return None
+
     @single_segment_ids("issue_key", "epic_key")
     def link_issue_to_epic(self, issue_key: str, epic_key: str) -> JiraIssue:
         """
@@ -385,6 +447,43 @@ class EpicsMixin(
 
             # Get the dynamic field IDs for this Jira instance
             field_ids = self.get_field_ids_to_epic()
+
+            if not self.config.is_cloud:
+                # Server/DC has no parent link for an Epic: the Jira REST API
+                # accepts a "parent" update on a non-subtask without any
+                # effect. Set the Epic Link custom field, then read it back,
+                # and report success only if the epic is really there.
+                candidates = self._epic_link_field_ids_by_type()
+                discovered = field_ids.get("epic_link")
+                if discovered and discovered not in candidates:
+                    candidates.append(discovered)
+                for candidate in candidates:
+                    try:
+                        self.jira.update_issue(
+                            issue_key=issue_key,
+                            update={"fields": {candidate: epic_key}},
+                        )
+                    except Exception as e:  # noqa: BLE001 - try the next field
+                        logger.info(
+                            f"Couldn't set Epic Link field {candidate}: "
+                            f"{privacy_safe_exception_detail(e)}"
+                        )
+                        continue
+                    if self._epic_link_value(issue_key, [candidate]) == epic_key:
+                        logger.info(
+                            f"Linked {issue_key} to {epic_key} using Epic Link "
+                            f"field {candidate}"
+                        )
+                        return self.get_issue(issue_key)
+                raise ValueError(
+                    f"Could not link issue {issue_key} to epic {epic_key}: the "
+                    "Epic Link field is not set after the update"
+                    + (
+                        f" (tried {', '.join(candidates)})."
+                        if candidates
+                        else " (no Epic Link field was found in the field metadata)."
+                    )
+                )
 
             # Try the parent field first (if discovered or natively supported)
             if "parent" in field_ids or "parent" not in field_ids:
@@ -644,6 +743,30 @@ class EpicsMixin(
                     logger.warning(
                         f"Error with parent relationship approach: {str(parent_error)}"
                     )
+
+            # METHOD 2b: Epic Link fields found by field TYPE, queried as
+            # cf[N]. Neither the localized field name ("Epic-Link") nor a
+            # guessed id is involved, so this works on any Server/DC instance.
+            if "epicLinkType" not in tried_methods and not self.config.is_cloud:
+                tried_methods.add("epicLinkType")
+                for type_field_id in self._epic_link_field_ids_by_type():
+                    try:
+                        jql = f'{self._jql_custom_field(type_field_id)} = "{epic_key}"'
+                        logger.info(f"Trying to get epic issues by field type: {jql}")
+                        result = self._get_epic_issues_result_by_jql(
+                            epic_key, jql, start, limit
+                        )
+                        had_clean_completion = True
+                        if result.issues:
+                            return result, jql
+                    except MCPAtlassianAuthenticationError:
+                        raise
+                    except Exception as e:
+                        last_error = e
+                        logger.warning(
+                            f"Error using Epic Link field {type_field_id}: "
+                            f"{privacy_safe_exception_detail(e)}"
+                        )
 
             # METHOD 3: If we found an Epic Link field, try using it
             if epic_link_field and "epicLinkField" not in tried_methods:

@@ -6,6 +6,27 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+**Jira without a side channel to the REST API**
+
+- `description_format` (`markdown` default, or `wiki`) on `jira_create_issue`,
+  `jira_update_issue`, `jira_get_issue`, `jira_add_comment` and
+  `jira_edit_comment`: `wiki` writes and returns the text unchanged, so wiki
+  markup and literal underscores survive a read-modify-write
+- Uploaded attachments report `stored_filename`, the name `!name.png!` must use
+
+### Fixed
+
+- `jira_link_to_epic` on Server/DC sets the Epic Link field and reads it back
+  instead of reporting success for an ignored `parent` update
+- `jira_create_issue` on Server/DC sets the Epic Link right after creation,
+  because it is often not on the create screen
+- Epic children on Server/DC are found by the Epic Link field type (`cf[N]`),
+  independent of the localized field name, so `epic_summary` counts them
+- `jira_search` failures under identity privacy name the HTTP status and
+  identity-free JQL errors instead of only "failed while identity privacy was
+  enabled"
+- A write cut off by a lost connection reports that its outcome is unknown
+
 **Client header check (opt-in)**
 
 - Optional ASGI middleware for the HTTP transports that counts or enforces a

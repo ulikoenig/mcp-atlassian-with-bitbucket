@@ -29,6 +29,15 @@ from .protocols import AttachmentsOperationsProto
 logger = logging.getLogger("mcp-jira")
 
 
+def _stored_filename(attachment: object, fallback: str) -> str:
+    """Return the file name Jira stored, i.e. the one ``!name.png!`` must use."""
+    if isinstance(attachment, dict):
+        name = attachment.get("filename")
+        if isinstance(name, str) and name:
+            return name
+    return fallback
+
+
 class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
     """Mixin for Jira attachment operations."""
 
@@ -527,6 +536,7 @@ class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
                     "success": True,
                     "issue_key": issue_key,
                     "filename": filename,
+                    "stored_filename": _stored_filename(attachment, filename),
                     "size": file_size,
                     "id": attachment.get("id")
                     if isinstance(attachment, dict)
@@ -579,6 +589,7 @@ class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
                 uploaded.append(
                     {
                         "filename": result.get("filename"),
+                        "stored_filename": result.get("stored_filename"),
                         "size": result.get("size"),
                         "id": result.get("id"),
                     }
@@ -658,6 +669,7 @@ class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
                     "success": True,
                     "issue_key": issue_key,
                     "filename": filename,
+                    "stored_filename": _stored_filename(attachment, filename),
                     "size": len(content),
                     "id": attachment.get("id")
                     if isinstance(attachment, dict)
@@ -713,6 +725,7 @@ class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
                 uploaded.append(
                     {
                         "filename": result.get("filename"),
+                        "stored_filename": result.get("stored_filename"),
                         "size": result.get("size"),
                         "id": result.get("id"),
                     }

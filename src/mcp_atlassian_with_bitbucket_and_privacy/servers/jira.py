@@ -333,7 +333,36 @@ def _parse_visibility(
 
 
 _UPDATE_RESERVED_FIELD_NAMES = frozenset(
-    {"fields", "issue_key", "return_fields", "attachments", "attachments_base64"}
+    {
+        "fields",
+        "issue_key",
+        "return_fields",
+        "attachments",
+        "attachments_base64",
+        "description_format",
+    }
+)
+
+
+def _format_kwargs(description_format: str) -> dict[str, str]:
+    """Return ``description_format`` only when it differs from the default."""
+    return (
+        {}
+        if description_format == "markdown"
+        else {"description_format": description_format}
+    )
+
+
+_DESCRIPTION_FORMAT_FIELD = Field(
+    description=(
+        "(Optional) How text is written: 'markdown' (default) converts "
+        "Markdown to Jira markup; 'wiki' stores the string UNCHANGED as Jira "
+        "wiki markup ({code:java}, {noformat}, {panel}, !file.png!, "
+        "||header|| tables, h2. headings, literal underscores in URLs). "
+        "Use 'wiki' when the text already is wiki markup or must stay literal."
+    ),
+    default="markdown",
+    pattern="^(markdown|wiki)$",
 )
 
 
@@ -1011,6 +1040,20 @@ async def get_issue(
             default=True,
         ),
     ] = True,
+    description_format: Annotated[
+        str,
+        Field(
+            description=(
+                "(Optional) 'markdown' (default) returns description and "
+                "comment bodies converted to Markdown. 'wiki' returns them "
+                "exactly as stored (raw Jira wiki markup, nothing converted), "
+                "so a read-modify-write with description_format='wiki' on "
+                "jira_update_issue changes nothing else."
+            ),
+            default="markdown",
+            pattern="^(markdown|wiki)$",
+        ),
+    ] = "markdown",
     include: Annotated[
         str | None,
         Field(
@@ -1090,6 +1133,7 @@ async def get_issue(
         comment_limit: Maximum number of comments.
         properties: Issue properties to return.
         update_history: Whether to update issue view history.
+        description_format: 'markdown' (default) or 'wiki' for the raw text.
         include: Comma-separated enrichment sections to inline.
         epic_summary_children: Inline a compact child list with
             ``epic_summary`` (aggregate-only by default).
@@ -1132,6 +1176,7 @@ async def get_issue(
         comment_limit=comment_limit,
         properties=properties.split(",") if properties else None,
         update_history=update_history,
+        **_format_kwargs(description_format),
     )
     # Sections and fields that reproduce another toolset's read tool are only
     # returned when that tool is enabled; otherwise they would bypass it.
@@ -2301,7 +2346,8 @@ async def create_issue(
         str | None,
         Field(
             description=(
-                "Issue description in Markdown format. On Jira Cloud, use "
+                "Issue description in Markdown format (or Jira wiki markup "
+                "when description_format is 'wiki'). On Jira Cloud, use "
                 "'{expand:Title}...{expand}' for a collapsible section and "
                 "'{status:color=green|title=Done}' for an inline status "
                 "lozenge."
@@ -2326,11 +2372,14 @@ async def create_issue(
                 '- Link to parent (for any issue type): {"parent": "PROJ-123"}\n'
                 '- Link to epic: {"epicKey": "EPIC-123"} or {"epic_link": "EPIC-123"}\n'
                 '- Set Fix Version/s: {"fixVersions": [{"id": "10020"}]}\n'
-                '- Custom fields: {"customfield_10010": "value"}'
+                '- Custom fields: {"customfield_10010": "value"}\n'
+                '- Cascading select: {"customfield_10020": {"value": "Parent", '
+                '"child": {"value": "Child"}}}'
             ),
             default=None,
         ),
     ] = None,
+    description_format: Annotated[str, _DESCRIPTION_FORMAT_FIELD] = "markdown",
 ) -> str:
     """Create a new Jira issue with optional Epic link or parent for subtasks.
 
@@ -2340,9 +2389,11 @@ async def create_issue(
         summary: Summary/title of the issue.
         issue_type: Project issue type name or numeric ID.
         assignee: Assignee's user identifier (string): Email, display name, or account ID (e.g., 'user@example.com', 'John Doe', 'accountid:...').
-        description: Issue description in Markdown format.
+        description: Issue description (Markdown, or Jira wiki markup stored
+            unchanged when description_format is 'wiki').
         components: Comma-separated list of component names.
         additional_fields: JSON string of additional fields.
+        description_format: 'markdown' (default) or 'wiki' (no conversion).
 
     Returns:
         JSON string representing the created issue object.
@@ -2372,6 +2423,7 @@ async def create_issue(
         "issue_type": issue_type,
         "description": description,
         "assignee": assignee,
+        **_format_kwargs(description_format),
     }
     merged_components = _merge_named_create_fields(
         params, components_list, extra_fields
@@ -2702,6 +2754,7 @@ async def update_issue(
             default="*all",
         ),
     ] = "*all",
+    description_format: Annotated[str, _DESCRIPTION_FORMAT_FIELD] = "markdown",
 ) -> str:
     """Update an issue and optionally transition, comment, and log work.
 
@@ -2725,6 +2778,12 @@ async def update_issue(
         worklog: Optional time spent to log.
         worklog_started: Optional ISO datetime when the worklog started.
         return_fields: Fields to include in the returned issue. Comma-separated list to trim the response and save tokens, or '*all' (default) for the full issue.
+        description_format: 'markdown' (default) or 'wiki'. With 'wiki' the
+            description and the comment are stored unchanged as Jira wiki
+            markup and the returned issue shows them unconverted. A file
+            attached in the same call can be referenced in the description as
+            ``!name.png!`` (wiki) and is listed under
+            ``attachment_results.uploaded``.
 
     Returns:
         JSON string representing the updated issue object and attachment results.
@@ -2843,6 +2902,7 @@ async def update_issue(
                 jira.update_issue,
                 issue_key=issue_key,
                 return_fields=return_fields_list,
+                **_format_kwargs(description_format),
                 **all_updates,
             )
             if any(
@@ -2897,7 +2957,13 @@ async def update_issue(
 
     if comment:
         try:
-            await run_fetcher_call(jira.add_comment, issue_key, comment, visibility)
+            await run_fetcher_call(
+                jira.add_comment,
+                issue_key,
+                comment,
+                visibility,
+                **_format_kwargs(description_format),
+            )
             operations_performed.append("comment_added")
         except Exception as e:  # noqa: BLE001 - preserve later operations
             detail = privacy_safe_exception_detail(e)
@@ -2930,7 +2996,10 @@ async def update_issue(
 
     try:
         issue = await run_fetcher_call(
-            jira.get_issue, issue_key, fields=return_fields_list
+            jira.get_issue,
+            issue_key,
+            fields=return_fields_list,
+            **_format_kwargs(description_format),
         )
     except Exception as e:  # noqa: BLE001 - preserve the latest issue result
         detail = privacy_safe_exception_detail(e)
@@ -3211,13 +3280,16 @@ async def add_comment(
             )
         ),
     ] = None,
+    description_format: Annotated[str, _DESCRIPTION_FORMAT_FIELD] = "markdown",
 ) -> str:
     """Add a comment to a Jira issue.
 
     Args:
         ctx: The FastMCP context.
         issue_key: Jira issue key.
-        body: Comment text in Markdown.
+        body: Comment text in Markdown (or unchanged wiki markup when
+            description_format is 'wiki').
+        description_format: 'markdown' (default) or 'wiki' (no conversion).
         visibility: (Optional) Comment visibility as JSON string.
         public: (Optional) For JSM requests. True = customer-visible,
             False = internal/agent-only. Uses ServiceDesk API; ignored
@@ -3249,7 +3321,12 @@ async def add_comment(
     if public is False and visibility_dict is not None:
         public_value = None
     result = await run_fetcher_call(
-        jira.add_comment, issue_key, body, visibility_dict, public=public_value
+        jira.add_comment,
+        issue_key,
+        body,
+        visibility_dict,
+        public=public_value,
+        **_format_kwargs(description_format),
     )
     return json.dumps(result, indent=2, ensure_ascii=False)
 
@@ -3279,6 +3356,7 @@ async def edit_comment(
             description='(Optional) Comment visibility as JSON string (e.g. \'{"type":"group","value":"jira-users"}\')'
         ),
     ] = None,
+    description_format: Annotated[str, _DESCRIPTION_FORMAT_FIELD] = "markdown",
 ) -> str:
     """Edit an existing comment on a Jira issue.
 
@@ -3286,7 +3364,9 @@ async def edit_comment(
         ctx: The FastMCP context.
         issue_key: Jira issue key.
         comment_id: The ID of the comment to edit.
-        body: Updated comment text in Markdown.
+        body: Updated comment text in Markdown (or unchanged wiki markup when
+            description_format is 'wiki').
+        description_format: 'markdown' (default) or 'wiki' (no conversion).
         visibility: (Optional) Comment visibility as JSON string.
 
     Returns:
@@ -3301,7 +3381,12 @@ async def edit_comment(
     jira = await get_jira_fetcher(ctx)
     visibility_dict = _parse_visibility(visibility)
     result = await run_fetcher_call(
-        jira.edit_comment, issue_key, comment_id, body, visibility_dict
+        jira.edit_comment,
+        issue_key,
+        comment_id,
+        body,
+        visibility_dict,
+        **_format_kwargs(description_format),
     )
     return json.dumps(result, indent=2, ensure_ascii=False)
 

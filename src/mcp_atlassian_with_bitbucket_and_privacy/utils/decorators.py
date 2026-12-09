@@ -11,7 +11,13 @@ from fastmcp import Context
 from fastmcp.decorators import get_fastmcp_meta
 from fastmcp.exceptions import ToolError
 from fastmcp.tools.function_tool import ToolMeta
-from requests.exceptions import HTTPError
+from requests.exceptions import (
+    ChunkedEncodingError,
+    ConnectTimeout,
+    HTTPError,
+    ReadTimeout,
+)
+from requests.exceptions import ConnectionError as RequestsConnectionError
 
 from mcp_atlassian_with_bitbucket_and_privacy.exceptions import (
     MCPAtlassianAuthenticationError,
@@ -167,9 +173,48 @@ def check_write_access(func: F) -> F:
             message = f"Cannot {action_description} in read-only mode."
             raise ValueError(message)
 
-        return await func(ctx, *args, **kwargs)
+        try:
+            return await func(ctx, *args, **kwargs)
+        except Exception as exc:
+            if _write_outcome_unknown(exc):
+                action = tool_name.replace("_", " ")
+                message = (
+                    f"The connection was lost during '{action}'. The outcome is "
+                    "UNKNOWN: the change may or may not have been applied, and "
+                    "writes are never retried automatically. Read the object "
+                    "again before repeating the call."
+                )
+                raise ValueError(message) from exc
+            raise
 
     return wrapper  # type: ignore
+
+
+def _write_outcome_unknown(exc: BaseException) -> bool:
+    """True if a connection broke after the request may have been sent.
+
+    A failed connect (nothing was sent) is not unknown; a reset, an aborted
+    connection, a read timeout or a truncated response is.
+    """
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, ConnectTimeout):
+            return False
+        if isinstance(
+            current, ReadTimeout | ChunkedEncodingError | ConnectionResetError
+        ):
+            return True
+        if isinstance(current, RequestsConnectionError):
+            text = str(current).lower()
+            if any(
+                marker in text
+                for marker in ("connection aborted", "connection reset", "econnreset")
+            ):
+                return True
+        current = current.__cause__ or current.__context__
+    return False
 
 
 def handle_auth_errors(
