@@ -1,8 +1,13 @@
 """Tests for privacy-safe runtime diagnostic helpers."""
 
 import asyncio
+import json
+from collections.abc import Iterator
+from typing import Any
 
 import pytest
+from requests import Response
+from requests.exceptions import HTTPError
 
 from mcp_atlassian_with_bitbucket_and_privacy.privacy import (
     begin_identity_privacy_runtime,
@@ -13,6 +18,7 @@ from mcp_atlassian_with_bitbucket_and_privacy.privacy import (
 )
 from mcp_atlassian_with_bitbucket_and_privacy.privacy.runtime import (
     error_details_redacted,
+    privacy_safe_jira_error_reason,
 )
 
 
@@ -73,3 +79,92 @@ def test_error_redaction_can_be_enabled_by_environment(
         assert privacy_safe_exception_detail(ValueError("CANARY")) == "CANARY"
     finally:
         reset_identity_privacy_runtime(token)
+
+
+SCREEN_ERROR = (
+    "Field 'customfield_10005' cannot be set. It is not on the appropriate "
+    "screen, or unknown."
+)
+
+
+def _jira_http_error(status: int, content: bytes, text: str = "CANARY") -> HTTPError:
+    response = Response()
+    response.status_code = status
+    response._content = content
+    return HTTPError(text, response=response)
+
+
+def _json(payload: dict[str, Any]) -> bytes:
+    return json.dumps(payload).encode()
+
+
+@pytest.fixture(params=[None, "false"], ids=["redacted", "diagnostic"])
+def privacy_active(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[None]:
+    """Inside identity privacy, with and without the diagnostic switch."""
+    if request.param is None:
+        monkeypatch.delenv("IDENTITY_PRIVACY_REDACT_ERRORS", raising=False)
+    else:
+        monkeypatch.setenv("IDENTITY_PRIVACY_REDACT_ERRORS", request.param)
+    token = begin_identity_privacy_runtime()
+    yield
+    reset_identity_privacy_runtime(token)
+
+
+def test_jira_error_reason_is_the_full_text_outside_identity_privacy() -> None:
+    error = _jira_http_error(400, _json({"errorMessages": ["x"]}), "Jira text")
+    assert privacy_safe_jira_error_reason(error) == "Jira text"
+
+
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        (
+            _json({"errorMessages": [], "errors": {"customfield_10005": SCREEN_ERROR}}),
+            f"HTTP 400: {SCREEN_ERROR}",
+        ),
+        (
+            _json({"errorMessages": ["The issue type selected is invalid."]}),
+            "HTTP 400: The issue type selected is invalid.",
+        ),
+        (
+            _json({"errorMessages": ["CANARY-PERSON cannot be assigned"]}),
+            "HTTP 400: <redacted>",
+        ),
+        (
+            _json(
+                {
+                    "errorMessages": [
+                        "Field 'CANARY-PERSON' cannot be set. It is not on the "
+                        "appropriate screen, or unknown."
+                    ]
+                }
+            ),
+            "HTTP 400: <redacted>",
+        ),
+        (
+            _json({"errors": {"a": SCREEN_ERROR, "b": "CANARY-1", "c": "CANARY-2"}}),
+            f"HTTP 400: {SCREEN_ERROR}; <redacted>",
+        ),
+        (b"CANARY", "HTTP 400"),
+        (_json({}), "HTTP 400"),
+    ],
+)
+@pytest.mark.usefixtures("privacy_active")
+def test_jira_error_reason_keeps_only_identity_free_messages(
+    content: bytes, expected: str
+) -> None:
+    assert privacy_safe_jira_error_reason(_jira_http_error(400, content)) == expected
+
+
+@pytest.mark.usefixtures("privacy_active")
+def test_jira_error_reason_finds_the_http_error_behind_a_wrapper() -> None:
+    http_error = _jira_http_error(
+        400, _json({"errors": {"customfield_10005": SCREEN_ERROR}})
+    )
+    wrapper = ValueError("Failed to update issue CANARY")
+    wrapper.__cause__ = http_error
+
+    assert privacy_safe_jira_error_reason(wrapper) == f"HTTP 400: {SCREEN_ERROR}"
+    assert privacy_safe_jira_error_reason(ValueError("CANARY")) == "ValueError"

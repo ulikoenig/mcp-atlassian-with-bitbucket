@@ -3,10 +3,29 @@
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Callable
 from contextvars import ContextVar, Token
 
+from requests.exceptions import HTTPError
+
 from ..utils.url_redaction import scrub_url_userinfo
+
+# Jira error messages that name only a field id or a fixed text, never a
+# person. Any other Jira message can quote names, logins or titles.
+JIRA_INVALID_ISSUE_TYPE_MESSAGES = frozenset(
+    {
+        "Der ausgew\u00e4hlte Vorgangstyp ist ung\u00fcltig.",
+        "The issue type selected is invalid.",
+    }
+)
+JIRA_SCREEN_ERROR = re.compile(
+    r"Field '(?:security|summary|description|issuetype|priority|components|labels|"
+    r"project|assignee|reporter|fixVersions|versions|parent|duedate|environment|"
+    r"resolution|customfield_[0-9]+)' cannot be set\. "
+    r"It is not on the appropriate screen, or unknown\."
+)
+_MAX_JIRA_MESSAGES = 3
 
 _privacy_runtime_active: ContextVar[bool] = ContextVar(
     "mcp_atlassian_with_bitbucket_and_privacy_identity_privacy_active",
@@ -93,3 +112,61 @@ def privacy_safe_http_error_body(error: BaseException) -> str:
     response = getattr(error, "response", None)
     text = getattr(response, "text", "") if response is not None else ""
     return scrub_url_userinfo(str(text)).strip()
+
+
+def is_identity_free_jira_message(message: object) -> bool:
+    """Return whether a Jira error message matches a closed, identity-free template."""
+    return isinstance(message, str) and (
+        message in JIRA_INVALID_ISSUE_TYPE_MESSAGES
+        or JIRA_SCREEN_ERROR.fullmatch(message) is not None
+    )
+
+
+def privacy_safe_jira_error_reason(error: BaseException) -> str:
+    """Say why Jira refused a request, without echoing identity-bearing text.
+
+    Outside identity privacy this is the full error text. Inside it, the HTTP
+    status of the first HTTP error in the cause chain and the Jira messages
+    that match a closed, identity-free template; every other message is shown
+    as ``<redacted>``. An error without an HTTP answer gives its type name.
+    The reason can reach the caller, so the diagnostic switch
+    ``IDENTITY_PRIVACY_REDACT_ERRORS`` does not widen it.
+
+    Args:
+        error: The exception raised by the Jira client or a wrapper of it.
+
+    Returns:
+        A short reason that is safe to show while identity privacy is active.
+    """
+    if not is_identity_privacy_runtime_active():
+        return privacy_safe_exception_detail(error)
+    seen: set[int] = set()
+    current: BaseException | None = error
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, HTTPError) and current.response is not None:
+            messages = _jira_error_messages(current.response)
+            shown = [
+                message if is_identity_free_jira_message(message) else "<redacted>"
+                for message in messages[:_MAX_JIRA_MESSAGES]
+            ]
+            suffix = f": {'; '.join(dict.fromkeys(shown))}" if shown else ""
+            return f"HTTP {current.response.status_code}{suffix}"
+        current = current.__cause__ or current.__context__
+    return type(error).__name__
+
+
+def _jira_error_messages(response: object) -> list[object]:
+    """Return the ``errorMessages`` and ``errors`` values of a Jira answer."""
+    try:
+        payload = response.json()  # type: ignore[attr-defined]
+    except Exception:  # noqa: BLE001 - an answer that is not JSON has none
+        return []
+    if not isinstance(payload, dict):
+        return []
+    messages = payload.get("errorMessages")
+    errors = payload.get("errors")
+    found: list[object] = list(messages) if isinstance(messages, list) else []
+    if isinstance(errors, dict):
+        found.extend(errors.values())
+    return found

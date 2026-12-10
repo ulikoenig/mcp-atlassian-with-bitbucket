@@ -5,11 +5,18 @@ import re
 from collections import Counter
 from typing import Any
 
-from ..exceptions import MCPAtlassianAuthenticationError, ScopeViolationError
+from ..exceptions import (
+    JiraEpicLinkError,
+    MCPAtlassianAuthenticationError,
+    ScopeViolationError,
+)
 from ..models.jira import JiraIssue, JiraSearchResult
-from ..privacy.runtime import privacy_safe_exception_detail
+from ..privacy.runtime import (
+    privacy_safe_exception_detail,
+    privacy_safe_jira_error_reason,
+)
 from ..utils.pagination import clamp_limit
-from ..utils.urls import single_segment_ids
+from ..utils.urls import path_segment, single_segment_ids
 from .client import JiraClient
 from .protocols import (
     FieldsOperationsProto,
@@ -413,6 +420,80 @@ class EpicsMixin(
                 return value
         return None
 
+    def _link_issue_to_epic_server(
+        self, issue_key: str, epic_key: str, discovered: str | None
+    ) -> JiraIssue:
+        """Link an issue to an epic on Server/DC and verify it by reading back.
+
+        Server/DC has no parent link for an Epic: the Jira REST API accepts a
+        "parent" update on a non-subtask without any effect. The Epic Link
+        field is set first, which needs the field on the edit screen of the
+        issue. If no field update works, the Jira Software epic API
+        (``POST /rest/agile/1.0/epic/{epic}/issue``), which the boards use to
+        move issues into an epic, is tried. Success is reported only if the
+        Epic Link field then reads back the epic.
+
+        Args:
+            issue_key: The key of the issue to link.
+            epic_key: The key of the epic.
+            discovered: The Epic Link field id found by name, if any.
+
+        Returns:
+            The updated issue.
+
+        Raises:
+            JiraEpicLinkError: If the epic is not set afterwards. The message
+                names every way tried with its identity-free Jira reason.
+        """
+        candidates = self._epic_link_field_ids_by_type()
+        if discovered and discovered not in candidates:
+            candidates.append(discovered)
+        if not candidates:
+            raise JiraEpicLinkError(
+                f"Could not link issue {issue_key} to epic {epic_key}: no Epic "
+                "Link field was found in the field metadata."
+            )
+        tried: list[str] = []
+        for candidate in candidates:
+            try:
+                self.jira.update_issue(
+                    issue_key=issue_key, update={"fields": {candidate: epic_key}}
+                )
+            except Exception as e:  # noqa: BLE001 - try the next way
+                reason = privacy_safe_jira_error_reason(e)
+                logger.info(f"Couldn't set Epic Link field {candidate}: {reason}")
+                tried.append(f"Epic Link field {candidate} ({reason})")
+                continue
+            if self._epic_link_value(issue_key, [candidate]) == epic_key:
+                logger.info(
+                    f"Linked {issue_key} to {epic_key} using Epic Link field "
+                    f"{candidate}"
+                )
+                return self.get_issue(issue_key)
+            tried.append(f"Epic Link field {candidate} (accepted, but still empty)")
+
+        try:
+            self.jira.post(
+                f"rest/agile/1.0/epic/{path_segment(epic_key)}/issue",
+                data={"issues": [issue_key]},
+            )
+            outcome = "accepted, but the Epic Link field is still empty"
+        except Exception as e:  # noqa: BLE001 - reported below
+            outcome = privacy_safe_jira_error_reason(e)
+            logger.info(
+                f"Couldn't move {issue_key} to {epic_key} with the epic API: {outcome}"
+            )
+        # Read back after an error too: a request cut off on its way back may
+        # have been applied.
+        if self._epic_link_value(issue_key, candidates) == epic_key:
+            logger.info(f"Linked {issue_key} to {epic_key} using the epic API")
+            return self.get_issue(issue_key)
+        tried.append(f"Jira Software epic API ({outcome})")
+        raise JiraEpicLinkError(
+            f"Could not link issue {issue_key} to epic {epic_key}: the Epic Link "
+            f"field is not set. Tried: {'; '.join(tried)}."
+        )
+
     @single_segment_ids("issue_key", "epic_key")
     def link_issue_to_epic(self, issue_key: str, epic_key: str) -> JiraIssue:
         """
@@ -426,9 +507,16 @@ class EpicsMixin(
             JiraIssue: The updated issue
 
         Raises:
-            ValueError: If the epic_key is not an actual epic
+            ScopeViolationError: If the issue or the epic is outside the
+                allowlist
+            JiraEpicLinkError: If the epic_key is not an actual epic, or the
+                epic is not set afterwards on Server/DC
             Exception: If there is an error linking the issue to the epic
         """
+        # Both ends of the link must be inside the allowlist, whichever way
+        # the link is written below (Epic Link field, epic API or parent).
+        self.ensure_issue_allowed(issue_key)  # type: ignore[attr-defined]
+        self.ensure_issue_allowed(epic_key)  # type: ignore[attr-defined]
         try:
             # Verify that both issue and epic exist
             issue = self.jira.get_issue(issue_key)
@@ -449,46 +537,14 @@ class EpicsMixin(
             # Check if the epic key corresponds to an actual epic
             if not self._is_epic_issue(epic):
                 error_msg = f"Error linking issue to epic: {epic_key} is not an Epic"
-                raise ValueError(error_msg)
+                raise JiraEpicLinkError(error_msg)
 
             # Get the dynamic field IDs for this Jira instance
             field_ids = self.get_field_ids_to_epic()
 
             if not self.config.is_cloud:
-                # Server/DC has no parent link for an Epic: the Jira REST API
-                # accepts a "parent" update on a non-subtask without any
-                # effect. Set the Epic Link custom field, then read it back,
-                # and report success only if the epic is really there.
-                candidates = self._epic_link_field_ids_by_type()
-                discovered = field_ids.get("epic_link")
-                if discovered and discovered not in candidates:
-                    candidates.append(discovered)
-                for candidate in candidates:
-                    try:
-                        self.jira.update_issue(
-                            issue_key=issue_key,
-                            update={"fields": {candidate: epic_key}},
-                        )
-                    except Exception as e:  # noqa: BLE001 - try the next field
-                        logger.info(
-                            f"Couldn't set Epic Link field {candidate}: "
-                            f"{privacy_safe_exception_detail(e)}"
-                        )
-                        continue
-                    if self._epic_link_value(issue_key, [candidate]) == epic_key:
-                        logger.info(
-                            f"Linked {issue_key} to {epic_key} using Epic Link "
-                            f"field {candidate}"
-                        )
-                        return self.get_issue(issue_key)
-                raise ValueError(
-                    f"Could not link issue {issue_key} to epic {epic_key}: the "
-                    "Epic Link field is not set after the update"
-                    + (
-                        f" (tried {', '.join(candidates)})."
-                        if candidates
-                        else " (no Epic Link field was found in the field metadata)."
-                    )
+                return self._link_issue_to_epic_server(
+                    issue_key, epic_key, field_ids.get("epic_link")
                 )
 
             # Try the parent field first (if discovered or natively supported)

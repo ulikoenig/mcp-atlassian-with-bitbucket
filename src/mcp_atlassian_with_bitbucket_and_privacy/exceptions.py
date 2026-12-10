@@ -13,3 +13,12 @@ class ScopeViolationError(ValueError):
     time a denial takes can still differ between a missing target and one
     outside the allowlist.
     """
+
+
+class JiraEpicLinkError(ValueError):
+    """Raised when an issue cannot be linked to an epic.
+
+    The message is built only from the issue and epic keys, field ids, HTTP
+    status codes and closed, identity-free Jira error templates, so the
+    identity privacy guard shows it to the caller unchanged.
+    """

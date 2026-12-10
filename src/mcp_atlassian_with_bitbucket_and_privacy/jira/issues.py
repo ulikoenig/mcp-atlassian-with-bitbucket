@@ -9,7 +9,11 @@ from typing import Any
 from requests.exceptions import ConnectionError as RequestsConnectionError
 from requests.exceptions import HTTPError
 
-from ..exceptions import MCPAtlassianAuthenticationError, ScopeViolationError
+from ..exceptions import (
+    JiraEpicLinkError,
+    MCPAtlassianAuthenticationError,
+    ScopeViolationError,
+)
 from ..models.jira import JiraIssue
 from ..models.jira.adf import merge_adf_with_preserved_media
 from ..models.jira.changelog_identity import mark_identity_changelogs
@@ -18,6 +22,7 @@ from ..models.jira.issue import restrict_changelogs
 from ..privacy.runtime import (
     is_identity_privacy_runtime_active,
     privacy_safe_exception_detail,
+    privacy_safe_jira_error_reason,
 )
 from ..utils import parse_date
 from ..utils.truncation import merge_truncation
@@ -675,16 +680,46 @@ class IssuesMixin(
 
         return metadata
 
-    def _pop_epic_link_for_later(self, fields: dict[str, Any]) -> str | None:
-        """Remove the Epic Link from create ``fields`` and return its epic key."""
+    def _pop_epic_link_for_later(
+        self,
+        fields: dict[str, Any],
+        project_key: str,
+        issue_type_id: str | None,
+    ) -> str | None:
+        """Remove the Epic Link from create ``fields`` unless the create screen has it.
+
+        Server/DC refuses the whole create when a field is not on the create
+        screen. An Epic Link that the create metadata of the project and issue
+        type lists stays in the create: the edit screen may lack the field,
+        and setting it after creation would then fail. Any other Epic Link is
+        removed and set after creation.
+
+        Args:
+            fields: The create ``fields`` (mutated).
+            project_key: The project of the new issue.
+            issue_type_id: The issue type id, or None if it is not known.
+
+        Returns:
+            The epic key to link after creation, or None.
+        """
         # Provided by EpicsMixin in the composed JiraFetcher.
         epics: Any = self
         candidates = set(epics._epic_link_field_ids_by_type())
         discovered = self.get_field_ids_to_epic().get("epic_link")
         if discovered:
             candidates.add(discovered)
+        present = candidates & set(fields)
+        if not present:
+            return None
+        if issue_type_id is not None:
+            on_create_screen = {
+                field.get("fieldId") or field.get("key")
+                for field in self.get_create_fields(project_key, issue_type_id)
+            }
+            if present <= on_create_screen:
+                return None
         epic: str | None = None
-        for field_id in candidates & set(fields):
+        for field_id in present:
             value = fields.pop(field_id)
             if isinstance(value, dict):
                 value = value.get("key")
@@ -835,12 +870,14 @@ class IssuesMixin(
             # The post-creation Epic update is checked before anything is created.
             self.ensure_issue_relations_allowed(epic_post_creation_fields(kwargs))
 
-            # Server/DC: the Epic Link is often not on the create screen, and
-            # Jira then refuses the whole create. Set it right after creation
-            # (verified by reading it back) instead.
+            # Server/DC: an Epic Link that is not on the create screen makes
+            # Jira refuse the whole create. Such a link is set right after
+            # creation (verified by reading it back) instead.
             deferred_epic: str | None = None
             if not self.config.is_cloud:
-                deferred_epic = self._pop_epic_link_for_later(fields)
+                deferred_epic = self._pop_epic_link_for_later(
+                    fields, project_key, actual_issue_id
+                )
 
             # Create the issue (use v3 API on Cloud for any ADF field)
             has_adf = self._contains_adf_document(fields)
@@ -875,11 +912,16 @@ class IssuesMixin(
                 except ScopeViolationError:
                     raise
                 except Exception as link_error:
-                    raise ValueError(
+                    reason = (
+                        str(link_error)
+                        if isinstance(link_error, JiraEpicLinkError)
+                        else privacy_safe_jira_error_reason(link_error)
+                    )
+                    raise JiraEpicLinkError(
                         f"Issue {issue_key} was created, but it could not be "
-                        f"linked to epic {deferred_epic}: "
-                        f"{privacy_safe_exception_detail(link_error)}. Link it "
-                        "with jira_link_to_epic; do not create it again."
+                        f"linked to epic {deferred_epic}. Link it with "
+                        "jira_link_to_epic; do not create it again. "
+                        f"Reason: {reason}"
                     ) from link_error
 
             # For Epics, perform the second step: update Epic-specific fields

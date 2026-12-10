@@ -30,6 +30,7 @@ from mcp_atlassian_with_bitbucket_and_privacy.privacy.registry import ToolServic
 from mcp_atlassian_with_bitbucket_and_privacy.privacy.runtime import (
     is_identity_privacy_runtime_active,
     privacy_safe_exception_detail,
+    privacy_safe_jira_error_reason,
 )
 from mcp_atlassian_with_bitbucket_and_privacy.servers.async_utils import (
     run_fetcher_call,
@@ -2999,7 +3000,9 @@ async def update_issue(
                         f"{failure.get('error', 'upload failed')}"
                     )
         except Exception as e:  # noqa: BLE001 - preserve later operations
-            detail = privacy_safe_exception_detail(e)
+            # Names the HTTP status and identity-free Jira reasons such as a
+            # field that is not on the edit screen.
+            detail = privacy_safe_jira_error_reason(e)
             logger.error(
                 "Error updating fields for issue %s: %s",
                 issue_key,

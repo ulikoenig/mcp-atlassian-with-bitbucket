@@ -20,6 +20,19 @@ All notable changes to this project will be documented in this file.
   instead of reporting success for an ignored `parent` update
 - `jira_create_issue` on Server/DC sets the Epic Link right after creation,
   because it is often not on the create screen
+- `jira_create_issue` on Server/DC keeps the Epic Link in the create request
+  when the create metadata of the project and issue type lists the field, so
+  issue types whose edit screen lacks it are created and linked in one call
+- `jira_link_to_epic` on Server/DC falls back to the Jira Software epic API
+  (`POST /rest/agile/1.0/epic/{epic}/issue`) when the Epic Link field is not
+  on the edit screen, and still reports success only after reading the epic
+  back; the issue and the epic are checked against `JIRA_PROJECTS_FILTER`
+  before any write
+- Epic link failures under identity privacy name the HTTP status and the
+  identity-free Jira reason of each way tried (such as "not on the appropriate
+  screen"), and `jira_create_issue` says that the issue was created, instead
+  of only "failed while identity privacy was enabled"; `jira_update_issue`
+  names the same reasons in `operations_failed`
 - Epic children on Server/DC are found by the Epic Link field type (`cf[N]`),
   independent of the localized field name, so `epic_summary` counts them
 - `jira_search` failures under identity privacy name the HTTP status and

@@ -13,6 +13,7 @@ from fastmcp.exceptions import ToolError
 from requests import Response
 from requests.exceptions import HTTPError
 
+from mcp_atlassian_with_bitbucket_and_privacy.exceptions import JiraEpicLinkError
 from mcp_atlassian_with_bitbucket_and_privacy.privacy import (
     CurrentIdentityResolver,
     IdentityPrivacyConfig,
@@ -423,6 +424,43 @@ async def test_jira_create_unstructured_errors_remain_redacted(
 
     with pytest.raises(ToolError) as exc_info:
         await server.call_tool("jira_create_issue", {})
+
+    assert "failed while identity privacy was enabled" in str(exc_info.value)
+    assert "CANARY" not in str(exc_info.value)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("tool_name", ["jira_link_to_epic", "jira_create_issue"])
+async def test_epic_link_error_reaches_the_caller(tool_name: str) -> None:
+    server = _server_with_adapter(ReplacingAdapter())
+    text = (
+        "Issue T-1 was created, but it could not be linked to epic E-1. Link it "
+        "with jira_link_to_epic; do not create it again. Reason: HTTP 403"
+    )
+
+    @server.tool(name=tool_name)
+    async def failing() -> dict[str, str]:
+        try:
+            raise HTTPError("CANARY-PERSON-123")
+        except HTTPError as e:
+            raise JiraEpicLinkError(text) from e
+
+    with pytest.raises(ToolError) as exc_info:
+        await server.call_tool(tool_name, {})
+
+    assert str(exc_info.value) == f"Tool '{tool_name}' failed: {text}"
+
+
+@pytest.mark.anyio
+async def test_other_link_to_epic_errors_remain_redacted() -> None:
+    server = _server_with_adapter(ReplacingAdapter())
+
+    @server.tool(name="jira_link_to_epic")
+    async def failing() -> dict[str, str]:
+        raise ValueError("CANARY-PERSON-123")
+
+    with pytest.raises(ToolError) as exc_info:
+        await server.call_tool("jira_link_to_epic", {})
 
     assert "failed while identity privacy was enabled" in str(exc_info.value)
     assert "CANARY" not in str(exc_info.value)

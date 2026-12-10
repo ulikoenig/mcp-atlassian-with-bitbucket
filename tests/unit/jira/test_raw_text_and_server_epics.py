@@ -5,14 +5,26 @@ stay byte-identical, an Epic Link that is set and verified, and an honest
 answer when a write was cut off.
 """
 
+import json
+from collections.abc import Iterator
+from contextlib import contextmanager
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
 import requests
 
+from mcp_atlassian_with_bitbucket_and_privacy.exceptions import (
+    JiraEpicLinkError,
+    ScopeViolationError,
+)
 from mcp_atlassian_with_bitbucket_and_privacy.jira import JiraFetcher
 from mcp_atlassian_with_bitbucket_and_privacy.privacy.middleware import (
     _jira_query_error_detail,
+)
+from mcp_atlassian_with_bitbucket_and_privacy.privacy.runtime import (
+    begin_identity_privacy_runtime,
+    reset_identity_privacy_runtime,
 )
 from mcp_atlassian_with_bitbucket_and_privacy.utils.decorators import (
     _write_outcome_unknown,
@@ -26,13 +38,27 @@ WIKI = (
     "||Spalte||Wert||\n|a_b|1|\n"
 )
 EPIC_LINK_TYPE = "com.pyxis.greenhopper.jira:gh-epic-link"
+SCREEN_ERROR = (
+    "Field 'customfield_10100' cannot be set. It is not on the appropriate "
+    "screen, or unknown."
+)
 
 
-@pytest.fixture
-def server_fetcher(jira_config_factory, mock_atlassian_jira):
+def _jira_http_error(status: int, payload: dict[str, Any]) -> requests.HTTPError:
+    """An HTTPError as the Jira client raises it, with Jira's JSON answer."""
+    response = requests.Response()
+    response.status_code = status
+    response._content = json.dumps(payload).encode()
+    return requests.HTTPError("CANARY-WRAPPER", response=response)
+
+
+@contextmanager
+def _server_fetcher(
+    jira_config_factory, mock_atlassian_jira, **overrides: Any
+) -> Iterator[JiraFetcher]:
     """A fetcher for a Server/DC instance (not an atlassian.net URL)."""
     config = jira_config_factory(
-        url="https://jira.example.com", auth_type="pat", personal_token="t"
+        url="https://jira.example.com", auth_type="pat", personal_token="t", **overrides
     )
     assert not config.is_cloud
     with patch("atlassian.Jira") as mock_jira_class:
@@ -40,6 +66,25 @@ def server_fetcher(jira_config_factory, mock_atlassian_jira):
         fetcher = JiraFetcher(config=config)
         fetcher.jira = mock_atlassian_jira
         yield fetcher
+
+
+@pytest.fixture
+def server_fetcher(jira_config_factory, mock_atlassian_jira):
+    """A fetcher for a Server/DC instance (not an atlassian.net URL)."""
+    with _server_fetcher(jira_config_factory, mock_atlassian_jira) as fetcher:
+        yield fetcher
+
+
+@pytest.fixture(params=[None, "false"], ids=["redacted", "diagnostic"])
+def privacy_active(request, monkeypatch):
+    """Run inside identity privacy, with and without the diagnostic switch."""
+    if request.param is None:
+        monkeypatch.delenv("IDENTITY_PRIVACY_REDACT_ERRORS", raising=False)
+    else:
+        monkeypatch.setenv("IDENTITY_PRIVACY_REDACT_ERRORS", request.param)
+    token = begin_identity_privacy_runtime()
+    yield
+    reset_identity_privacy_runtime(token)
 
 
 class TestDescriptionFormat:
@@ -154,10 +199,102 @@ class TestServerEpicLink:
     def test_reports_error_when_epic_link_stays_empty(self, server_fetcher):
         self._setup(server_fetcher, lambda: None)  # Jira accepts but ignores it
 
-        with pytest.raises(ValueError, match="Epic Link field is not set"):
+        with pytest.raises(JiraEpicLinkError, match="Epic Link field is not set"):
             server_fetcher.link_issue_to_epic("T-1", "E-1")
 
+        server_fetcher.jira.post.assert_called_once()  # the epic API was tried
         server_fetcher.jira.create_issue_link.assert_not_called()
+
+    def test_epic_api_links_when_the_field_is_not_on_the_edit_screen(
+        self, server_fetcher
+    ):
+        value: list[str | None] = [None]
+        self._setup(server_fetcher, lambda: value[0])
+        server_fetcher.jira.update_issue.side_effect = _jira_http_error(
+            400, {"errorMessages": [], "errors": {"customfield_10100": SCREEN_ERROR}}
+        )
+
+        def post(path: str, data: dict[str, Any]) -> None:
+            value[0] = "E-1"
+
+        server_fetcher.jira.post.side_effect = post
+
+        server_fetcher.link_issue_to_epic("T-1", "E-1")
+
+        server_fetcher.jira.post.assert_called_once_with(
+            "rest/agile/1.0/epic/E-1/issue", data={"issues": ["T-1"]}
+        )
+        server_fetcher.get_issue.assert_called_once_with("T-1")
+
+    def test_epic_api_result_is_read_back_after_a_lost_answer(self, server_fetcher):
+        value: list[str | None] = [None]
+        self._setup(server_fetcher, lambda: value[0])
+        server_fetcher.jira.update_issue.side_effect = _jira_http_error(
+            400, {"errors": {"customfield_10100": SCREEN_ERROR}}
+        )
+
+        def post(path: str, data: dict[str, Any]) -> None:
+            value[0] = "E-1"  # applied, but the answer is lost
+            raise requests.ReadTimeout("slow")
+
+        server_fetcher.jira.post.side_effect = post
+
+        server_fetcher.link_issue_to_epic("T-1", "E-1")
+
+        server_fetcher.get_issue.assert_called_once_with("T-1")
+
+    def test_names_the_jira_reason_of_every_way_tried(
+        self, server_fetcher, privacy_active
+    ):
+        self._setup(server_fetcher, lambda: None)
+        server_fetcher.jira.update_issue.side_effect = _jira_http_error(
+            400, {"errors": {"customfield_10100": SCREEN_ERROR}}
+        )
+        server_fetcher.jira.post.side_effect = _jira_http_error(
+            403, {"errorMessages": ["CANARY-PERSON may not edit E-1"]}
+        )
+
+        with pytest.raises(JiraEpicLinkError) as exc_info:
+            server_fetcher.link_issue_to_epic("T-1", "E-1")
+
+        message = str(exc_info.value)
+        assert message.startswith("Could not link issue T-1 to epic E-1:")
+        assert f"Epic Link field customfield_10100 (HTTP 400: {SCREEN_ERROR})" in (
+            message
+        )
+        assert "Jira Software epic API (HTTP 403: <redacted>)" in message
+        assert "CANARY" not in message
+
+    def test_not_an_epic_is_a_link_error(self, server_fetcher):
+        self._setup(server_fetcher, lambda: None)
+        server_fetcher.jira.get_issue.side_effect = lambda key, **kwargs: {
+            "key": key,
+            "fields": {"issuetype": {"name": "Task"}},
+        }
+
+        with pytest.raises(JiraEpicLinkError, match="E-1 is not an Epic"):
+            server_fetcher.link_issue_to_epic("T-1", "E-1")
+
+        server_fetcher.jira.update_issue.assert_not_called()
+        server_fetcher.jira.post.assert_not_called()
+
+    def test_epic_outside_the_allowlist_is_refused_before_any_write(
+        self, jira_config_factory, mock_atlassian_jira
+    ):
+        with _server_fetcher(
+            jira_config_factory, mock_atlassian_jira, projects_filter="T"
+        ) as fetcher:
+            self._setup(fetcher, lambda: None)
+            fetcher.jira.issue.side_effect = lambda key, **kwargs: {
+                "key": key,
+                "fields": {"project": {"key": key.split("-")[0]}},
+            }
+
+            with pytest.raises(ScopeViolationError):
+                fetcher.link_issue_to_epic("T-1", "E-1")
+
+            fetcher.jira.update_issue.assert_not_called()
+            fetcher.jira.post.assert_not_called()
 
     def test_children_are_searched_by_cf_number(self, server_fetcher):
         server_fetcher.jira.get_all_fields.return_value = [
@@ -258,15 +395,90 @@ class TestServerCreateWithEpicLink:
         assert "customfield_10100" not in fields
         server_fetcher.link_issue_to_epic.assert_called_once_with("T-1", "E-1")
 
+    def _setup_epic_field(self, fetcher, make_issue_data, create_screen):
+        fetcher.jira.get_all_fields.return_value = [
+            {
+                "id": "customfield_10100",
+                "name": "Epic-Link",
+                "schema": {"custom": EPIC_LINK_TYPE},
+            }
+        ]
+        fetcher.get_field_ids_to_epic = MagicMock(
+            return_value={"epic_link": "customfield_10100"}
+        )
+        fetcher.get_create_fields = MagicMock(
+            return_value=[{"fieldId": field_id} for field_id in create_screen]
+        )
+        fetcher.jira.create_issue.return_value = {"id": "1", "key": "T-1"}
+        fetcher.jira.get_issue.return_value = make_issue_data()
+        fetcher.link_issue_to_epic = MagicMock()
+
+    def test_epic_link_on_the_create_screen_stays_in_the_create(
+        self, server_fetcher, make_issue_data
+    ):
+        self._setup_epic_field(
+            server_fetcher, make_issue_data, ["summary", "customfield_10100"]
+        )
+
+        server_fetcher.create_issue(
+            project_key="T", summary="s", issue_type="12100", epic_link="E-1"
+        )
+
+        fields = server_fetcher.jira.create_issue.call_args[1]["fields"]
+        assert fields["customfield_10100"] == "E-1"
+        server_fetcher.get_create_fields.assert_called_once_with("T", "12100")
+        server_fetcher.link_issue_to_epic.assert_not_called()
+
+    def test_epic_link_missing_from_the_create_screen_is_set_after_creation(
+        self, server_fetcher, make_issue_data
+    ):
+        self._setup_epic_field(server_fetcher, make_issue_data, ["summary"])
+
+        server_fetcher.create_issue(
+            project_key="T", summary="s", issue_type="12100", epic_link="E-1"
+        )
+
+        fields = server_fetcher.jira.create_issue.call_args[1]["fields"]
+        assert "customfield_10100" not in fields
+        server_fetcher.link_issue_to_epic.assert_called_once_with("T-1", "E-1")
+
     def test_failed_link_says_the_issue_exists(self, server_fetcher):
         server_fetcher.jira.get_all_fields.return_value = []
         server_fetcher.get_field_ids_to_epic = MagicMock(
             return_value={"epic_link": "customfield_10100"}
         )
         server_fetcher.jira.create_issue.return_value = {"id": "1", "key": "T-1"}
-        server_fetcher.link_issue_to_epic = MagicMock(side_effect=ValueError("x"))
+        server_fetcher.link_issue_to_epic = MagicMock(
+            side_effect=JiraEpicLinkError("Could not link issue T-1 to epic E-1.")
+        )
 
-        with pytest.raises(ValueError, match="T-1 was created"):
+        with pytest.raises(JiraEpicLinkError) as exc_info:
             server_fetcher.create_issue(
                 project_key="T", summary="s", issue_type="Task", epic_link="E-1"
             )
+
+        message = str(exc_info.value)
+        assert "T-1 was created" in message
+        assert "do not create it again" in message
+        assert message.endswith("Reason: Could not link issue T-1 to epic E-1.")
+
+    def test_failed_link_reason_is_redacted_unless_identity_free(
+        self, server_fetcher, privacy_active
+    ):
+        server_fetcher.jira.get_all_fields.return_value = []
+        server_fetcher.get_field_ids_to_epic = MagicMock(
+            return_value={"epic_link": "customfield_10100"}
+        )
+        server_fetcher.jira.create_issue.return_value = {"id": "1", "key": "T-1"}
+        server_fetcher.link_issue_to_epic = MagicMock(
+            side_effect=_jira_http_error(500, {"errorMessages": ["CANARY-PERSON"]})
+        )
+
+        with pytest.raises(JiraEpicLinkError) as exc_info:
+            server_fetcher.create_issue(
+                project_key="T", summary="s", issue_type="Task", epic_link="E-1"
+            )
+
+        message = str(exc_info.value)
+        assert message.endswith("Reason: HTTP 500: <redacted>")
+        assert "CANARY" not in message
