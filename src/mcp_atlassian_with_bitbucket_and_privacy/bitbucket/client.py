@@ -5,6 +5,7 @@ with automatic platform detection based on URL.
 """
 
 import errno
+import json
 import logging
 import math
 import os
@@ -1020,12 +1021,19 @@ class BitbucketClient:
 
         results = self._paginate(path, params=params, max_results=max_results)
         if compact:
-            return [self._compact_pull_request(pr) for pr in results]
+            return [self._compact_pull_request(pr, list_row=True) for pr in results]
         return results
 
     @staticmethod
-    def _compact_pull_request(data: dict[str, Any]) -> dict[str, Any]:
-        """Extract essential PR fields, stripping verbose nested objects."""
+    def _compact_pull_request(
+        data: dict[str, Any], *, list_row: bool = False
+    ) -> dict[str, Any]:
+        """Extract essential PR fields, stripping verbose nested objects.
+
+        Reads Cloud (``source``/``destination``) and Server/DC
+        (``fromRef``/``toRef``) pull requests. ``list_row`` gives the short
+        form of a list: counts instead of the description and reviewers.
+        """
 
         def _user_name(user_obj: Any) -> str | None:
             if not user_obj or not isinstance(user_obj, dict):
@@ -1072,55 +1080,111 @@ class BitbucketClient:
             return _user_name(user_obj)
 
         def _branch_info(ref: Any) -> dict[str, str | None] | None:
+            """Branch, repository and head commit of a Cloud or Server/DC ref."""
             if not ref or not isinstance(ref, dict):
                 return None
-            branch = ref.get("branch", {})
-            repo = ref.get("repository", {})
+            branch = ref.get("branch")
+            name = branch.get("name") if isinstance(branch, dict) else None
+            ref_id = ref.get("id")
+            if not name:
+                name = ref.get("displayId") or (
+                    ref_id.removeprefix("refs/heads/")
+                    if isinstance(ref_id, str)
+                    else None
+                )
+            repo = ref.get("repository")
+            repo_name = None
+            if isinstance(repo, dict):
+                project = repo.get("project")
+                project_key = project.get("key") if isinstance(project, dict) else None
+                repo_name = repo.get("full_name") or (
+                    f"{project_key}/{repo.get('slug')}"
+                    if project_key and repo.get("slug")
+                    else repo.get("slug")
+                )
+            commit = ref.get("commit")
+            head = (
+                commit.get("hash") if isinstance(commit, dict) else None
+            ) or ref.get("latestCommit")
             return {
-                "branch": branch.get("name") if isinstance(branch, dict) else None,
-                "repo": repo.get("full_name") or repo.get("slug")
-                if isinstance(repo, dict)
-                else None,
-                "commit": (ref.get("commit", {}) or {}).get("hash", "")[:12],
+                "branch": name,
+                "repo": repo_name,
+                "commit": str(head or "")[:12],
             }
 
-        reviewers = data.get("reviewers") or []
-        participants = data.get("participants") or []
+        def _approved(entry: dict[str, Any]) -> bool:
+            status = entry.get("status")
+            return bool(entry.get("approved")) or (
+                isinstance(status, str) and status.casefold() == "approved"
+            )
+
+        reviewers = [r for r in data.get("reviewers") or [] if isinstance(r, dict)]
+        participants = [
+            p for p in data.get("participants") or [] if isinstance(p, dict)
+        ]
         author = data.get("author", {})
         author_user = (
             author.get("user") if isinstance(author, dict) else None
         ) or author
 
-        return {
+        # Server/DC keeps the approvals of reviewers on the reviewers, Cloud on
+        # the participants; a person in both lists counts once.
+        approvers: list[Any] = []
+        seen: set[str] = set()
+        for entry in (*participants, *reviewers):
+            if not _approved(entry):
+                continue
+            user = entry.get("user") or entry
+            marker = json.dumps(user, sort_keys=True, default=str)
+            if marker not in seen:
+                seen.add(marker)
+                approvers.append(user)
+
+        properties = data.get("properties")
+        properties = properties if isinstance(properties, dict) else {}
+        links = data.get("links") or {}
+        self_links = links.get("self") if isinstance(links, dict) else None
+        html = (
+            (links.get("html", {}) or {}).get("href")
+            if isinstance(links, dict)
+            else None
+        )
+        if not html and isinstance(self_links, list) and self_links:
+            first = self_links[0]
+            html = first.get("href") if isinstance(first, dict) else None
+        source = _branch_info(data.get("source") or data.get("fromRef"))
+        destination = _branch_info(data.get("destination") or data.get("toRef"))
+        summary = {
             "id": data.get("id"),
             "title": data.get("title"),
             "state": data.get("state"),
+            "draft": data.get("draft"),
             "author": _compact_identity(author_user),
-            "source": _branch_info(data.get("source")),
-            "destination": _branch_info(data.get("destination")),
+            "source": source,
+            "destination": destination,
+            "created_on": data.get("created_on") or data.get("createdDate"),
+            "updated_on": data.get("updated_on") or data.get("updatedDate"),
+            "comment_count": data.get("comment_count", properties.get("commentCount")),
+            "task_count": data.get("task_count", properties.get("openTaskCount")),
+        }
+        if list_row:
+            # One row of a list: enough to pick a pull request, without the
+            # description and the reviewer objects that made lists huge.
+            return {
+                **summary,
+                "reviewer_count": len(reviewers),
+                "approval_count": len(approvers),
+                "links": {"html": html},
+            }
+        return {
+            **summary,
             "description": data.get("description")
-            or data.get("summary", {}).get("raw", ""),
-            "created_on": data.get("created_on"),
-            "updated_on": data.get("updated_on"),
-            "comment_count": data.get("comment_count"),
-            "task_count": data.get("task_count"),
-            "reviewers": [
-                _compact_identity(r.get("user") or r)
-                for r in reviewers
-                if isinstance(r, dict)
-            ],
-            "approved_by": [
-                _compact_identity(p.get("user") or p)
-                for p in participants
-                if isinstance(p, dict)
-                and (p.get("approved") or p.get("status") == "approved")
-            ],
+            or (data.get("summary") or {}).get("raw", ""),
+            "reviewers": [_compact_identity(r.get("user") or r) for r in reviewers],
+            "approved_by": [_compact_identity(user) for user in approvers],
             "merge_commit": (data.get("merge_commit") or {}).get("hash"),
             "close_source_branch": data.get("close_source_branch"),
-            "draft": data.get("draft"),
-            "links": {
-                "html": (data.get("links", {}).get("html", {}) or {}).get("href"),
-            },
+            "links": {"html": html},
         }
 
     @staticmethod

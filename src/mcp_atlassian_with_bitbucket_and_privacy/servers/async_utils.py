@@ -393,6 +393,41 @@ def _reset_url_check_cache() -> None:
         _url_check_passed.clear()
 
 
+# URLs whose address check is running, with the number of checks running.
+_url_check_running: dict[str, int] = {}
+
+
+def _url_check_track(url: str, delta: int) -> None:
+    with _url_check_lock:
+        count = _url_check_running.get(url, 0) + delta
+        if count > 0:
+            _url_check_running[url] = count
+        else:
+            _url_check_running.pop(url, None)
+
+
+async def _running_check_passed(url: str) -> bool:
+    """Wait for a check of the same URL that is already running.
+
+    Parallel calls of one tenant carry the same URL. Instead of taking another
+    thread (and being refused while all are busy), a call waits for the
+    running check and takes its remembered result.
+
+    Returns:
+        True if that check passed; False if none was running or it did not
+        pass, and the caller checks the URL itself.
+    """
+    deadline = time.monotonic() + URL_CHECK_TIMEOUT
+    while True:
+        with _url_check_lock:
+            running = url in _url_check_running
+        if _url_check_cached(url):
+            return True
+        if not running or time.monotonic() >= deadline:
+            return False
+        await anyio.sleep(0.01)
+
+
 async def run_url_check(url: str, *, connect_time_pinning: bool = True) -> str | None:
     """Check a request-supplied URL for SSRF, including its DNS lookup.
 
@@ -416,12 +451,18 @@ async def run_url_check(url: str, *, connect_time_pinning: bool = True) -> str |
     """
     if connect_time_pinning and _url_check_cached(url):
         return None
+    if connect_time_pinning and await _running_check_passed(url):
+        return None
     sem = _url_check_semaphore(is_trusted_upstream(url))
     queue_until = time.monotonic() + URL_CHECK_QUEUE_WAIT
     while not sem.acquire(blocking=False):
+        # A parallel check of the same URL may have passed meanwhile.
+        if connect_time_pinning and _url_check_cached(url):
+            return None
         if time.monotonic() >= queue_until:
             raise UrlCheckBusy(URL_CHECK_BUSY_MESSAGE)
         await anyio.sleep(0.01)
+    _url_check_track(url, 1)
     claim = threading.Lock()
     state = {"started": False, "dropped": False}
 
@@ -453,6 +494,7 @@ async def run_url_check(url: str, *, connect_time_pinning: bool = True) -> str |
             return None
         return f"DNS resolution failed for {hostname}"
     finally:
+        _url_check_track(url, -1)
         with claim:
             if not state["started"]:
                 state["dropped"] = True

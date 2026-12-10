@@ -13,8 +13,29 @@ All notable changes to this project will be documented in this file.
   `jira_edit_comment`: `wiki` writes and returns the text unchanged, so wiki
   markup and literal underscores survive a read-modify-write
 - Uploaded attachments report `stored_filename`, the name `!name.png!` must use
+- `return_fields` on `jira_create_issue`
+- `jira_create_issue_link` names how Jira reads the new link (`reads`, for
+  example "PROJ-1 blocks PROJ-2"), and its description explains the direction
+
+### Changed
+
+- `jira_create_issue` returns only `key`, `summary` and `status` unless
+  `return_fields` asks for more (`'*all'` for the whole issue), so the
+  description sent is not echoed back
+- `bitbucket_list_pull_requests` with `compact=true` returns one short row per
+  pull request: branches with head commit and the number of comments, tasks,
+  reviewers and approvals instead of the description and reviewer objects
 
 ### Fixed
+
+- `jira_search_projects` and `jira_get_all_projects` under identity privacy
+  keep project keys and names readable; a project lead is still protected
+- Compact Bitbucket Server/DC pull requests name their source and destination
+  branch (`fromRef`/`toRef`) and count approvals given by reviewers
+- Parallel calls with the same request URL wait for its running address
+  check instead of answering "Server busy checking request URLs"
+- A Jira attachment path that does not exist on the MCP server says that
+  paths are read on the server and points to `attachments_base64`
 
 - `jira_link_to_epic` on Server/DC sets the Epic Link field and reads it back
   instead of reporting success for an ignored `parent` update

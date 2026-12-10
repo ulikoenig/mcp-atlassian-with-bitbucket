@@ -577,3 +577,29 @@ class TestServerCreateWithEpicLink:
         message = str(exc_info.value)
         assert message.endswith("Reason: HTTP 500: <redacted>")
         assert "CANARY" not in message
+
+
+class TestCreateIssueAnswerSize:
+    """The answer of a create does not echo the whole issue back (J6)."""
+
+    def test_requested_fields_keep_the_answer_small(
+        self, server_fetcher, make_issue_data
+    ):
+        data = make_issue_data()
+        data["fields"]["description"] = "LONG-DESCRIPTION " * 600
+        server_fetcher.jira.create_issue.return_value = {"id": "1", "key": "T-1"}
+        server_fetcher.jira.get_issue.return_value = data
+
+        issue = server_fetcher.create_issue(
+            project_key="T",
+            summary="s",
+            issue_type="10",
+            return_fields="key,summary,status",
+        )
+
+        rendered = json.dumps(issue.to_simplified_dict())
+        assert len(rendered) < 1000
+        assert "LONG-DESCRIPTION" not in rendered
+        assert server_fetcher.jira.get_issue.call_args.kwargs["fields"] == (
+            "key,summary,status"
+        )

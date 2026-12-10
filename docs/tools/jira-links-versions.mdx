@@ -26,8 +26,8 @@ Create a link between two Jira issues.
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `link_type` | `string` | Yes | The type of link to create (e.g., 'Duplicate', 'Blocks', 'Relates to') |
-| `inward_issue_key` | `string` | Yes | The key of the inward issue (e.g., 'PROJ-123', 'ACV2-642') |
-| `outward_issue_key` | `string` | Yes | The key of the outward issue (e.g., 'PROJ-456') |
+| `inward_issue_key` | `string` | Yes | The issue the link reads from. Jira reads a link as '<inward_issue_key> <outward text of the type> <outward_issue_key>': for 'Blocks' (outward text 'blocks'), inward PROJ-1 and outward PROJ-2 read 'PROJ-1 blocks PROJ-2'. The texts of each type are listed by jira_get_link_types. |
+| `outward_issue_key` | `string` | Yes | The issue the link points to (see inward_issue_key). To put PROJ-1 into a container issue CONT-1 with a type whose outward text is 'contained in', pass PROJ-1 as inward_issue_key and CONT-1 as outward_issue_key. |
 | `comment` | `string` | No | (Optional) Comment to add to the link. Rejected when either linked issue belongs to a project listed in JIRA_INTERNAL_ONLY_PROJECTS (a link comment may be customer-visible on JSM and cannot be forced internal): create the link without a comment, then post an internal note with jira_add_comment(public=false) on the relevant issue. |
 | `comment_visibility` | `string` | No | (Optional) Visibility settings for the comment as JSON string (e.g. '`{"type":"group","value":"jira-users"}`') |
 

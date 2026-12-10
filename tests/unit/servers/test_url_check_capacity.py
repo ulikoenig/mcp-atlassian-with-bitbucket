@@ -79,6 +79,29 @@ async def test_burst_wider_than_the_pool_is_queued(
     assert len(lookups) == 20
 
 
+async def test_parallel_calls_with_one_url_share_its_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Parallel calls of one tenant wait for the running check of their URL.
+
+    The lookup takes longer than the queue wait, and there is one thread:
+    without sharing the check, four of the five calls were refused as busy.
+    """
+    lookups = _fake_dns(monkeypatch, delay=0.3)
+    monkeypatch.setenv(async_utils.URL_CHECK_WORKERS_ENV, "1")
+    monkeypatch.setattr(async_utils, "URL_CHECK_QUEUE_WAIT", 0.1)
+    results: list[str | None] = []
+
+    async def one() -> None:
+        results.append(await async_utils.run_url_check("https://bb.example.test"))
+
+    async with anyio.create_task_group() as tg:
+        for _ in range(5):
+            tg.start_soon(one)
+    assert results == [None] * 5
+    assert lookups == ["bb.example.test"]
+
+
 async def test_wait_for_a_thread_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
     release = threading.Event()
 

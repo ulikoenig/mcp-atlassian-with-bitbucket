@@ -71,6 +71,10 @@ _LINK_KEY_MARKERS = (
     "thumb",
     "url",
 )
+#: Tools that answer with a bare list of projects. A project pairs a name with
+#: an avatar like a person; its items are walked as the ``projects`` field, so
+#: key and name stay readable while a nested lead is still protected.
+_PROJECT_LIST_TOOLS = frozenset({"jira_get_all_projects", "jira_search_projects"})
 #: Tools whose raw dev-status ``detail`` objects carry third-party shapes.
 _DEVELOPMENT_INFO_TOOLS = frozenset(
     {
@@ -261,7 +265,11 @@ class JiraIdentityAdapter:
             )
         )
         try:
-            return self._walk(value, current_identity=current_identity)
+            return self._walk(
+                value,
+                current_identity=current_identity,
+                field_name="projects" if tool_name in _PROJECT_LIST_TOOLS else None,
+            )
         finally:
             reset_known_emails(token)
 

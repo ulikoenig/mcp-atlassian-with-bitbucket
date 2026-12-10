@@ -738,6 +738,7 @@ class IssuesMixin(
         assignee: str | dict[str, Any] | None = None,
         components: list[str | dict[str, Any]] | None = None,
         description_format: str | None = "markdown",
+        return_fields: str | list[str] | tuple[str, ...] | set[str] | None = None,
         **kwargs: Any,  # noqa: ANN401 - Dynamic field types are necessary for Jira API
     ) -> JiraIssue:
         """
@@ -754,6 +755,9 @@ class IssuesMixin(
                 or {"id": ...} / {"name": ...} objects
             description_format: ``markdown`` (default) converts the description;
                 ``wiki`` stores it unchanged as Jira wiki markup
+            return_fields: Fields of the created issue to return (comma-separated
+                string, collection, or ``"*all"``). None returns the default
+                field set.
             **kwargs: Additional fields to set on the issue
 
         Returns:
@@ -945,16 +949,8 @@ class IssuesMixin(
             # exists now: a failure from here on must not read like a failed
             # create, or the caller creates it a second time.
             try:
-                issue_data = self.jira.get_issue(
-                    issue_key,
-                    **_privacy_issue_metadata_kwargs(),
-                )
-                if not isinstance(issue_data, dict):
-                    msg = f"Unexpected return value type from `jira.get_issue`: {type(issue_data)}"
-                    logger.error(msg)
-                    raise TypeError(msg)
-                return JiraIssue.from_api_response(
-                    issue_data, **output_scope_kwargs(self)
+                return self._read_back_issue(
+                    issue_key, self._normalize_return_fields(return_fields)
                 )
             except ScopeViolationError:
                 raise
@@ -1694,7 +1690,7 @@ class IssuesMixin(
             # The update is applied now: a failure from here on must not read
             # like a failed update, or the caller repeats it.
             try:
-                issue = self._read_back_updated_issue(issue_key, return_fields_param)
+                issue = self._read_back_issue(issue_key, return_fields_param)
             except ScopeViolationError:
                 raise
             except Exception as read_error:
@@ -1717,13 +1713,13 @@ class IssuesMixin(
             logger.error(f"Error updating issue {issue_key}: {error_msg}")
             raise ValueError(f"Failed to update issue {issue_key}: {error_msg}") from e
 
-    def _read_back_updated_issue(
+    def _read_back_issue(
         self, issue_key: str, return_fields_param: str | None
     ) -> JiraIssue:
-        """Read an issue after an update and convert it to a ``JiraIssue``.
+        """Read an issue after a write and convert it to a ``JiraIssue``.
 
         Args:
-            issue_key: The updated issue.
+            issue_key: The written issue.
             return_fields_param: The fields to return, or None for the default.
 
         Returns:

@@ -415,9 +415,12 @@ async def list_pull_requests(
     compact: Annotated[
         bool,
         Field(
-            description="Return only essential fields (id, title, author, branches, "
-            "state, reviewers) instead of the full API response. "
-            "Reduces output size by ~90%. Recommended for LLM consumption.",
+            description="Return one short row per pull request instead of the "
+            "full API response: id, title, state, draft, author, source and "
+            "destination (branch, repository, head commit), dates, and the "
+            "number of comments, tasks, reviewers and approvals; no "
+            "description. Use bitbucket_get_pull_request for one pull "
+            "request in full. Recommended for LLM consumption.",
             default=False,
         ),
     ] = False,

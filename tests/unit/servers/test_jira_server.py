@@ -1044,6 +1044,7 @@ async def test_create_issue(jira_client, mock_jira_fetcher):
         description="This is a new task",
         assignee=None,
         components=["Frontend", "API"],
+        return_fields=["key", "summary", "status"],
         priority={"name": "Medium"},
     )
 
@@ -1116,6 +1117,23 @@ async def test_create_remote_issue_link(
 
 
 @pytest.mark.anyio
+async def test_create_issue_returns_all_fields_only_on_request(
+    jira_client, mock_jira_fetcher
+):
+    """The full issue comes back only for return_fields='*all'."""
+    await jira_client.call_tool(
+        "jira_create_issue",
+        {
+            "project_key": "TEST",
+            "summary": "New Issue",
+            "issue_type": "Task",
+            "return_fields": "*all",
+        },
+    )
+    assert mock_jira_fetcher.create_issue.call_args.kwargs["return_fields"] is None
+
+
+@pytest.mark.anyio
 async def test_create_issue_accepts_json_string(jira_client, mock_jira_fetcher):
     """Ensure additional_fields can be a JSON string."""
     response = await jira_client.call_tool(
@@ -1141,6 +1159,7 @@ async def test_create_issue_accepts_json_string(jira_client, mock_jira_fetcher):
         description=None,
         assignee=None,
         components=None,
+        return_fields=["key", "summary", "status"],
         labels=["ai", "test"],
     )
 

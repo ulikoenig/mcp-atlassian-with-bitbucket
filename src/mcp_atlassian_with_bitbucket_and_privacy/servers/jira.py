@@ -2449,6 +2449,19 @@ async def create_issue(
         ),
     ] = None,
     description_format: Annotated[str, _DESCRIPTION_FORMAT_FIELD] = "markdown",
+    return_fields: Annotated[
+        str,
+        Field(
+            description=(
+                "(Optional) Fields of the created issue to return, comma-separated "
+                "(e.g. 'summary,status,duedate'). Defaults to 'key,summary,status' "
+                "to keep the answer small; the description you sent is not echoed "
+                "back. The issue 'key' is always returned. Use '*all' for the "
+                "complete issue, or read it later with jira_get_issue."
+            ),
+            default="key,summary,status",
+        ),
+    ] = "key,summary,status",
 ) -> str:
     """Create a new Jira issue with optional Epic link or parent for subtasks.
 
@@ -2498,8 +2511,19 @@ async def create_issue(
         params, components_list, extra_fields
     )
 
+    # Jira has no field of that name; it would collide with the parameter.
+    extra_fields.pop("return_fields", None)
+    return_fields_list: list[str] | None = None
+    if return_fields and return_fields.strip() != "*all":
+        return_fields_list = [
+            field.strip() for field in return_fields.split(",") if field.strip()
+        ]
     issue = await run_fetcher_call(
-        jira.create_issue, **params, components=merged_components, **extra_fields
+        jira.create_issue,
+        **params,
+        components=merged_components,
+        return_fields=return_fields_list,
+        **extra_fields,
     )
     _drop_denied_issue_data(ctx, issue)
     result = issue.to_simplified_dict()
@@ -2744,8 +2768,9 @@ async def update_issue(
             description=(
                 "(Optional) JSON string array or comma-separated list of file paths to attach to the issue. "
                 "Example: '/path/to/file1.txt,/path/to/file2.txt' or ['/path/to/file1.txt','/path/to/file2.txt']. "
-                "Requires the server to be able to read the paths; for remote or "
-                "containerized servers use 'attachments_base64' instead."
+                "The paths are read on the machine of the MCP server, inside its "
+                "files directory, never on the caller's machine; for a remote or "
+                "containerized server send the content with 'attachments_base64'."
             ),
             default=None,
         ),
@@ -3625,14 +3650,25 @@ async def create_issue_link(
     inward_issue_key: Annotated[
         str,
         Field(
-            description="The key of the inward issue (e.g., 'PROJ-123', 'ACV2-642')",
+            description=(
+                "The issue the link reads from. Jira reads a link as "
+                "'<inward_issue_key> <outward text of the type> "
+                "<outward_issue_key>': for 'Blocks' (outward text 'blocks'), "
+                "inward PROJ-1 and outward PROJ-2 read 'PROJ-1 blocks PROJ-2'. "
+                "The texts of each type are listed by jira_get_link_types."
+            ),
             pattern=ISSUE_KEY_PATTERN,
         ),
     ],
     outward_issue_key: Annotated[
         str,
         Field(
-            description="The key of the outward issue (e.g., 'PROJ-456')",
+            description=(
+                "The issue the link points to (see inward_issue_key). To put "
+                "PROJ-1 into a container issue CONT-1 with a type whose outward "
+                "text is 'contained in', pass PROJ-1 as inward_issue_key and "
+                "CONT-1 as outward_issue_key."
+            ),
             pattern=ISSUE_KEY_PATTERN,
         ),
     ],
@@ -3662,11 +3698,14 @@ async def create_issue_link(
 ) -> str:
     """Create a link between two Jira issues.
 
+    Jira reads a link as "<inward_issue_key> <outward text of the type>
+    <outward_issue_key>"; the answer names this sentence in "reads".
+
     Args:
         ctx: The FastMCP context.
         link_type: The type of link (e.g., 'Blocks').
-        inward_issue_key: The key of the source issue.
-        outward_issue_key: The key of the target issue.
+        inward_issue_key: The issue the link reads from.
+        outward_issue_key: The issue the link points to.
         comment: Optional comment text.
         comment_visibility: Optional JSON string for comment visibility.
 

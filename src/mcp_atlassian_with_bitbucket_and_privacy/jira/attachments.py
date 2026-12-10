@@ -517,7 +517,15 @@ class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
             # Check if file exists
             if not os.path.exists(file_path):
                 logger.error(f"File not found: {file_path}")
-                return {"success": False, "error": f"File not found: {file_path}"}
+                return {
+                    "success": False,
+                    "error": (
+                        f"File not found on the MCP server: {file_path}. The "
+                        "server reads paths on its own machine, not on the "
+                        "caller's; send the content with attachments_base64 "
+                        "instead."
+                    ),
+                }
 
             logger.info(f"Uploading attachment from {file_path} to issue {issue_key}")
 
