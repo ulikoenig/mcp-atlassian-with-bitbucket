@@ -5,9 +5,10 @@ import logging
 from typing import Annotated
 
 from fastmcp import Context, FastMCP
-from pydantic import Field
+from pydantic import BeforeValidator, Field
 
 from mcp_atlassian_with_bitbucket_and_privacy.bitbucket import BitbucketClient
+from mcp_atlassian_with_bitbucket_and_privacy.exceptions import IdentityFreeError
 from mcp_atlassian_with_bitbucket_and_privacy.privacy.alias_roundtrip import (
     resolve_identity_alias,
 )
@@ -42,22 +43,59 @@ def _resolve_ref(ref: str | None, at: str | None) -> str | None:
     return ref or at
 
 
+def _list_as_json_text(value: object) -> object:
+    """Take a list for a string parameter as its JSON array text.
+
+    The schema stays a plain string (clients reject ``anyOf``), but a caller
+    that sends a JSON array is understood instead of refused.
+    """
+    return json.dumps(value) if isinstance(value, list) else value
+
+
+def _reviewer_entries(reviewers: str | list[str] | None) -> list[str]:
+    """Split reviewers given as a list, a JSON array string or a comma list.
+
+    Raises:
+        IdentityFreeError: If the value is neither; the message quotes no value.
+    """
+    if not reviewers:
+        return []
+    items: object = reviewers
+    if isinstance(reviewers, str):
+        text = reviewers.strip()
+        if text.startswith("["):
+            try:
+                items = json.loads(text)
+            except ValueError as e:
+                raise IdentityFreeError(
+                    "reviewers: not a valid JSON array; pass a list or a "
+                    "comma-separated string"
+                ) from e
+        else:
+            items = text.split(",")
+    if not isinstance(items, list) or not all(isinstance(i, str) for i in items):
+        raise IdentityFreeError(
+            "reviewers: pass a list of strings or a comma-separated string"
+        )
+    return [item.strip() for item in items if item.strip()]
+
+
 def _resolve_bitbucket_reviewers(
-    reviewers: str | None,
+    reviewers: str | list[str] | None,
     client: BitbucketClient,
 ) -> list[str] | None:
-    if not reviewers:
+    entries = _reviewer_entries(reviewers)
+    if not entries:
         return None
     config = client.config
     return [
         resolve_identity_alias(
-            reviewer.strip(),
+            reviewer,
             service=ToolService.BITBUCKET,
             instance=str(config.url),
             prefer_local_id=bool(config.is_cloud),
         )
-        for reviewer in reviewers.split(",")
-        if reviewer.strip()
+        for reviewer in entries
     ]
 
 
@@ -508,10 +546,12 @@ async def create_pull_request(
     ] = None,
     reviewers: Annotated[
         str | None,
+        BeforeValidator(_list_as_json_text),
         Field(
             description=(
-                "Comma-separated reviewer usernames, UUIDs, or caller-bound "
-                "pid:v1: aliases when identity alias roundtrip is enabled."
+                "Reviewers as a comma-separated string or a JSON array: "
+                "usernames, UUIDs, or caller-bound pid:v1: aliases when "
+                "identity alias roundtrip is enabled."
             ),
             default=None,
         ),
@@ -659,10 +699,12 @@ async def update_pull_request(
     ] = None,
     reviewers: Annotated[
         str | None,
+        BeforeValidator(_list_as_json_text),
         Field(
             description=(
-                "Comma-separated reviewer usernames, UUIDs, or caller-bound "
-                "pid:v1: aliases when identity alias roundtrip is enabled."
+                "Reviewers as a comma-separated string or a JSON array: "
+                "usernames, UUIDs, or caller-bound pid:v1: aliases when "
+                "identity alias roundtrip is enabled."
             ),
             default=None,
         ),

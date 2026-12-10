@@ -38,6 +38,18 @@ All notable changes to this project will be documented in this file.
 - `jira_search` failures under identity privacy name the HTTP status and
   identity-free JQL errors instead of only "failed while identity privacy was
   enabled"
+- `jira_search` under identity privacy also shows "value does not exist",
+  unsupported operators and JQL syntax errors; a value is withheld unless its
+  field never holds a person, and quoted pieces of a syntax error are withheld
+- Tool failures under identity privacy name the upstream HTTP status (for
+  example 404 for an unknown Bitbucket commit), invalid tool arguments by
+  parameter name, and allowlist denials; upstream text stays withheld
+- `jira_create_issue`, `jira_update_issue` and `jira_transition_issue` say
+  that the write was applied when only reading the issue back failed, instead
+  of reporting the write as failed; a response withheld by the privacy filter
+  says whether the tool itself completed
+- `bitbucket_create_pull_request` and `bitbucket_update_pull_request` accept
+  `reviewers` as a list, a JSON array or a comma-separated string
 - A write cut off by a lost connection reports that its outcome is unknown
 
 **Client header check (opt-in)**

@@ -10,8 +10,10 @@ from requests.exceptions import ConnectionError as RequestsConnectionError
 from requests.exceptions import HTTPError
 
 from ..exceptions import (
+    IdentityFreeError,
     JiraEpicLinkError,
     MCPAtlassianAuthenticationError,
+    ReadBackError,
     ScopeViolationError,
 )
 from ..models.jira import JiraIssue
@@ -912,16 +914,11 @@ class IssuesMixin(
                 except ScopeViolationError:
                     raise
                 except Exception as link_error:
-                    reason = (
-                        str(link_error)
-                        if isinstance(link_error, JiraEpicLinkError)
-                        else privacy_safe_jira_error_reason(link_error)
-                    )
                     raise JiraEpicLinkError(
                         f"Issue {issue_key} was created, but it could not be "
                         f"linked to epic {deferred_epic}. Link it with "
                         "jira_link_to_epic; do not create it again. "
-                        f"Reason: {reason}"
+                        f"Reason: {privacy_safe_jira_error_reason(link_error)}"
                     ) from link_error
 
             # For Epics, perform the second step: update Epic-specific fields
@@ -944,16 +941,29 @@ class IssuesMixin(
                             "Continuing with the original Epic that was successfully created"
                         )
 
-            # Get the full issue data and convert to JiraIssue model
-            issue_data = self.jira.get_issue(
-                issue_key,
-                **_privacy_issue_metadata_kwargs(),
-            )
-            if not isinstance(issue_data, dict):
-                msg = f"Unexpected return value type from `jira.get_issue`: {type(issue_data)}"
-                logger.error(msg)
-                raise TypeError(msg)
-            return JiraIssue.from_api_response(issue_data, **output_scope_kwargs(self))
+            # Get the full issue data and convert to JiraIssue model. The issue
+            # exists now: a failure from here on must not read like a failed
+            # create, or the caller creates it a second time.
+            try:
+                issue_data = self.jira.get_issue(
+                    issue_key,
+                    **_privacy_issue_metadata_kwargs(),
+                )
+                if not isinstance(issue_data, dict):
+                    msg = f"Unexpected return value type from `jira.get_issue`: {type(issue_data)}"
+                    logger.error(msg)
+                    raise TypeError(msg)
+                return JiraIssue.from_api_response(
+                    issue_data, **output_scope_kwargs(self)
+                )
+            except ScopeViolationError:
+                raise
+            except Exception as read_error:
+                raise ReadBackError(
+                    f"Issue {issue_key} was created, but reading it back failed "
+                    f"({privacy_safe_jira_error_reason(read_error)}). Read it "
+                    "with jira_get_issue; do not create it again."
+                ) from read_error
 
         except Exception as e:
             self._handle_create_issue_error(e, issue_type)
@@ -1681,37 +1691,18 @@ class IssuesMixin(
                     )
                     # Continue with the update even if attachments fail
 
-            # Get the updated issue data and convert to JiraIssue model
-            issue_data = self.jira.get_issue(
-                issue_key,
-                fields=return_fields_param,
-                **_privacy_issue_metadata_kwargs(),
-            )
-            if isinstance(issue_data, str):
-                # atlassian-python-api can return a string on Jira Server/DC
-                # when response.json() fails. Try parsing it as JSON first.
-                try:
-                    issue_data = json.loads(issue_data)
-                except (ValueError, TypeError):
-                    logger.warning(
-                        f"get_issue returned a string for {issue_key}, "
-                        f"re-fetching via direct GET"
-                    )
-                    issue_data = self.jira.get(
-                        self.jira.resource_url("issue/" + issue_key)
-                    )
-            if not isinstance(issue_data, dict):
-                msg = (
-                    f"Unexpected return value type from `jira.get_issue`: "
-                    f"{type(issue_data)}"
-                )
-                logger.error(msg)
-                raise TypeError(msg)
-            issue = JiraIssue.from_api_response(
-                issue_data,
-                requested_fields=return_fields_param,
-                **output_scope_kwargs(self),
-            )
+            # The update is applied now: a failure from here on must not read
+            # like a failed update, or the caller repeats it.
+            try:
+                issue = self._read_back_updated_issue(issue_key, return_fields_param)
+            except ScopeViolationError:
+                raise
+            except Exception as read_error:
+                raise ReadBackError(
+                    f"Issue {issue_key} was updated, but reading it back failed "
+                    f"({privacy_safe_jira_error_reason(read_error)}). Read it "
+                    "with jira_get_issue; do not repeat the update."
+                ) from read_error
 
             # Add attachment results to the response if available
             if attachments_result:
@@ -1719,12 +1710,53 @@ class IssuesMixin(
 
             return issue
 
-        except ScopeViolationError:
+        except (ScopeViolationError, IdentityFreeError):
             raise
         except Exception as e:
             error_msg = privacy_safe_exception_detail(e)
             logger.error(f"Error updating issue {issue_key}: {error_msg}")
             raise ValueError(f"Failed to update issue {issue_key}: {error_msg}") from e
+
+    def _read_back_updated_issue(
+        self, issue_key: str, return_fields_param: str | None
+    ) -> JiraIssue:
+        """Read an issue after an update and convert it to a ``JiraIssue``.
+
+        Args:
+            issue_key: The updated issue.
+            return_fields_param: The fields to return, or None for the default.
+
+        Returns:
+            The issue as Jira returns it now.
+        """
+        issue_data = self.jira.get_issue(
+            issue_key,
+            fields=return_fields_param,
+            **_privacy_issue_metadata_kwargs(),
+        )
+        if isinstance(issue_data, str):
+            # atlassian-python-api can return a string on Jira Server/DC
+            # when response.json() fails. Try parsing it as JSON first.
+            try:
+                issue_data = json.loads(issue_data)
+            except (ValueError, TypeError):
+                logger.warning(
+                    f"get_issue returned a string for {issue_key}, "
+                    f"re-fetching via direct GET"
+                )
+                issue_data = self.jira.get(self.jira.resource_url("issue/" + issue_key))
+        if not isinstance(issue_data, dict):
+            msg = (
+                f"Unexpected return value type from `jira.get_issue`: "
+                f"{type(issue_data)}"
+            )
+            logger.error(msg)
+            raise TypeError(msg)
+        return JiraIssue.from_api_response(
+            issue_data,
+            requested_fields=return_fields_param,
+            **output_scope_kwargs(self),
+        )
 
     def _assignee_reference_id(self, assignee: dict[str, Any]) -> str:
         """Extract the deployment-specific ID from a resolved Jira user."""

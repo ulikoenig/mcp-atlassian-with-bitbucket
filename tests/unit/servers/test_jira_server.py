@@ -3299,6 +3299,30 @@ async def test_update_issue_records_operation_failure_and_continues(
 
 
 @pytest.mark.anyio
+async def test_update_issue_reports_applied_update_when_only_the_read_fails(
+    jira_client, mock_jira_fetcher
+):
+    """A failed read after the update must not report the update as failed."""
+    from mcp_atlassian_with_bitbucket_and_privacy.exceptions import ReadBackError
+
+    text = (
+        "Issue TEST-123 was updated, but reading it back failed (HTTP 500). "
+        "Read it with jira_get_issue; do not repeat the update."
+    )
+    mock_jira_fetcher.update_issue.side_effect = ReadBackError(text)
+
+    response = await jira_client.call_tool(
+        "jira_update_issue",
+        {"issue_key": "TEST-123", "fields": '{"summary":"Updated"}'},
+    )
+
+    result = json.loads(response.content[0].text)
+    assert result["operations_performed"] == ["fields_updated"]
+    assert result["operations_failed"] == [f"refetch: {text}"]
+    assert result["message"] == "Issue update completed with errors"
+
+
+@pytest.mark.anyio
 async def test_update_issue_reports_failure_when_all_operations_fail(
     jira_client, mock_jira_fetcher
 ):

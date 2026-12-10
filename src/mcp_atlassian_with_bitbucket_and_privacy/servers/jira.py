@@ -13,6 +13,7 @@ from requests.exceptions import HTTPError
 
 from mcp_atlassian_with_bitbucket_and_privacy.exceptions import (
     MCPAtlassianAuthenticationError,
+    ReadBackError,
 )
 from mcp_atlassian_with_bitbucket_and_privacy.jira.constants import (
     DEFAULT_READ_JIRA_FIELDS,
@@ -2999,6 +3000,13 @@ async def update_issue(
                         f"{failure.get('filename', 'unknown')}: "
                         f"{failure.get('error', 'upload failed')}"
                     )
+        except ReadBackError as e:
+            # The update was applied; only reading the issue back failed.
+            if any(
+                key not in ("attachments", "attachments_base64") for key in all_updates
+            ):
+                operations_performed.append("fields_updated")
+            operations_failed.append(f"refetch: {privacy_safe_jira_error_reason(e)}")
         except Exception as e:  # noqa: BLE001 - preserve later operations
             # Names the HTTP status and identity-free Jira reasons such as a
             # field that is not on the edit screen.

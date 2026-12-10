@@ -7,13 +7,18 @@ import json
 import logging
 from typing import Any
 
+import httpx
 import pytest
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 from requests import Response
 from requests.exceptions import HTTPError
 
-from mcp_atlassian_with_bitbucket_and_privacy.exceptions import JiraEpicLinkError
+from mcp_atlassian_with_bitbucket_and_privacy.exceptions import (
+    JiraEpicLinkError,
+    ReadBackError,
+    ScopeViolationError,
+)
 from mcp_atlassian_with_bitbucket_and_privacy.privacy import (
     CurrentIdentityResolver,
     IdentityPrivacyConfig,
@@ -425,8 +430,11 @@ async def test_jira_create_unstructured_errors_remain_redacted(
     with pytest.raises(ToolError) as exc_info:
         await server.call_tool("jira_create_issue", {})
 
-    assert "failed while identity privacy was enabled" in str(exc_info.value)
-    assert "CANARY" not in str(exc_info.value)
+    # Only the status of the upstream answer is named, never its text.
+    message = str(exc_info.value)
+    assert f"upstream answered HTTP {status} (" in message
+    assert "other details are withheld while identity privacy is enabled" in message
+    assert "CANARY" not in message
 
 
 @pytest.mark.anyio
@@ -464,6 +472,106 @@ async def test_other_link_to_epic_errors_remain_redacted() -> None:
 
     assert "failed while identity privacy was enabled" in str(exc_info.value)
     assert "CANARY" not in str(exc_info.value)
+
+
+@pytest.mark.anyio
+async def test_bitbucket_not_found_names_the_status_only() -> None:
+    server = _server_with_service_adapter(ToolService.BITBUCKET, ReplacingAdapter())
+    request = httpx.Request("GET", "https://bitbucket.example/rest/commits/abc")
+
+    @server.tool(name="bitbucket_get_commit")
+    async def get_commit() -> dict[str, str]:
+        response = httpx.Response(
+            404, request=request, json={"errors": [{"message": "CANARY-PERSON"}]}
+        )
+        raise httpx.HTTPStatusError("CANARY-PERSON", request=request, response=response)
+
+    with pytest.raises(ToolError) as exc_info:
+        await server.call_tool("bitbucket_get_commit", {})
+
+    message = str(exc_info.value)
+    assert "upstream answered HTTP 404 (Not Found)" in message
+    assert "withheld while identity privacy is enabled" in message
+    assert "CANARY" not in message
+
+
+@pytest.mark.anyio
+async def test_scope_denial_is_shown_without_an_upstream_status() -> None:
+    server = _server_with_adapter(ReplacingAdapter())
+    response = Response()
+    response.status_code = 404
+    response._content = b'{"errorMessages":["CANARY"]}'
+
+    @server.tool(name="jira_get_issue")
+    async def get_issue() -> dict[str, str]:
+        try:
+            raise HTTPError("CANARY", response=response)
+        except HTTPError as e:
+            raise ScopeViolationError(
+                "Jira issue 'X-1' is outside the configured JIRA_PROJECTS_FILTER "
+                "or could not be verified."
+            ) from e
+
+    with pytest.raises(ToolError) as exc_info:
+        await server.call_tool("jira_get_issue", {})
+
+    message = str(exc_info.value)
+    assert "Jira issue 'X-1' is outside the configured" in message
+    assert "404" not in message  # must not reveal whether the issue exists
+    assert "CANARY" not in message
+
+
+@pytest.mark.anyio
+async def test_read_back_error_says_the_write_happened() -> None:
+    server = _server_with_adapter(ReplacingAdapter())
+    text = (
+        "Issue T-1 was transitioned, but reading it back failed (HTTP 500). "
+        "Read it with jira_get_issue; do not repeat the transition."
+    )
+
+    @server.tool(name="jira_transition_issue")
+    async def transition() -> dict[str, str]:
+        raise ReadBackError(text)
+
+    with pytest.raises(ToolError) as exc_info:
+        await server.call_tool("jira_transition_issue", {})
+
+    assert str(exc_info.value) == f"Tool 'jira_transition_issue' failed: {text}"
+
+
+@pytest.mark.anyio
+async def test_invalid_arguments_name_the_parameter_but_not_the_value() -> None:
+    server = _server_with_service_adapter(ToolService.BITBUCKET, ReplacingAdapter())
+
+    @server.tool(name="bitbucket_create_pull_request")
+    async def create(reviewers: str) -> dict[str, str]:
+        return {"reviewers": reviewers}
+
+    with pytest.raises(ToolError) as exc_info:
+        await server.call_tool(
+            "bitbucket_create_pull_request", {"reviewers": ["CANARY-PERSON"]}
+        )
+
+    message = str(exc_info.value)
+    assert "invalid arguments: reviewers: Input should be a valid string" in message
+    assert "CANARY" not in message
+
+
+@pytest.mark.anyio
+async def test_blocked_response_says_whether_the_tool_ran() -> None:
+    server = _server_with_adapter(ReplacingAdapter(fail_with="CANARY"))
+
+    @server.tool(name="jira_create_issue")
+    async def create() -> dict[str, str]:
+        return {"key": "T-1"}
+
+    with pytest.raises(ToolError) as exc_info:
+        await server.call_tool("jira_create_issue", {})
+
+    message = str(exc_info.value)
+    assert "blocked tool 'jira_create_issue'" in message
+    assert "The tool itself completed" in message
+    assert "CANARY" not in message
 
 
 @pytest.mark.anyio

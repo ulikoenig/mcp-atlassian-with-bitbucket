@@ -5,8 +5,12 @@ from typing import Any
 
 from requests.exceptions import HTTPError
 
+from ..exceptions import ReadBackError, ScopeViolationError
 from ..models import JiraIssue, JiraTransition
-from ..privacy.runtime import privacy_safe_exception_detail
+from ..privacy.runtime import (
+    privacy_safe_exception_detail,
+    privacy_safe_jira_error_reason,
+)
 from ..utils.decorators import handle_auth_errors
 from ..utils.urls import path_segment, single_segment_ids
 from .protocols import IssueOperationsProto, UsersOperationsProto
@@ -370,8 +374,18 @@ class TransitionsMixin(ScopeMixin, IssueOperationsProto, UsersOperationsProto):
                 url = f"{base_url}/{path_segment(issue_key)}/transitions"
                 self.jira.post(url, data=payload)
 
-            # Return the updated issue
-            return self.get_issue(issue_key)
+            # Return the updated issue. The transition is applied now: a
+            # failure from here on must not read like a failed transition.
+            try:
+                return self.get_issue(issue_key)
+            except ScopeViolationError:
+                raise
+            except Exception as read_error:
+                raise ReadBackError(
+                    f"Issue {issue_key} was transitioned, but reading it back "
+                    f"failed ({privacy_safe_jira_error_reason(read_error)}). "
+                    "Read it with jira_get_issue; do not repeat the transition."
+                ) from read_error
         except ValueError as e:
             logger.error(
                 f"Value error transitioning issue {issue_key}: {privacy_safe_exception_detail(e)}"

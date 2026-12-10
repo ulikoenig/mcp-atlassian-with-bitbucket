@@ -9,6 +9,7 @@ from contextvars import ContextVar, Token
 
 from requests.exceptions import HTTPError
 
+from ..exceptions import IdentityFreeError
 from ..utils.url_redaction import scrub_url_userinfo
 
 # Jira error messages that name only a field id or a fixed text, never a
@@ -138,6 +139,8 @@ def privacy_safe_jira_error_reason(error: BaseException) -> str:
     Returns:
         A short reason that is safe to show while identity privacy is active.
     """
+    if isinstance(error, IdentityFreeError):
+        return str(error)
     if not is_identity_privacy_runtime_active():
         return privacy_safe_exception_detail(error)
     seen: set[int] = set()

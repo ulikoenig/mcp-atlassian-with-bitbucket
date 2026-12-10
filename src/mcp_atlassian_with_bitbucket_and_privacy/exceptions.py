@@ -15,10 +15,21 @@ class ScopeViolationError(ValueError):
     """
 
 
-class JiraEpicLinkError(ValueError):
-    """Raised when an issue cannot be linked to an epic.
+class IdentityFreeError(ValueError):
+    """An error whose message names no person.
 
-    The message is built only from the issue and epic keys, field ids, HTTP
-    status codes and closed, identity-free Jira error templates, so the
+    The message is built only from values the caller passed, keys, ids, field
+    ids, HTTP status codes and closed, identity-free error templates, so the
     identity privacy guard shows it to the caller unchanged.
+    """
+
+
+class JiraEpicLinkError(IdentityFreeError):
+    """Raised when an issue cannot be linked to an epic."""
+
+
+class ReadBackError(IdentityFreeError):
+    """Raised when a write was applied but reading the object back failed.
+
+    The caller must not repeat the write; it should read the object again.
     """

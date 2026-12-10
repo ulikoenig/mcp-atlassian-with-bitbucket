@@ -16,6 +16,7 @@ import requests
 
 from mcp_atlassian_with_bitbucket_and_privacy.exceptions import (
     JiraEpicLinkError,
+    ReadBackError,
     ScopeViolationError,
 )
 from mcp_atlassian_with_bitbucket_and_privacy.jira import JiraFetcher
@@ -367,6 +368,100 @@ class TestSearchErrorDetail:
 
     def test_non_http_error_gives_no_detail(self):
         assert _jira_query_error_detail(ValueError("x")) is None
+
+    @pytest.mark.parametrize(
+        "message",
+        [
+            # Wording of Jira Data Center with a German profile
+            "Der Wert 'NOSUCHPRJ42' existiert nicht für das Feld 'project'.",
+            "Der Operator '~' wird nicht von dem 'labels' Feld unterstützt.",
+            "The value 'NOSUCHPRJ42' does not exist for the field 'project'.",
+            "The operator '~' is not supported by the 'labels' field.",
+        ],
+    )
+    def test_value_and_operator_errors_without_person_are_shown(self, message):
+        detail = _jira_query_error_detail(self._http_error(400, [message]))
+        assert detail == f"Jira rejected the query (HTTP 400): {message}"
+
+    @pytest.mark.parametrize(
+        ("message", "expected"),
+        [
+            (
+                "Der Wert 'mmuster' existiert nicht für das Feld 'assignee'.",
+                "Der Wert '<redacted>' existiert nicht für das Feld 'assignee'.",
+            ),
+            (
+                "The value 'mmuster' does not exist for the field 'cf[10100]'.",
+                "The value '<redacted>' does not exist for the field 'cf[10100]'.",
+            ),
+        ],
+    )
+    def test_value_of_a_possible_person_field_is_withheld(self, message, expected):
+        detail = _jira_query_error_detail(self._http_error(400, [message]))
+        assert detail == f"Jira rejected the query (HTTP 400): {expected}"
+
+    @pytest.mark.parametrize(
+        ("message", "expected"),
+        [
+            (
+                "Fehler in der JQL-Abfrage: Am Ende der Abfrage wird ein Feldname "
+                "erwartet.",
+                "Fehler in der JQL-Abfrage: Am Ende der Abfrage wird ein Feldname "
+                "erwartet.",
+            ),
+            (
+                "Error in the JQL Query: Expecting operator but got 'mmuster'. "
+                "(line 1, character 5)",
+                "Error in the JQL Query: Expecting operator but got '<redacted>'. "
+                "(line 1, character 5)",
+            ),
+        ],
+    )
+    def test_syntax_error_keeps_the_text_but_not_quoted_pieces(self, message, expected):
+        detail = _jira_query_error_detail(self._http_error(400, [message]))
+        assert detail == f"Jira rejected the query (HTTP 400): {expected}"
+        assert "mmuster" not in detail
+
+
+class TestReadBackAfterWrite:
+    """A write that succeeded must not be reported as failed (J1)."""
+
+    @staticmethod
+    def _read_fails():
+        return _jira_http_error(500, {"errorMessages": ["CANARY-PERSON"]})
+
+    def test_create_says_the_issue_exists(self, server_fetcher, privacy_active):
+        server_fetcher.jira.create_issue.return_value = {"id": "1", "key": "T-1"}
+        server_fetcher.jira.get_issue.side_effect = self._read_fails()
+
+        with pytest.raises(ReadBackError) as exc_info:
+            server_fetcher.create_issue(project_key="T", summary="s", issue_type="10")
+
+        message = str(exc_info.value)
+        assert message.startswith("Issue T-1 was created, but reading it back failed")
+        assert "(HTTP 500: <redacted>)" in message
+        assert "do not create it again" in message
+        assert "CANARY" not in message
+
+    def test_update_says_the_update_was_applied(self, server_fetcher, privacy_active):
+        server_fetcher.jira.get_issue.side_effect = self._read_fails()
+
+        with pytest.raises(ReadBackError, match="T-1 was updated, but reading"):
+            server_fetcher.update_issue("T-1", fields={"summary": "new"})
+
+        server_fetcher.jira.update_issue.assert_called_once()
+
+    def test_transition_says_the_transition_was_applied(
+        self, server_fetcher, privacy_active
+    ):
+        server_fetcher.get_transitions_models = MagicMock(return_value=[])
+        server_fetcher.jira.resource_url.return_value = "https://jira.example.com/i"
+        server_fetcher.get_issue = MagicMock(side_effect=self._read_fails())
+
+        with pytest.raises(ReadBackError, match="T-1 was transitioned, but reading"):
+            server_fetcher.transition_issue("T-1", "31")
+
+        server_fetcher.jira.post.assert_called_once()
 
 
 class TestServerCreateWithEpicLink:
