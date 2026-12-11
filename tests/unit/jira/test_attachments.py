@@ -606,7 +606,9 @@ class TestAttachmentsMixin:
 
             # Assertions
             assert result["success"] is False
-            assert "File not found" in result["error"]
+            assert "File not found on the MCP server" in result["error"]
+            # A caller's local path cannot work on a remote server: say so.
+            assert "attachments_base64" in result["error"]
             attachments_mixin.jira.add_attachment_object.assert_not_called()
 
     def test_upload_attachment_api_error(self, attachments_mixin: AttachmentsMixin):

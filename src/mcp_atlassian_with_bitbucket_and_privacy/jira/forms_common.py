@@ -7,6 +7,7 @@ from typing import Any, TypeVar
 from requests.exceptions import HTTPError
 
 from ..exceptions import MCPAtlassianAuthenticationError
+from ..privacy.runtime import privacy_safe_exception_detail
 
 logger = logging.getLogger("mcp-jira")
 
@@ -128,6 +129,6 @@ def convert_datetime_to_timestamp(value: Any, field_type: str) -> Any:
         error_msg = (
             f"Invalid datetime format for {field_type} field: '{value}'. "
             f"Expected ISO 8601 format (e.g., '2024-12-17T19:00:00Z' or '2024-12-17') "
-            f"or Unix timestamp in milliseconds. Error: {str(e)}"
+            f"or Unix timestamp in milliseconds. Error: {privacy_safe_exception_detail(e)}"
         )
         raise ValueError(error_msg) from e

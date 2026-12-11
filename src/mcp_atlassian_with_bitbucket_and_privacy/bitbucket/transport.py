@@ -143,6 +143,8 @@ class _BoundedStream(httpx.SyncByteStream):
                 total += len(piece)
                 if self._limit and total > self._limit:
                     raise _too_large(self._limit)
+                if self._budget is not None:
+                    self._budget.add_bytes(len(piece))
                 yield piece
                 self._check()
 

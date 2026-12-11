@@ -15,6 +15,7 @@ from mcp_atlassian_with_bitbucket_and_privacy.privacy.runtime import (
     error_details_redacted,
     is_identity_privacy_runtime_active,
     privacy_safe_exception_detail,
+    privacy_safe_http_error_body,
 )
 from mcp_atlassian_with_bitbucket_and_privacy.utils.decorators import handle_auth_errors
 
@@ -135,18 +136,12 @@ class UsersMixin(JiraClient):
                 )
                 error_msg = "Unable to get current user account ID."
             else:
-                response_content = ""
-                if http_err.response is not None:
-                    try:
-                        response_content = http_err.response.text
-                    except Exception:
-                        response_content = "(could not decode response content)"
                 logger.error(
                     "HTTPError getting current user account ID: %s. Response: %s",
-                    http_err,
-                    response_content[:500],
+                    privacy_safe_exception_detail(http_err),
+                    privacy_safe_http_error_body(http_err)[:500],
                 )
-                error_msg = f"Unable to get current user account ID: {http_err}"
+                error_msg = f"Unable to get current user account ID: {privacy_safe_exception_detail(http_err)}"
             raise Exception(error_msg) from http_err
         except Exception as e:
             detail = privacy_safe_exception_detail(e)
@@ -334,7 +329,9 @@ class UsersMixin(JiraClient):
                             return user["key"]
             return None
         except Exception as e:
-            logger.info(f"Error looking up user directly: {str(e)}")
+            logger.info(
+                f"Error looking up user directly: {privacy_safe_exception_detail(e)}"
+            )
             return None
 
     def _resolve_server_dc_user_params(self, email: str) -> dict[str, str] | None:
@@ -370,7 +367,9 @@ class UsersMixin(JiraClient):
                         return {"key": user["key"]}
             return None
         except Exception as e:
-            logger.info(f"Error resolving server user by email: {e}")
+            logger.info(
+                f"Error resolving server user by email: {privacy_safe_exception_detail(e)}"
+            )
             return None
 
     def _lookup_user_by_permissions(self, username: str) -> str | None:
@@ -420,7 +419,9 @@ class UsersMixin(JiraClient):
                             return user["key"]
             return None
         except Exception as e:
-            logger.info(f"Error looking up user by permissions: {str(e)}")
+            logger.info(
+                f"Error looking up user by permissions: {privacy_safe_exception_detail(e)}"
+            )
             return None
 
     def _determine_user_api_params(self, identifier: str) -> dict[str, str]:
@@ -485,7 +486,9 @@ class UsersMixin(JiraClient):
                         f"Could not resolve email '{identifier}' to a valid account ID for Jira Cloud."
                     )
             except Exception as e:
-                logger.warning(f"Failed to resolve email '{identifier}': {e}")
+                logger.warning(
+                    f"Failed to resolve email '{identifier}': {privacy_safe_exception_detail(e)}"
+                )
                 raise ValueError(
                     f"Could not resolve email '{identifier}' to a valid account ID for Jira Cloud."
                 ) from e
@@ -576,12 +579,14 @@ class UsersMixin(JiraClient):
             data = self.jira.get(url, params=params)
         except HTTPError as http_err:
             logger.warning(
-                f"jira_search_assignable_users HTTPError for query={query!r}: {http_err}"
+                f"jira_search_assignable_users HTTPError for query={query!r}: {privacy_safe_exception_detail(http_err)}"
             )
             raise
         except Exception as e:
             logger.exception(f"jira_search_assignable_users failed for query={query!r}")
-            raise Exception(f"Error searching users for query '{query}': {e}") from e
+            raise Exception(
+                f"Error searching users for query '{query}': {privacy_safe_exception_detail(e)}"
+            ) from e
 
         if not isinstance(data, list):
             logger.error(
@@ -643,7 +648,7 @@ class UsersMixin(JiraClient):
                 f"Unexpected error getting/processing user profile for '{identifier}':"
             )
             raise Exception(
-                f"Error processing user profile for '{identifier}': {str(e)}"
+                f"Error processing user profile for '{identifier}': {privacy_safe_exception_detail(e)}"
             ) from e
 
     @handle_auth_errors("Jira API")
@@ -677,7 +682,9 @@ class UsersMixin(JiraClient):
             raise  # decorator handles 401/403; other HTTP errors propagate
         except Exception as e:
             logger.exception("Unexpected error getting current user profile:")
-            raise Exception(f"Error processing current user profile: {str(e)}") from e
+            raise Exception(
+                f"Error processing current user profile: {privacy_safe_exception_detail(e)}"
+            ) from e
 
     def _get_current_user_profile_data(
         self, expand: str | None = None

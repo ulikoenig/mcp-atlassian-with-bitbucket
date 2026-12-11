@@ -8,6 +8,7 @@ import logging
 import os
 import re
 import secrets
+import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any, Literal, Optional
@@ -1322,6 +1323,16 @@ def _resolve_proxy_upstream() -> tuple[str | None, str | None, str | None]:
     return instance_url, client_id, client_secret
 
 
+def _build_auth_provider_or_exit() -> HardenedOAuthProxy | None:
+    """Build the OAuth proxy; a misconfiguration ends the start with a message."""
+    try:
+        return _build_auth_provider()
+    except ValueError as error:
+        # A configuration error needs no traceback, only the corrected setting.
+        logger.error("OAuth proxy configuration error: %s", error)
+        sys.exit(f"OAuth proxy configuration error: {error}")
+
+
 def _build_auth_provider() -> HardenedOAuthProxy | None:
     """Create an opt-in OAuth proxy auth provider with DCR + discovery support."""
     if not is_env_truthy(OAUTH_PROXY_ENABLE_ENV, "false"):
@@ -1408,7 +1419,7 @@ def _build_auth_provider() -> HardenedOAuthProxy | None:
 main_mcp = AtlassianMCP(
     name="Atlassian MCP",
     lifespan=main_lifespan,
-    auth=_build_auth_provider(),
+    auth=_build_auth_provider_or_exit(),
 )
 main_mcp.mount(jira_mcp, namespace="jira")
 main_mcp.mount(confluence_mcp, namespace="confluence")

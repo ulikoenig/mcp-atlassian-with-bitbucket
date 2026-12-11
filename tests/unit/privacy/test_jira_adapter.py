@@ -442,3 +442,42 @@ def test_installation_without_explicit_transformer_protects_jira() -> None:
     assert result.structured_content is not None
     assert result.structured_content["name"].startswith("pid:v1:")
     assert "Sensitive Person" not in str(result.structured_content)
+
+
+@pytest.mark.parametrize("tool_name", ["jira_search_projects", "jira_get_all_projects"])
+def test_project_lists_keep_key_and_name_but_protect_the_lead(tool_name: str) -> None:
+    projects = [
+        {
+            "key": "PRJ",
+            "name": "Project Name",
+            "id": "10000",
+            "avatar": "https://jira.example/secure/projectavatar?pid=10000",
+            "avatarUrls": {"48x48": "https://jira.example/projectavatar?pid=10000"},
+            "html": "Project Name (<b>PRJ</b>)",
+            "lead": {
+                "name": "human01",
+                "key": "JIRAUSER1",
+                "displayName": "Sensitive Person",
+                "emailAddress": "sensitive@example.test",
+            },
+        }
+    ]
+
+    result = _adapter().transform(
+        tool_name=tool_name,
+        policy=ToolResponsePolicy(
+            service=ToolService.JIRA,
+            category=ResponseCategory.STRUCTURED,
+        ),
+        value=projects,
+        current_identity=None,
+    )
+
+    project = result[0]
+    assert project["key"] == "PRJ"
+    assert project["name"] == "Project Name"
+    assert "display_name" not in project
+    rendered = str(project["lead"])
+    assert "human01" not in rendered
+    assert "Sensitive" not in rendered
+    assert "sensitive@example.test" not in rendered

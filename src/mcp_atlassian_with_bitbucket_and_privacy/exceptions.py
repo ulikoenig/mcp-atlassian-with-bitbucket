@@ -13,3 +13,23 @@ class ScopeViolationError(ValueError):
     time a denial takes can still differ between a missing target and one
     outside the allowlist.
     """
+
+
+class IdentityFreeError(ValueError):
+    """An error whose message names no person.
+
+    The message is built only from values the caller passed, keys, ids, field
+    ids, HTTP status codes and closed, identity-free error templates, so the
+    identity privacy guard shows it to the caller unchanged.
+    """
+
+
+class JiraEpicLinkError(IdentityFreeError):
+    """Raised when an issue cannot be linked to an epic."""
+
+
+class ReadBackError(IdentityFreeError):
+    """Raised when a write was applied but reading the object back failed.
+
+    The caller must not repeat the write; it should read the object again.
+    """

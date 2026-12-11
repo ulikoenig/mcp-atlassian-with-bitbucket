@@ -45,6 +45,7 @@ from mcp_atlassian_with_bitbucket_and_privacy.utils.user_agent import (
 )
 
 from ..models.jira.adf import markdown_to_adf
+from ..privacy.runtime import privacy_safe_exception_detail
 from .config import JiraConfig, normalize_project_key
 from .utils import MarkdownImageDetector
 
@@ -309,7 +310,7 @@ class JiraClient:
             logger.error(error_msg)
             raise MCPAtlassianAuthenticationError(error_msg) from e
         except Exception as e:
-            error_msg = f"Jira authentication validation failed: {e}"
+            error_msg = f"Jira authentication validation failed: {privacy_safe_exception_detail(e)}"
             logger.error(error_msg)
             logger.debug(
                 f"Authentication headers during failure: "
@@ -410,14 +411,16 @@ class JiraClient:
                     return self.preprocessor.markdown_to_jira(markdown_text)
                 except Exception as e:
                     logger.warning(
-                        f"Error converting markdown (with images) to wiki: {e}"
+                        f"Error converting markdown (with images) to wiki: {privacy_safe_exception_detail(e)}"
                     )
                     return markdown_text
 
             try:
                 return markdown_to_adf(markdown_text, jira_base_url=self.config.url)
             except Exception as e:
-                logger.warning(f"Error converting markdown to ADF: {e}")
+                logger.warning(
+                    f"Error converting markdown to ADF: {privacy_safe_exception_detail(e)}"
+                )
                 return {
                     "version": 1,
                     "type": "doc",
@@ -432,7 +435,9 @@ class JiraClient:
         try:
             return self.preprocessor.markdown_to_jira(markdown_text)
         except Exception as e:
-            logger.warning(f"Error converting markdown to Jira format: {str(e)}")
+            logger.warning(
+                f"Error converting markdown to Jira format: {privacy_safe_exception_detail(e)}"
+            )
             return markdown_text
 
     @staticmethod
@@ -491,7 +496,7 @@ class JiraClient:
         except Exception as e:  # noqa: BLE001 - any failure keeps the guard
             logger.warning(
                 f"Could not resolve the project of {issue_key!r}; treating it "
-                f"as internal-only: {e}"
+                f"as internal-only: {privacy_safe_exception_detail(e)}"
             )
             return issue_key
         if normalize_project_key(project) in guarded:

@@ -32,6 +32,7 @@ from anyio.lowlevel import RunVar
 
 from mcp_atlassian_with_bitbucket_and_privacy.confluence.config import ConfluenceConfig
 from mcp_atlassian_with_bitbucket_and_privacy.jira.config import JiraConfig
+from mcp_atlassian_with_bitbucket_and_privacy.utils.env import get_int_env
 from mcp_atlassian_with_bitbucket_and_privacy.utils.http import CallBudget
 from mcp_atlassian_with_bitbucket_and_privacy.utils.ssrf_adapter import (
     _configured_service_urls,
@@ -64,6 +65,15 @@ UNTRUSTED_CALL_TIMEOUT = 120.0
 # seconds a request waits for one before it is refused.
 URL_CHECK_WORKERS = 4
 URL_CHECK_TIMEOUT = 10.0
+# Environment variable that overrides URL_CHECK_WORKERS.
+URL_CHECK_WORKERS_ENV = "MCP_URL_CHECK_WORKERS"
+# Seconds a request waits for a free check thread before it is refused, so a
+# short burst is queued instead of answered with 503.
+URL_CHECK_QUEUE_WAIT = 0.5
+# Seconds a URL that passed the check is not checked again, and how many such
+# URLs are remembered. Connect-time pinning checks the address again anyway.
+URL_CHECK_CACHE_TTL = 30.0
+URL_CHECK_CACHE_MAX = 256
 
 
 @dataclass
@@ -337,14 +347,85 @@ class UrlCheckBusy(Exception):  # noqa: N818 - reads as a state
     """Every address-check thread of the URL's trust class is in use."""
 
 
+def _url_check_workers() -> int:
+    return max(1, get_int_env(URL_CHECK_WORKERS_ENV, URL_CHECK_WORKERS))
+
+
 def _url_check_semaphore(trusted: bool) -> threading.BoundedSemaphore:
+    workers = _url_check_workers()
     with _url_check_lock:
         size, sem = _url_check_threads.get(trusted, (0, None))  # type: ignore[assignment]
-        if sem is None or size != URL_CHECK_WORKERS:
+        if sem is None or size != workers:
             # Checks still running release the semaphore they took.
-            sem = threading.BoundedSemaphore(URL_CHECK_WORKERS)
-            _url_check_threads[trusted] = (URL_CHECK_WORKERS, sem)
+            sem = threading.BoundedSemaphore(workers)
+            _url_check_threads[trusted] = (workers, sem)
         return sem
+
+
+_url_check_passed: dict[str, float] = {}
+
+
+def _url_check_cached(url: str) -> bool:
+    with _url_check_lock:
+        expires = _url_check_passed.get(url)
+        if expires is None:
+            return False
+        if expires <= time.monotonic():
+            del _url_check_passed[url]
+            return False
+        return True
+
+
+def _url_check_remember(url: str) -> None:
+    now = time.monotonic()
+    with _url_check_lock:
+        if len(_url_check_passed) >= URL_CHECK_CACHE_MAX:
+            for key in [k for k, v in _url_check_passed.items() if v <= now]:
+                del _url_check_passed[key]
+            if len(_url_check_passed) >= URL_CHECK_CACHE_MAX:
+                _url_check_passed.pop(next(iter(_url_check_passed)))
+        _url_check_passed[url] = now + URL_CHECK_CACHE_TTL
+
+
+def _reset_url_check_cache() -> None:
+    """Forget every remembered URL; for tests."""
+    with _url_check_lock:
+        _url_check_passed.clear()
+
+
+# URLs whose address check is running, with the number of checks running.
+_url_check_running: dict[str, int] = {}
+
+
+def _url_check_track(url: str, delta: int) -> None:
+    with _url_check_lock:
+        count = _url_check_running.get(url, 0) + delta
+        if count > 0:
+            _url_check_running[url] = count
+        else:
+            _url_check_running.pop(url, None)
+
+
+async def _running_check_passed(url: str) -> bool:
+    """Wait for a check of the same URL that is already running.
+
+    Parallel calls of one tenant carry the same URL. Instead of taking another
+    thread (and being refused while all are busy), a call waits for the
+    running check and takes its remembered result.
+
+    Returns:
+        True if that check passed; False if none was running or it did not
+        pass, and the caller checks the URL itself.
+    """
+    deadline = time.monotonic() + URL_CHECK_TIMEOUT
+    while True:
+        with _url_check_lock:
+            running = url in _url_check_running
+        if _url_check_cached(url):
+            return True
+        if not running or time.monotonic() >= deadline:
+            return False
+        await anyio.sleep(0.01)
 
 
 async def run_url_check(url: str, *, connect_time_pinning: bool = True) -> str | None:
@@ -368,9 +449,20 @@ async def run_url_check(url: str, *, connect_time_pinning: bool = True) -> str |
         UrlCheckBusy: Every check thread of this trust class is in use; this
             is a server capacity limit, not a problem with the URL.
     """
+    if connect_time_pinning and _url_check_cached(url):
+        return None
+    if connect_time_pinning and await _running_check_passed(url):
+        return None
     sem = _url_check_semaphore(is_trusted_upstream(url))
-    if not sem.acquire(blocking=False):
-        raise UrlCheckBusy(URL_CHECK_BUSY_MESSAGE)
+    queue_until = time.monotonic() + URL_CHECK_QUEUE_WAIT
+    while not sem.acquire(blocking=False):
+        # A parallel check of the same URL may have passed meanwhile.
+        if connect_time_pinning and _url_check_cached(url):
+            return None
+        if time.monotonic() >= queue_until:
+            raise UrlCheckBusy(URL_CHECK_BUSY_MESSAGE)
+        await anyio.sleep(0.01)
+    _url_check_track(url, 1)
     claim = threading.Lock()
     state = {"started": False, "dropped": False}
 
@@ -386,11 +478,14 @@ async def run_url_check(url: str, *, connect_time_pinning: bool = True) -> str |
 
     try:
         with anyio.fail_after(URL_CHECK_TIMEOUT):
-            return await anyio.to_thread.run_sync(
+            error = await anyio.to_thread.run_sync(
                 check,
                 abandon_on_cancel=True,
                 limiter=anyio.CapacityLimiter(1),
             )
+        if error is None and connect_time_pinning:
+            _url_check_remember(url)
+        return error
     except TimeoutError:
         hostname = (urlparse(url).hostname or "").lower()
         if connect_time_pinning and _hostname_matches_allowlist(
@@ -399,6 +494,7 @@ async def run_url_check(url: str, *, connect_time_pinning: bool = True) -> str |
             return None
         return f"DNS resolution failed for {hostname}"
     finally:
+        _url_check_track(url, -1)
         with claim:
             if not state["started"]:
                 state["dropped"] = True

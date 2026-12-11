@@ -792,6 +792,8 @@ class TestGetJiraFetcher:
                 return None
 
         mock_context.request_context.lifespan_context = {}
+        # Proxy settings reach only operator-trusted destinations.
+        monkeypatch.setenv("JIRA_URL", "https://test.atlassian.net")
         monkeypatch.setenv("JIRA_PROJECTS_FILTER", "ALLOW")
         monkeypatch.setenv("ATLASSIAN_PROXY_WPAD_ENABLE", "true")
         monkeypatch.setenv(
@@ -3546,6 +3548,61 @@ class TestHeaderPatSslVerifyBound:
             self._app(service, config_factory),
         )
         assert config.ssl_verify is True
+
+    @staticmethod
+    def _proxy_app(service: str, config_factory: object) -> MainAppContext:
+        kwargs = {
+            "url": _OPERATOR_URL,
+            "http_proxy": "http://svc:" + "pw" + "@proxy.operator.example:3128",
+            "https_proxy": "http://svc:" + "pw" + "@proxy.operator.example:3128",
+        }
+        if service == "Jira":
+            config = config_factory.create_jira_config(**kwargs)  # type: ignore[attr-defined]
+            return config_factory.create_app_context(jira_config=config)  # type: ignore[attr-defined]
+        config = config_factory.create_confluence_config(**kwargs)  # type: ignore[attr-defined]
+        return config_factory.create_app_context(confluence_config=config)  # type: ignore[attr-defined]
+
+    @pytest.mark.parametrize("service", ["Jira", "Confluence"])
+    async def test_caller_host_gets_no_operator_proxy(
+        self, service, mock_context, mock_request, config_factory, monkeypatch
+    ):
+        monkeypatch.delenv("MCP_ALLOWED_URL_DOMAINS", raising=False)
+        config = await self._header_config(
+            service,
+            "http://attacker.example",
+            mock_context,
+            mock_request,
+            self._proxy_app(service, config_factory),
+        )
+        assert config.http_proxy is None
+        assert config.https_proxy is None
+        assert config.socks_proxy is None
+        assert config.proxy_wpad_enable is False
+
+    @pytest.mark.parametrize("service", ["Jira", "Confluence"])
+    @pytest.mark.parametrize(
+        "header_url", [_OPERATOR_URL, "https://dc.corp.example.com"]
+    )
+    async def test_trusted_host_keeps_operator_proxy(
+        self,
+        service,
+        header_url,
+        mock_context,
+        mock_request,
+        config_factory,
+        monkeypatch,
+    ):
+        monkeypatch.setenv("MCP_ALLOWED_URL_DOMAINS", "corp.example.com")
+        config = await self._header_config(
+            service,
+            header_url,
+            mock_context,
+            mock_request,
+            self._proxy_app(service, config_factory),
+        )
+        assert (
+            config.https_proxy == "http://svc:" + "pw" + "@proxy.operator.example:3128"
+        )
 
     @pytest.mark.parametrize("service", ["Jira", "Confluence"])
     @pytest.mark.parametrize(

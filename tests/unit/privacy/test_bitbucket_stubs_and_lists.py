@@ -228,3 +228,34 @@ async def test_real_tool_boundary_protects_service_looking_bare_strings() -> Non
 
     assert _SERVICE not in json.dumps(result.structured_content)
     assert _SERVICE not in result.content[0].text
+
+
+def _compact_pull_request(workspace: str, nickname: str) -> dict[str, Any]:
+    """The shape ``compact=true`` yields for a fork-sourced Cloud pull request."""
+    return {
+        "id": 7,
+        "author": _author(nickname),
+        "source": {"branch": "f", "repo": f"{workspace}/repo", "commit": "abc"},
+        "destination": {"branch": "main", "repo": "acme/repo", "commit": "def"},
+        "links": {"html": f"https://bitbucket.org/{workspace}/repo/pull-requests/7"},
+    }
+
+
+def test_compact_pull_request_hides_the_fork_workspace() -> None:
+    result = _transform(_compact_pull_request("janedoe", "janedoe"))
+
+    assert "janedoe" not in json.dumps(result).casefold()
+    assert result["source"]["repo"].endswith("/repo")
+
+
+def test_compact_pull_request_hides_a_workspace_known_to_the_policy() -> None:
+    result = _transform(_compact_pull_request("human01", "someoneelse"))
+
+    assert "human01" not in json.dumps(result).casefold()
+
+
+def test_compact_pull_request_keeps_a_team_workspace_readable() -> None:
+    result = _transform(_compact_pull_request("acme", "janedoe"))
+
+    assert result["source"]["repo"] == "acme/repo"
+    assert result["destination"]["repo"] == "acme/repo"

@@ -13,18 +13,64 @@ All notable changes to this project will be documented in this file.
   `jira_edit_comment`: `wiki` writes and returns the text unchanged, so wiki
   markup and literal underscores survive a read-modify-write
 - Uploaded attachments report `stored_filename`, the name `!name.png!` must use
+- `return_fields` on `jira_create_issue`
+- `jira_create_issue_link` names how Jira reads the new link (`reads`, for
+  example "PROJ-1 blocks PROJ-2"), and its description explains the direction
+
+### Changed
+
+- `jira_create_issue` returns only `key`, `summary` and `status` unless
+  `return_fields` asks for more (`'*all'` for the whole issue), so the
+  description sent is not echoed back
+- `bitbucket_list_pull_requests` with `compact=true` returns one short row per
+  pull request: branches with head commit and the number of comments, tasks,
+  reviewers and approvals instead of the description and reviewer objects
 
 ### Fixed
+
+- `jira_search_projects` and `jira_get_all_projects` under identity privacy
+  keep project keys and names readable; a project lead is still protected
+- Compact Bitbucket Server/DC pull requests name their source and destination
+  branch (`fromRef`/`toRef`) and count approvals given by reviewers
+- Parallel calls with the same request URL wait for its running address
+  check instead of answering "Server busy checking request URLs"
+- A Jira attachment path that does not exist on the MCP server says that
+  paths are read on the server and points to `attachments_base64`
 
 - `jira_link_to_epic` on Server/DC sets the Epic Link field and reads it back
   instead of reporting success for an ignored `parent` update
 - `jira_create_issue` on Server/DC sets the Epic Link right after creation,
   because it is often not on the create screen
+- `jira_create_issue` on Server/DC keeps the Epic Link in the create request
+  when the create metadata of the project and issue type lists the field, so
+  issue types whose edit screen lacks it are created and linked in one call
+- `jira_link_to_epic` on Server/DC falls back to the Jira Software epic API
+  (`POST /rest/agile/1.0/epic/{epic}/issue`) when the Epic Link field is not
+  on the edit screen, and still reports success only after reading the epic
+  back; the issue and the epic are checked against `JIRA_PROJECTS_FILTER`
+  before any write
+- Epic link failures under identity privacy name the HTTP status and the
+  identity-free Jira reason of each way tried (such as "not on the appropriate
+  screen"), and `jira_create_issue` says that the issue was created, instead
+  of only "failed while identity privacy was enabled"; `jira_update_issue`
+  names the same reasons in `operations_failed`
 - Epic children on Server/DC are found by the Epic Link field type (`cf[N]`),
   independent of the localized field name, so `epic_summary` counts them
 - `jira_search` failures under identity privacy name the HTTP status and
   identity-free JQL errors instead of only "failed while identity privacy was
   enabled"
+- `jira_search` under identity privacy also shows "value does not exist",
+  unsupported operators and JQL syntax errors; a value is withheld unless its
+  field never holds a person, and quoted pieces of a syntax error are withheld
+- Tool failures under identity privacy name the upstream HTTP status (for
+  example 404 for an unknown Bitbucket commit), invalid tool arguments by
+  parameter name, and allowlist denials; upstream text stays withheld
+- `jira_create_issue`, `jira_update_issue` and `jira_transition_issue` say
+  that the write was applied when only reading the issue back failed, instead
+  of reporting the write as failed; a response withheld by the privacy filter
+  says whether the tool itself completed
+- `bitbucket_create_pull_request` and `bitbucket_update_pull_request` accept
+  `reviewers` as a list, a JSON array or a comma-separated string
 - A write cut off by a lost connection reports that its outcome is unknown
 
 **Client header check (opt-in)**

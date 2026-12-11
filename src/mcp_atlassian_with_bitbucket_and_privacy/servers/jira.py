@@ -13,6 +13,7 @@ from requests.exceptions import HTTPError
 
 from mcp_atlassian_with_bitbucket_and_privacy.exceptions import (
     MCPAtlassianAuthenticationError,
+    ReadBackError,
 )
 from mcp_atlassian_with_bitbucket_and_privacy.jira.constants import (
     DEFAULT_READ_JIRA_FIELDS,
@@ -30,6 +31,7 @@ from mcp_atlassian_with_bitbucket_and_privacy.privacy.registry import ToolServic
 from mcp_atlassian_with_bitbucket_and_privacy.privacy.runtime import (
     is_identity_privacy_runtime_active,
     privacy_safe_exception_detail,
+    privacy_safe_jira_error_reason,
 )
 from mcp_atlassian_with_bitbucket_and_privacy.servers.async_utils import (
     run_fetcher_call,
@@ -200,6 +202,14 @@ _GET_ISSUE_SECTION_OWNERS: dict[str, tuple[str, str | None]] = {
     "watchers": ("jira_watchers", "jira_get_issue_watchers"),
     "worklogs": (_WORKLOG_TOOLSET, "jira_get_worklog"),
 }
+# Field names of jira_update_issue that perform the operation of another
+# toolset's write tool: field -> (owning toolset, standalone tool name).
+_UPDATE_FIELD_OPERATIONS: dict[str, tuple[str, str]] = {
+    "comment": ("jira_comments", "jira_add_comment"),
+    "worklog": (_WORKLOG_TOOLSET, "jira_add_worklog"),
+    "issuelinks": ("jira_links", "jira_create_issue_link"),
+    "sprint": ("jira_agile", "jira_add_issues_to_sprint"),
+}
 _GET_ISSUE_INCLUDE_ALIASES = {
     "comment": "comments",
     "worklog": "worklogs",
@@ -212,6 +222,57 @@ def _drop_worklog_data(issue: Any) -> None:
     rendered = getattr(issue, "rendered_fields", None)
     if isinstance(rendered, dict):
         rendered.pop("worklog", None)
+
+
+def _drop_denied_issue_data(ctx: Context, subject: Any) -> None:
+    """Remove the embedded worklog from issues when its toolset is denied.
+
+    The embedded ``worklog`` field reproduces ``jira_get_worklog``. Every tool
+    that returns issues the caller chose fields for applies the same toolset
+    and ``ENABLED_TOOLS`` decision, so no result carries it while that tool is
+    off.
+
+    Args:
+        ctx: The FastMCP context.
+        subject: A ``JiraIssue``, a search result with ``issues``, or a list of
+            issues.
+    """
+    if not _operation_unavailable_reason(ctx, _WORKLOG_TOOLSET, "jira_get_worklog"):
+        return
+    if isinstance(subject, list):
+        items = subject
+    else:
+        issues = getattr(subject, "issues", None)
+        items = issues if isinstance(issues, list) else [subject]
+    for item in items:
+        if item is not None:
+            _drop_worklog_data(item)
+
+
+def _refuse_denied_writes(
+    ctx: Context, *, comment: bool = False, worklog: bool = False
+) -> None:
+    """Refuse a call that would add a comment or worklog its toolset denies.
+
+    A tool that carries a comment or worklog in an argument performs the
+    operation of ``jira_add_comment`` or ``jira_add_worklog`` and follows the
+    same toolset and ``ENABLED_TOOLS`` decision as those tools.
+
+    Raises:
+        ValueError: A requested comment or worklog is not allowed.
+    """
+    if comment and (
+        reason := _operation_unavailable_reason(
+            ctx, "jira_comments", "jira_add_comment"
+        )
+    ):
+        raise ValueError(f"A comment cannot be added: {reason}")
+    if worklog and (
+        reason := _operation_unavailable_reason(
+            ctx, _WORKLOG_TOOLSET, "jira_add_worklog"
+        )
+    ):
+        raise ValueError(f"A worklog cannot be added: {reason}")
 
 
 def _operation_unavailable_reason(
@@ -463,7 +524,7 @@ def _parse_request_field_values(
     try:
         return _parse_additional_fields(request_field_values)
     except ValueError as e:
-        msg = f"request_field_values is not valid JSON: {e}"
+        msg = f"request_field_values is not valid JSON: {privacy_safe_exception_detail(e)}"
         raise ValueError(msg) from e
 
 
@@ -662,11 +723,13 @@ async def get_user_profile(
         log_level = logging.ERROR
         if isinstance(e, ValueError) and "not found" in str(e).lower():
             log_level = logging.WARNING
-            error_message = str(e)
+            error_message = privacy_safe_exception_detail(e)
         elif isinstance(e, MCPAtlassianAuthenticationError):
-            error_message = f"Authentication/Permission Error: {str(e)}"
+            error_message = (
+                f"Authentication/Permission Error: {privacy_safe_exception_detail(e)}"
+            )
         elif isinstance(e, OSError | HTTPError):
-            error_message = f"Network or API Error: {str(e)}"
+            error_message = f"Network or API Error: {privacy_safe_exception_detail(e)}"
         else:
             error_message = (
                 "An unexpected error occurred while fetching the user profile."
@@ -676,7 +739,7 @@ async def get_user_profile(
             )
         error_result = {
             "success": False,
-            "error": str(e),
+            "error": privacy_safe_exception_detail(e),
             "user_identifier": user_identifier,
         }
         logger.log(
@@ -806,9 +869,11 @@ async def search_assignable_users(
         error_message = ""
         log_level = logging.ERROR
         if isinstance(e, MCPAtlassianAuthenticationError):
-            error_message = f"Authentication/Permission Error: {str(e)}"
+            error_message = (
+                f"Authentication/Permission Error: {privacy_safe_exception_detail(e)}"
+            )
         elif isinstance(e, OSError | HTTPError):
-            error_message = f"Network or API Error: {str(e)}"
+            error_message = f"Network or API Error: {privacy_safe_exception_detail(e)}"
         else:
             error_message = "An unexpected error occurred while searching users."
             logger.exception(
@@ -819,7 +884,7 @@ async def search_assignable_users(
         )
         response_data = {
             "success": False,
-            "error": str(e),
+            "error": privacy_safe_exception_detail(e),
             "query": query,
         }
     return json.dumps(response_data, indent=2, ensure_ascii=False)
@@ -1387,6 +1452,7 @@ async def search(
         projects_filter=projects_filter,
         page_token=page_token,
     )
+    _drop_denied_issue_data(ctx, search_result)
     if use_display_names:
         result = search_result.to_display_name_dict()
     else:
@@ -1655,6 +1721,7 @@ async def get_project_issues(
     search_result = await run_fetcher_call(
         jira.get_project_issues, project_key=project_key, start=start_at, limit=limit
     )
+    _drop_denied_issue_data(ctx, search_result)
     result = search_result.to_simplified_dict()
     return json.dumps(result, indent=2, ensure_ascii=False)
 
@@ -2153,6 +2220,7 @@ async def get_board_issues(
         limit=limit,
         expand=expand,
     )
+    _drop_denied_issue_data(ctx, search_result)
     result = search_result.to_simplified_dict()
     return json.dumps(result, indent=2, ensure_ascii=False)
 
@@ -2260,6 +2328,7 @@ async def get_sprint_issues(
         start=start_at,
         limit=limit,
     )
+    _drop_denied_issue_data(ctx, search_result)
     result = search_result.to_simplified_dict()
     return json.dumps(result, indent=2, ensure_ascii=False)
 
@@ -2380,6 +2449,19 @@ async def create_issue(
         ),
     ] = None,
     description_format: Annotated[str, _DESCRIPTION_FORMAT_FIELD] = "markdown",
+    return_fields: Annotated[
+        str,
+        Field(
+            description=(
+                "(Optional) Fields of the created issue to return, comma-separated "
+                "(e.g. 'summary,status,duedate'). Defaults to 'key,summary,status' "
+                "to keep the answer small; the description you sent is not echoed "
+                "back. The issue 'key' is always returned. Use '*all' for the "
+                "complete issue, or read it later with jira_get_issue."
+            ),
+            default="key,summary,status",
+        ),
+    ] = "key,summary,status",
 ) -> str:
     """Create a new Jira issue with optional Epic link or parent for subtasks.
 
@@ -2429,9 +2511,21 @@ async def create_issue(
         params, components_list, extra_fields
     )
 
+    # Jira has no field of that name; it would collide with the parameter.
+    extra_fields.pop("return_fields", None)
+    return_fields_list: list[str] | None = None
+    if return_fields and return_fields.strip() != "*all":
+        return_fields_list = [
+            field.strip() for field in return_fields.split(",") if field.strip()
+        ]
     issue = await run_fetcher_call(
-        jira.create_issue, **params, components=merged_components, **extra_fields
+        jira.create_issue,
+        **params,
+        components=merged_components,
+        return_fields=return_fields_list,
+        **extra_fields,
     )
+    _drop_denied_issue_data(ctx, issue)
     result = issue.to_simplified_dict()
     return json.dumps(
         {"message": "Issue created successfully", "issue": result},
@@ -2510,6 +2604,7 @@ async def batch_create_issues(
         if validate_only
         else "Issues created successfully"
     )
+    _drop_denied_issue_data(ctx, created_issues)
     result = {
         "message": message,
         "issues": [issue.to_simplified_dict() for issue in created_issues],
@@ -2673,8 +2768,9 @@ async def update_issue(
             description=(
                 "(Optional) JSON string array or comma-separated list of file paths to attach to the issue. "
                 "Example: '/path/to/file1.txt,/path/to/file2.txt' or ['/path/to/file1.txt','/path/to/file2.txt']. "
-                "Requires the server to be able to read the paths; for remote or "
-                "containerized servers use 'attachments_base64' instead."
+                "The paths are read on the machine of the MCP server, inside its "
+                "files directory, never on the caller's machine; for a remote or "
+                "containerized server send the content with 'attachments_base64'."
             ),
             default=None,
         ),
@@ -2885,6 +2981,13 @@ async def update_issue(
         if "status" in all_updates:
             all_updates.pop("status")
             operations_failed.append(f"status: {transition_denied}")
+    # A field that carries another tool's operation follows that tool's
+    # decision as well: a comment or worklog entry, an issue link, a sprint.
+    for field_name, (toolset, tool_name) in _UPDATE_FIELD_OPERATIONS.items():
+        for key in [k for k in all_updates if k.casefold() == field_name]:
+            if reason := _operation_unavailable_reason(ctx, toolset, tool_name):
+                all_updates.pop(key)
+                operations_failed.append(f"{key}: {reason}")
     if comment and comment_denied:
         operations_failed.append(f"comment: {comment_denied}")
         comment = None
@@ -2922,8 +3025,17 @@ async def update_issue(
                         f"{failure.get('filename', 'unknown')}: "
                         f"{failure.get('error', 'upload failed')}"
                     )
+        except ReadBackError as e:
+            # The update was applied; only reading the issue back failed.
+            if any(
+                key not in ("attachments", "attachments_base64") for key in all_updates
+            ):
+                operations_performed.append("fields_updated")
+            operations_failed.append(f"refetch: {privacy_safe_jira_error_reason(e)}")
         except Exception as e:  # noqa: BLE001 - preserve later operations
-            detail = privacy_safe_exception_detail(e)
+            # Names the HTTP status and identity-free Jira reasons such as a
+            # field that is not on the edit screen.
+            detail = privacy_safe_jira_error_reason(e)
             logger.error(
                 "Error updating fields for issue %s: %s",
                 issue_key,
@@ -3110,6 +3222,7 @@ async def assign_issue(
         issue = await run_fetcher_call(
             jira.assign_issue, issue_key=issue_key, assignee=parsed_assignee
         )
+        _drop_denied_issue_data(ctx, issue)
         result = issue.to_simplified_dict()
         return json.dumps(
             {"message": f"Issue {issue_key} assigned successfully", "issue": result},
@@ -3117,8 +3230,13 @@ async def assign_issue(
             ensure_ascii=False,
         )
     except Exception as e:
-        logger.error(f"Error assigning issue {issue_key}: {str(e)}", exc_info=True)
-        raise ValueError(f"Failed to assign issue {issue_key}: {str(e)}")
+        logger.error(
+            f"Error assigning issue {issue_key}: {privacy_safe_exception_detail(e)}",
+            exc_info=True,
+        )
+        raise ValueError(
+            f"Failed to assign issue {issue_key}: {privacy_safe_exception_detail(e)}"
+        )
 
 
 @jira_mcp.tool(
@@ -3206,6 +3324,7 @@ async def move_issue(
 
     try:
         result = await run_fetcher_call(jira.move_issue, issue_key, target_project_key)
+        _drop_denied_issue_data(ctx, result)
         return json.dumps(
             {
                 "message": (
@@ -3221,10 +3340,12 @@ async def move_issue(
         raise
     except Exception as e:
         logger.error(
-            f"Error moving issue {issue_key} to project {target_project_key}: {str(e)}",
+            f"Error moving issue {issue_key} to project {target_project_key}: {privacy_safe_exception_detail(e)}",
             exc_info=True,
         )
-        raise ValueError(f"Failed to move issue {issue_key}: {str(e)}")
+        raise ValueError(
+            f"Failed to move issue {issue_key}: {privacy_safe_exception_detail(e)}"
+        )
 
 
 @jira_mcp.tool(
@@ -3505,6 +3626,7 @@ async def link_to_epic(
     """
     jira = await get_jira_fetcher(ctx)
     issue = await run_fetcher_call(jira.link_issue_to_epic, issue_key, epic_key)
+    _drop_denied_issue_data(ctx, issue)
     result = {
         "message": f"Issue {issue_key} has been linked to epic {epic_key}.",
         "issue": issue.to_simplified_dict(),
@@ -3528,14 +3650,25 @@ async def create_issue_link(
     inward_issue_key: Annotated[
         str,
         Field(
-            description="The key of the inward issue (e.g., 'PROJ-123', 'ACV2-642')",
+            description=(
+                "The issue the link reads from. Jira reads a link as "
+                "'<inward_issue_key> <outward text of the type> "
+                "<outward_issue_key>': for 'Blocks' (outward text 'blocks'), "
+                "inward PROJ-1 and outward PROJ-2 read 'PROJ-1 blocks PROJ-2'. "
+                "The texts of each type are listed by jira_get_link_types."
+            ),
             pattern=ISSUE_KEY_PATTERN,
         ),
     ],
     outward_issue_key: Annotated[
         str,
         Field(
-            description="The key of the outward issue (e.g., 'PROJ-456')",
+            description=(
+                "The issue the link points to (see inward_issue_key). To put "
+                "PROJ-1 into a container issue CONT-1 with a type whose outward "
+                "text is 'contained in', pass PROJ-1 as inward_issue_key and "
+                "CONT-1 as outward_issue_key."
+            ),
             pattern=ISSUE_KEY_PATTERN,
         ),
     ],
@@ -3565,11 +3698,14 @@ async def create_issue_link(
 ) -> str:
     """Create a link between two Jira issues.
 
+    Jira reads a link as "<inward_issue_key> <outward text of the type>
+    <outward_issue_key>"; the answer names this sentence in "reads".
+
     Args:
         ctx: The FastMCP context.
         link_type: The type of link (e.g., 'Blocks').
-        inward_issue_key: The key of the source issue.
-        outward_issue_key: The key of the target issue.
+        inward_issue_key: The issue the link reads from.
+        outward_issue_key: The issue the link points to.
         comment: Optional comment text.
         comment_visibility: Optional JSON string for comment visibility.
 
@@ -3587,6 +3723,7 @@ async def create_issue_link(
             "link_type, inward_issue_key, and outward_issue_key are required."
         )
 
+    _refuse_denied_writes(ctx, comment=bool(comment))
     visibility_dict = _parse_visibility(comment_visibility, "comment_visibility")
 
     link_data = {
@@ -3826,6 +3963,13 @@ async def transition_issue(
         else None
     )
 
+    carried = [update_fields or {}, update_ops or {}]
+    _refuse_denied_writes(
+        ctx,
+        comment=bool(comment) or any("comment" in c for c in carried),
+        worklog=any("worklog" in c for c in carried),
+    )
+
     available_transitions = await run_fetcher_call(
         jira.get_available_transitions, issue_key
     )
@@ -3840,6 +3984,7 @@ async def transition_issue(
         update_data=update_ops,
     )
 
+    _drop_denied_issue_data(ctx, issue)
     result = {
         "message": f"Issue {issue_key} transitioned successfully",
         "issue": issue.to_simplified_dict() if issue else None,
@@ -4214,11 +4359,13 @@ async def get_all_projects(
         error_message = ""
         log_level = logging.ERROR
         if isinstance(e, MCPAtlassianAuthenticationError):
-            error_message = f"Authentication/Permission Error: {str(e)}"
+            error_message = (
+                f"Authentication/Permission Error: {privacy_safe_exception_detail(e)}"
+            )
         elif isinstance(e, OSError | HTTPError):
-            error_message = f"Network or API Error: {str(e)}"
+            error_message = f"Network or API Error: {privacy_safe_exception_detail(e)}"
         elif isinstance(e, ValueError):
-            error_message = f"Configuration Error: {str(e)}"
+            error_message = f"Configuration Error: {privacy_safe_exception_detail(e)}"
 
         error_result = {
             "success": False,
@@ -4312,11 +4459,13 @@ async def search_projects(
         error_message = ""
         log_level = logging.ERROR
         if isinstance(e, MCPAtlassianAuthenticationError):
-            error_message = f"Authentication/Permission Error: {str(e)}"
+            error_message = (
+                f"Authentication/Permission Error: {privacy_safe_exception_detail(e)}"
+            )
         elif isinstance(e, OSError | HTTPError):
-            error_message = f"Network or API Error: {str(e)}"
+            error_message = f"Network or API Error: {privacy_safe_exception_detail(e)}"
         elif isinstance(e, ValueError):
-            error_message = f"Configuration Error: {str(e)}"
+            error_message = f"Configuration Error: {privacy_safe_exception_detail(e)}"
 
         error_result = {
             "success": False,
@@ -4366,11 +4515,13 @@ async def get_project_fields(
         error_message = ""
         log_level = logging.ERROR
         if isinstance(e, MCPAtlassianAuthenticationError):
-            error_message = f"Authentication/Permission Error: {str(e)}"
+            error_message = (
+                f"Authentication/Permission Error: {privacy_safe_exception_detail(e)}"
+            )
         elif isinstance(e, OSError | HTTPError):
-            error_message = f"Network or API Error: {str(e)}"
+            error_message = f"Network or API Error: {privacy_safe_exception_detail(e)}"
         elif isinstance(e, ValueError):
-            error_message = f"Configuration Error: {str(e)}"
+            error_message = f"Configuration Error: {privacy_safe_exception_detail(e)}"
         logger.log(
             log_level, f"get_project_fields failed for '{project_key}': {error_message}"
         )
@@ -4749,10 +4900,13 @@ async def create_version(
         return json.dumps(version, indent=2, ensure_ascii=False)
     except Exception as e:
         logger.error(
-            f"Error creating version in project {project_key}: {str(e)}", exc_info=True
+            f"Error creating version in project {project_key}: {privacy_safe_exception_detail(e)}",
+            exc_info=True,
         )
         return json.dumps(
-            {"success": False, "error": str(e)}, indent=2, ensure_ascii=False
+            {"success": False, "error": privacy_safe_exception_detail(e)},
+            indent=2,
+            ensure_ascii=False,
         )
 
 
@@ -4834,10 +4988,16 @@ async def batch_create_versions(
             results.append({"success": True, "version": version})
         except Exception as e:
             logger.error(
-                f"Error creating version in batch for project {project_key}: {str(e)}",
+                f"Error creating version in batch for project {project_key}: {privacy_safe_exception_detail(e)}",
                 exc_info=True,
             )
-            results.append({"success": False, "error": str(e), "input": v})
+            results.append(
+                {
+                    "success": False,
+                    "error": privacy_safe_exception_detail(e),
+                    "input": v,
+                }
+            )
     return json.dumps(results, indent=2, ensure_ascii=False)
 
 
@@ -4912,9 +5072,14 @@ async def update_version(
         )
         return json.dumps(version, indent=2, ensure_ascii=False)
     except Exception as e:
-        logger.error(f"Error updating version {version_id}: {str(e)}", exc_info=True)
+        logger.error(
+            f"Error updating version {version_id}: {privacy_safe_exception_detail(e)}",
+            exc_info=True,
+        )
         return json.dumps(
-            {"success": False, "error": str(e)}, indent=2, ensure_ascii=False
+            {"success": False, "error": privacy_safe_exception_detail(e)},
+            indent=2,
+            ensure_ascii=False,
         )
 
 
@@ -4953,11 +5118,13 @@ async def get_issue_proforma_forms(
         log_level = logging.ERROR
         if isinstance(e, ValueError) and "not found" in str(e).lower():
             log_level = logging.WARNING
-            error_message = str(e)
+            error_message = privacy_safe_exception_detail(e)
         elif isinstance(e, MCPAtlassianAuthenticationError):
-            error_message = f"Authentication/Permission Error: {str(e)}"
+            error_message = (
+                f"Authentication/Permission Error: {privacy_safe_exception_detail(e)}"
+            )
         elif isinstance(e, OSError | HTTPError):
-            error_message = f"Network or API Error: {str(e)}"
+            error_message = f"Network or API Error: {privacy_safe_exception_detail(e)}"
         else:
             error_message = (
                 "An unexpected error occurred while fetching ProForma forms."
@@ -4967,7 +5134,7 @@ async def get_issue_proforma_forms(
             )
         error_result = {
             "success": False,
-            "error": str(e),
+            "error": privacy_safe_exception_detail(e),
             "issue_key": issue_key,
         }
         logger.log(
@@ -5028,11 +5195,13 @@ async def get_proforma_form_details(
         log_level = logging.ERROR
         if isinstance(e, ValueError) and "not found" in str(e).lower():
             log_level = logging.WARNING
-            error_message = str(e)
+            error_message = privacy_safe_exception_detail(e)
         elif isinstance(e, MCPAtlassianAuthenticationError):
-            error_message = f"Authentication/Permission Error: {str(e)}"
+            error_message = (
+                f"Authentication/Permission Error: {privacy_safe_exception_detail(e)}"
+            )
         elif isinstance(e, OSError | HTTPError):
-            error_message = f"Network or API Error: {str(e)}"
+            error_message = f"Network or API Error: {privacy_safe_exception_detail(e)}"
         else:
             error_message = (
                 "An unexpected error occurred while fetching ProForma form details."
@@ -5042,7 +5211,7 @@ async def get_proforma_form_details(
             )
         error_result = {
             "success": False,
-            "error": str(e),
+            "error": privacy_safe_exception_detail(e),
             "issue_key": issue_key,
             "form_id": form_id,
         }
@@ -5166,11 +5335,13 @@ async def update_proforma_form_answers(
         log_level = logging.ERROR
         if isinstance(e, ValueError) and "not found" in str(e).lower():
             log_level = logging.WARNING
-            error_message = str(e)
+            error_message = privacy_safe_exception_detail(e)
         elif isinstance(e, MCPAtlassianAuthenticationError):
-            error_message = f"Authentication/Permission Error: {str(e)}"
+            error_message = (
+                f"Authentication/Permission Error: {privacy_safe_exception_detail(e)}"
+            )
         elif isinstance(e, OSError | HTTPError):
-            error_message = f"Network or API Error: {str(e)}"
+            error_message = f"Network or API Error: {privacy_safe_exception_detail(e)}"
         else:
             error_message = (
                 "An unexpected error occurred while updating ProForma form answers."
@@ -5180,7 +5351,7 @@ async def update_proforma_form_answers(
             )
         error_result = {
             "success": False,
-            "error": str(e),
+            "error": privacy_safe_exception_detail(e),
             "issue_key": issue_key,
             "form_id": form_id,
         }
@@ -5245,8 +5416,14 @@ async def get_issue_dates(
         )
         return json.dumps(result.to_simplified_dict(), indent=2, ensure_ascii=False)
     except Exception as e:
-        logger.error(f"Error getting issue dates for {issue_key}: {str(e)}")
-        error_result = {"success": False, "error": str(e), "issue_key": issue_key}
+        logger.error(
+            f"Error getting issue dates for {issue_key}: {privacy_safe_exception_detail(e)}"
+        )
+        error_result = {
+            "success": False,
+            "error": privacy_safe_exception_detail(e),
+            "issue_key": issue_key,
+        }
         return json.dumps(error_result, indent=2, ensure_ascii=False)
 
 
@@ -5327,8 +5504,14 @@ async def get_issue_sla(
         )
         return json.dumps(result.to_simplified_dict(), indent=2, ensure_ascii=False)
     except Exception as e:
-        logger.error(f"Error calculating SLA for {issue_key}: {str(e)}")
-        error_result = {"success": False, "error": str(e), "issue_key": issue_key}
+        logger.error(
+            f"Error calculating SLA for {issue_key}: {privacy_safe_exception_detail(e)}"
+        )
+        error_result = {
+            "success": False,
+            "error": privacy_safe_exception_detail(e),
+            "issue_key": issue_key,
+        }
         return json.dumps(error_result, indent=2, ensure_ascii=False)
 
 
@@ -5395,8 +5578,14 @@ async def get_issue_development_info(
         )
         return json.dumps(result, indent=2, ensure_ascii=False)
     except Exception as e:
-        logger.error(f"Error getting development info for {issue_key}: {str(e)}")
-        error_result = {"success": False, "error": str(e), "issue_key": issue_key}
+        logger.error(
+            f"Error getting development info for {issue_key}: {privacy_safe_exception_detail(e)}"
+        )
+        error_result = {
+            "success": False,
+            "error": privacy_safe_exception_detail(e),
+            "issue_key": issue_key,
+        }
         return json.dumps(error_result, indent=2, ensure_ascii=False)
 
 
@@ -5460,8 +5649,10 @@ async def get_issues_development_info(
         )
         return json.dumps(results, indent=2, ensure_ascii=False)
     except Exception as e:
-        logger.error(f"Error getting development info for issues: {str(e)}")
-        error_result = {"success": False, "error": str(e)}
+        logger.error(
+            f"Error getting development info for issues: {privacy_safe_exception_detail(e)}"
+        )
+        error_result = {"success": False, "error": privacy_safe_exception_detail(e)}
         return json.dumps(error_result, indent=2, ensure_ascii=False)
 
 

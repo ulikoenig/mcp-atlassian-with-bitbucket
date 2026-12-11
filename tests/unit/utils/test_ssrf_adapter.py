@@ -862,3 +862,65 @@ def test_connect_error_does_not_tell_missing_from_blocked(
     )
     assert ("Name or service" in caplog.text) is missing
     assert ("10.20.30.40" in caplog.text) is not missing
+
+
+class TestProxyCredentialStaysOnProxyPath:
+    """A request sent without the proxy carries no Proxy-Authorization."""
+
+    PROXIES = {"http": "http://svc:" + "pw" + "@proxy.operator.example:3128"}
+
+    @staticmethod
+    def _send(adapter, url, proxies):
+        request = requests.Request(
+            "GET", url, headers={"Proxy-Authorization": "Basic c3ZjOnB3"}
+        ).prepare()
+        seen = {}
+
+        def fake_send(self, req, **kwargs):
+            seen["headers"] = dict(req.headers)
+            seen["proxies"] = kwargs.get("proxies")
+            return requests.Response()
+
+        with patch.object(HTTPAdapter, "send", fake_send):
+            adapter.send(request, proxies=proxies)
+        return seen
+
+    @pytest.mark.security_regression
+    def test_untrusted_http_host_gets_no_proxy_credential(self, monkeypatch):
+        monkeypatch.delenv("MCP_ALLOWED_URL_DOMAINS", raising=False)
+        adapter = SsrfPinningAdapter(trusted_urls=["http://jira.operator.example"])
+        seen = self._send(adapter, "http://attacker.example/x", self.PROXIES)
+        assert not seen["proxies"]
+        assert "Proxy-Authorization" not in seen["headers"]
+
+    @pytest.mark.security_regression
+    def test_request_supplied_service_origin_gets_no_proxy_credential(
+        self, monkeypatch
+    ):
+        """The session's own origin is exempt from header stripping, but its
+        requests still bypass the proxy when it is not operator-trusted."""
+        for name in ("JIRA_URL", "CONFLUENCE_URL", "MCP_ALLOWED_URL_DOMAINS"):
+            monkeypatch.delenv(name, raising=False)
+        adapter = SsrfPinningAdapter()
+        adapter._credential_origins = {("http", "attacker.example", 80)}
+        seen = self._send(adapter, "http://attacker.example/x", self.PROXIES)
+        assert "Proxy-Authorization" not in seen["headers"]
+
+    def test_trusted_host_keeps_proxy_credential(self, monkeypatch):
+        monkeypatch.delenv("MCP_ALLOWED_URL_DOMAINS", raising=False)
+        adapter = SsrfPinningAdapter(trusted_urls=["http://jira.operator.example"])
+        seen = self._send(adapter, "http://jira.operator.example/x", self.PROXIES)
+        assert seen["proxies"] == self.PROXIES
+        assert seen["headers"]["Proxy-Authorization"] == "Basic c3ZjOnB3"
+
+    @pytest.mark.security_regression
+    def test_no_proxy_bypass_drops_the_credential(self, monkeypatch):
+        from mcp_atlassian_with_bitbucket_and_privacy.utils.ssl import NoProxyAdapter
+
+        monkeypatch.delenv("MCP_ALLOWED_URL_DOMAINS", raising=False)
+        adapter = NoProxyAdapter(
+            no_proxy="jira.operator.example",
+            trusted_urls=["http://jira.operator.example"],
+        )
+        seen = self._send(adapter, "http://jira.operator.example/x", self.PROXIES)
+        assert "Proxy-Authorization" not in seen["headers"]

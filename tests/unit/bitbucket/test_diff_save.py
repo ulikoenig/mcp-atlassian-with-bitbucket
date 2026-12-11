@@ -223,3 +223,53 @@ def test_stale_artifacts_are_pruned_and_others_kept(client, files_root):
     assert not stale.exists()
     assert foreign.exists()
     assert recent.exists()
+
+
+def _saved_files(root):
+    return sorted((root / "bitbucket-diffs").iterdir())
+
+
+@pytest.mark.security_regression
+def test_file_count_never_passes_the_ceiling(client, files_root, monkeypatch):
+    monkeypatch.setenv("BITBUCKET_DIFF_MAX_FILES", "3")
+    for n in range(10):
+        _save(client, pr_id=n, content=f"diff {n}\n")
+        assert len(_saved_files(files_root)) <= 3
+    assert len(_saved_files(files_root)) == 3
+
+
+@pytest.mark.security_regression
+def test_total_bytes_never_pass_the_ceiling(client, files_root, monkeypatch):
+    monkeypatch.setenv("BITBUCKET_DIFF_MAX_BYTES", "100")
+    for n in range(10):
+        _save(client, pr_id=n, content="x" * 40)
+        used = sum(f.stat().st_size for f in _saved_files(files_root))
+        assert used <= 100
+
+
+def test_oldest_file_is_removed_first(client, files_root, monkeypatch):
+    monkeypatch.setenv("BITBUCKET_DIFF_MAX_FILES", "2")
+    first = Path(_save(client, content="one\n")["file_path"])
+    os.utime(first, (time.time() - 100, time.time() - 100))
+    second = Path(_save(client, content="two\n")["file_path"])
+    third = Path(_save(client, content="three\n")["file_path"])
+
+    assert not first.exists()
+    assert second.exists()
+    assert third.exists()
+
+
+@pytest.mark.security_regression
+def test_single_diff_over_the_byte_ceiling_is_refused(client, files_root, monkeypatch):
+    monkeypatch.setenv("BITBUCKET_DIFF_MAX_BYTES", "10")
+    with pytest.raises(ValueError, match="byte limit"):
+        _save(client, content="x" * 11)
+    assert _saved_files(files_root) == []
+
+
+def test_ceiling_zero_turns_the_cap_off(client, files_root, monkeypatch):
+    monkeypatch.setenv("BITBUCKET_DIFF_MAX_FILES", "0")
+    monkeypatch.setenv("BITBUCKET_DIFF_MAX_BYTES", "0")
+    for n in range(5):
+        _save(client, pr_id=n)
+    assert len(_saved_files(files_root)) == 5

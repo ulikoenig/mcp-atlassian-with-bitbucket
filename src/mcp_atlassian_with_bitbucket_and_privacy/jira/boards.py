@@ -6,6 +6,7 @@ from typing import Any
 import requests
 
 from ..models.jira import JiraBoard
+from ..privacy.runtime import privacy_safe_exception_detail
 from .client import JiraClient
 from .scope import allowed_project_keys, board_in_scope
 
@@ -64,7 +65,9 @@ class BoardsMixin(JiraClient):
             logger.error(f"Error getting all agile boards: {str(e.response.content)}")
             return []
         except Exception as e:
-            logger.error(f"Error getting all agile boards: {str(e)}")
+            logger.error(
+                f"Error getting all agile boards: {privacy_safe_exception_detail(e)}"
+            )
             return []
 
     def get_all_agile_boards_model(

@@ -6,6 +6,7 @@ from typing import Any
 from requests.exceptions import HTTPError
 
 from ..models.jira import ProFormaForm
+from ..privacy.runtime import privacy_safe_exception_detail
 from ..utils.urls import path_segment
 from .client import JiraClient
 from .forms_common import handle_forms_http_error
@@ -60,8 +61,10 @@ class FormsMixin(JiraClient):
                 return []
             raise handle_forms_http_error(e, "getting forms", issue_key) from e
         except Exception as e:
-            logger.error(f"Error getting forms for issue {issue_key}: {str(e)}")
-            error_msg = f"Error getting forms: {str(e)}"
+            logger.error(
+                f"Error getting forms for issue {issue_key}: {privacy_safe_exception_detail(e)}"
+            )
+            error_msg = f"Error getting forms: {privacy_safe_exception_detail(e)}"
             raise Exception(error_msg) from e
 
     def get_form_details(self, issue_key: str, form_id: str) -> ProFormaForm | None:
@@ -106,9 +109,11 @@ class FormsMixin(JiraClient):
             ) from e
         except Exception as e:
             logger.error(
-                f"Error getting form details for {issue_key}/{form_id}: {str(e)}"
+                f"Error getting form details for {issue_key}/{form_id}: {privacy_safe_exception_detail(e)}"
             )
-            error_msg = f"Error getting form details: {str(e)}"
+            error_msg = (
+                f"Error getting form details: {privacy_safe_exception_detail(e)}"
+            )
             raise Exception(error_msg) from e
 
     def reopen_form(self, issue_key: str, form_id: str) -> dict[str, Any]:
@@ -144,9 +149,9 @@ class FormsMixin(JiraClient):
             ) from e
         except Exception as e:
             logger.error(
-                f"Error reopening form {form_id} for issue {issue_key}: {str(e)}"
+                f"Error reopening form {form_id} for issue {issue_key}: {privacy_safe_exception_detail(e)}"
             )
-            error_msg = f"Error reopening form: {str(e)}"
+            error_msg = f"Error reopening form: {privacy_safe_exception_detail(e)}"
             raise Exception(error_msg) from e
 
     def submit_form(self, issue_key: str, form_id: str) -> dict[str, Any]:
@@ -178,9 +183,9 @@ class FormsMixin(JiraClient):
             ) from e
         except Exception as e:
             logger.error(
-                f"Error submitting form {form_id} for issue {issue_key}: {str(e)}"
+                f"Error submitting form {form_id} for issue {issue_key}: {privacy_safe_exception_detail(e)}"
             )
-            error_msg = f"Error submitting form: {str(e)}"
+            error_msg = f"Error submitting form: {privacy_safe_exception_detail(e)}"
             raise Exception(error_msg) from e
 
     def update_form_field(
@@ -222,7 +227,7 @@ class FormsMixin(JiraClient):
             ) from e
         except Exception as e:
             logger.error(
-                f"Error updating field {field_id} for issue {issue_key}: {str(e)}"
+                f"Error updating field {field_id} for issue {issue_key}: {privacy_safe_exception_detail(e)}"
             )
-            error_msg = f"Error updating field: {str(e)}"
+            error_msg = f"Error updating field: {privacy_safe_exception_detail(e)}"
             raise Exception(error_msg) from e

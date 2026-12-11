@@ -188,3 +188,81 @@ def test_numeric_operand_of_an_unknown_app_field_is_still_refused(jql: str) -> N
 def test_control_characters_in_text_of_unknown_fields_are_left_alone() -> None:
     _check('"App Picker" ~ "a\nb"')
     _check('"Unlisted Field" ~ "a\nb"')
+
+
+@pytest.mark.security_regression
+@pytest.mark.parametrize(
+    "jql",
+    [
+        # a leading "!" negates the clause
+        "!parent = SECRET-1",
+        "!!parent = SECRET-1",
+        "project = ALLOWED AND !parent = SECRET-1",
+        "! key in (SECRET-1)",
+        '!"Epic Link" = SECRET-1',
+        # | || & && glued to a value or a field
+        "project = ALLOWED|parent = SECRET-1",
+        "project = ALLOWED||parent = SECRET-1",
+        "project = ALLOWED&parent = SECRET-1",
+        "project = ALLOWED&&parent = SECRET-1",
+        "parent = ALLOWED-1|parent = SECRET-1",
+        "project=ALLOWED&issue in linkedIssues(SECRET-1)",
+        'project = "ALLOWED"|cf[10014] = SECRET-1',
+        # keys at any depth of nested lists
+        "key in (ALLOWED-1, (SECRET-1))",
+        "key in ((ALLOWED-1), SECRET-1)",
+        "key in (ALLOWED-1, (ALLOWED-2, (SECRET-1)))",
+        "parent in ((ALLOWED-1), (SECRET-1))",
+        'issue not in (ALLOWED-1, ("SECRET-1"))',
+        "key in (ALLOWED-1, (ALLOWED-2), SECRET-1)",
+    ],
+)
+def test_reference_check_covers_negation_separators_and_nested_lists(jql: str) -> None:
+    with pytest.raises(ScopeViolationError):
+        _check(jql)
+
+
+@pytest.mark.security_regression
+@pytest.mark.parametrize(
+    "jql",
+    [
+        # shapes that cannot be attributed to an allowed project
+        "key = SECRET_1",
+        'parent = "some epic name"',
+        "issue = ALLOWED",
+        "key in (ALLOWED-1, free)",
+        'cf[10014] = "an epic"',
+        # unknown function in an issue position
+        "key in unknownFunction()",
+        'parent in appFunction("SECRET-1")',
+        "issue in (ALLOWED-1, someAppFunction(1))",
+        # JQL given to an epic function is checked as JQL
+        'issue in issuesInEpics("key = SECRET-1")',
+        'issue in epicsOf("parent = SECRET-1")',
+    ],
+)
+def test_issue_positions_accept_only_recognised_values(jql: str) -> None:
+    with pytest.raises(ScopeViolationError):
+        _check(jql)
+
+
+@pytest.mark.parametrize(
+    "jql",
+    [
+        "parent = ALLOWED-1",
+        "!parent = ALLOWED-1",
+        "project = ALLOWED&&parent = ALLOWED-1",
+        "key in (ALLOWED-1, (ALLOWED-2))",
+        "parent is EMPTY",
+        "parent in (EMPTY, ALLOWED-1)",
+        "issue in issueHistory()",
+        "issue in watchedIssues() AND project = ALLOWED",
+        "key in linkedIssues(ALLOWED-1)",
+        'issue in issuesInEpics("project = ALLOWED")',
+        "labels = SECRET-1 AND summary ~ SECRET-2",
+        "status != Done AND project = ALLOWED",
+        "project = ALLOWED ORDER BY created",
+    ],
+)
+def test_legitimate_queries_still_pass(jql: str) -> None:
+    _check(jql)

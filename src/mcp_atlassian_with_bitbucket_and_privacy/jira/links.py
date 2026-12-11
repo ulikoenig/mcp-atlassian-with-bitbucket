@@ -6,6 +6,7 @@ from typing import Any
 from requests.exceptions import HTTPError
 
 from ..models.jira import JiraIssueLinkType
+from ..privacy.runtime import privacy_safe_exception_detail
 from ..utils.decorators import handle_auth_errors
 from ..utils.urls import path_segment
 from .client import JiraClient
@@ -48,12 +49,36 @@ class LinksMixin(JiraClient):
         except HTTPError:
             raise  # let decorator handle auth errors
         except Exception as e:
-            error_msg = str(e)
+            error_msg = privacy_safe_exception_detail(e)
             logger.error(
                 f"Error getting issue link types: {error_msg}",
                 exc_info=True,
             )
             raise Exception(f"Error getting issue link types: {error_msg}") from e
+
+    def _link_sentence(
+        self, link_type: dict[str, Any], inward: str, outward: str
+    ) -> str | None:
+        """Return how Jira reads a new link: ``<inward> <outward text> <outward>``.
+
+        Jira puts the outward description of the type between the inward and
+        the outward issue: for "Blocks", inward A and outward B read "A blocks
+        B". Best effort: the link exists already, so a failed lookup of the
+        type gives no sentence instead of an error.
+        """
+        wanted = {str(link_type.get(key, "")).casefold() for key in ("name", "id")}
+        wanted.discard("")
+        try:
+            for known in self.get_issue_link_types():
+                if {known.name.casefold(), str(known.id).casefold()} & wanted:
+                    return (
+                        f"{inward} {known.outward} {outward}" if known.outward else None
+                    )
+        except Exception as e:  # noqa: BLE001 - the link itself was created
+            logger.info(
+                f"Could not read the link types: {privacy_safe_exception_detail(e)}"
+            )
+        return None
 
     def _enforce_internal_only_link_comment(
         self, inward_key: str, outward_key: str
@@ -140,17 +165,21 @@ class LinksMixin(JiraClient):
             # Return a response with the link information
             inward = data["inwardIssue"]["key"]
             outward = data["outwardIssue"]["key"]
-            return {
+            result = {
                 "success": True,
                 "message": (f"Link created between {inward} and {outward}"),
                 "link_type": data["type"]["name"],
                 "inward_issue": inward,
                 "outward_issue": outward,
             }
+            reads = self._link_sentence(data["type"], inward, outward)
+            if reads:
+                result["reads"] = reads
+            return result
         except HTTPError:
             raise  # let decorator handle auth errors
         except Exception as e:
-            error_msg = str(e)
+            error_msg = privacy_safe_exception_detail(e)
             logger.error(
                 f"Error creating issue link: {error_msg}",
                 exc_info=True,
@@ -218,7 +247,7 @@ class LinksMixin(JiraClient):
         except HTTPError:
             raise  # let decorator handle auth errors
         except Exception as e:
-            error_msg = str(e)
+            error_msg = privacy_safe_exception_detail(e)
             logger.error(
                 f"Error creating remote issue link: {error_msg}",
                 exc_info=True,
@@ -252,7 +281,7 @@ class LinksMixin(JiraClient):
         except HTTPError:
             raise  # let decorator handle auth errors
         except Exception as e:
-            error_msg = str(e)
+            error_msg = privacy_safe_exception_detail(e)
             logger.error(
                 f"Error getting remote links for {issue_key}: {error_msg}",
                 exc_info=True,
@@ -296,7 +325,7 @@ class LinksMixin(JiraClient):
         except HTTPError:
             raise  # let decorator handle auth errors
         except Exception as e:
-            error_msg = str(e)
+            error_msg = privacy_safe_exception_detail(e)
             logger.error(
                 f"Error removing issue link: {error_msg}",
                 exc_info=True,

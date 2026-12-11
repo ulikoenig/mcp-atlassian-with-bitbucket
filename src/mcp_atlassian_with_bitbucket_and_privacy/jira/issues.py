@@ -9,7 +9,13 @@ from typing import Any
 from requests.exceptions import ConnectionError as RequestsConnectionError
 from requests.exceptions import HTTPError
 
-from ..exceptions import MCPAtlassianAuthenticationError, ScopeViolationError
+from ..exceptions import (
+    IdentityFreeError,
+    JiraEpicLinkError,
+    MCPAtlassianAuthenticationError,
+    ReadBackError,
+    ScopeViolationError,
+)
 from ..models.jira import JiraIssue
 from ..models.jira.adf import merge_adf_with_preserved_media
 from ..models.jira.changelog_identity import mark_identity_changelogs
@@ -18,6 +24,7 @@ from ..models.jira.issue import restrict_changelogs
 from ..privacy.runtime import (
     is_identity_privacy_runtime_active,
     privacy_safe_exception_detail,
+    privacy_safe_jira_error_reason,
 )
 from ..utils import parse_date
 from ..utils.truncation import merge_truncation
@@ -285,7 +292,9 @@ class IssuesMixin(
             try:
                 epic_info = self._extract_epic_information(issue)
             except Exception as e:
-                logger.warning(f"Error extracting epic information: {str(e)}")
+                logger.warning(
+                    f"Error extracting epic information: {privacy_safe_exception_detail(e)}"
+                )
                 epic_info = {"epic_key": None, "epic_name": None}
 
             # If this is linked to an epic, add the epic information to the fields
@@ -309,7 +318,9 @@ class IssuesMixin(
                     ):
                         fields_data[field_ids["epic_name"]] = epic_info["epic_name"]
                 except Exception as e:
-                    logger.warning(f"Error setting epic fields: {str(e)}")
+                    logger.warning(
+                        f"Error setting epic fields: {privacy_safe_exception_detail(e)}"
+                    )
 
             # Update the issue data with the fields
             issue["fields"] = fields_data
@@ -349,7 +360,10 @@ class IssuesMixin(
                 logger.error(error_msg)
                 raise ValueError(error_msg) from http_err
             else:
-                logger.error(f"HTTP error during API call: {http_err}", exc_info=False)
+                logger.error(
+                    f"HTTP error during API call: {privacy_safe_exception_detail(http_err)}",
+                    exc_info=False,
+                )
                 raise
         except RequestsConnectionError as e:
             error_msg = (
@@ -359,7 +373,7 @@ class IssuesMixin(
             logger.error(error_msg)
             raise Exception(error_msg) from e
         except Exception as e:
-            error_msg = str(e)
+            error_msg = privacy_safe_exception_detail(e)
             logger.error(f"Error retrieving issue {issue_key}: {error_msg}")
             raise Exception(f"Error retrieving issue {issue_key}: {error_msg}") from e
 
@@ -418,7 +432,9 @@ class IssuesMixin(
 
                 return comments
             except Exception as e:
-                logger.warning(f"Error getting comments for {issue_key}: {str(e)}")
+                logger.warning(
+                    f"Error getting comments for {issue_key}: {privacy_safe_exception_detail(e)}"
+                )
                 return []
         return []
 
@@ -476,7 +492,9 @@ class IssuesMixin(
             try:
                 field_ids = self.get_field_ids_to_epic()
             except Exception as e:
-                logger.warning(f"Error getting Jira fields: {str(e)}")
+                logger.warning(
+                    f"Error getting Jira fields: {privacy_safe_exception_detail(e)}"
+                )
                 field_ids = {}
 
             # Check if this is an epic
@@ -520,10 +538,12 @@ class IssuesMixin(
                         epic_info["epic_summary"] = epic_fields.get("summary", "")
                     except Exception as e:
                         logger.warning(
-                            f"Error getting epic details for {epic_key}: {str(e)}"
+                            f"Error getting epic details for {epic_key}: {privacy_safe_exception_detail(e)}"
                         )
         except Exception as e:
-            logger.warning(f"Error extracting epic information: {str(e)}")
+            logger.warning(
+                f"Error extracting epic information: {privacy_safe_exception_detail(e)}"
+            )
 
         return epic_info
 
@@ -662,16 +682,46 @@ class IssuesMixin(
 
         return metadata
 
-    def _pop_epic_link_for_later(self, fields: dict[str, Any]) -> str | None:
-        """Remove the Epic Link from create ``fields`` and return its epic key."""
+    def _pop_epic_link_for_later(
+        self,
+        fields: dict[str, Any],
+        project_key: str,
+        issue_type_id: str | None,
+    ) -> str | None:
+        """Remove the Epic Link from create ``fields`` unless the create screen has it.
+
+        Server/DC refuses the whole create when a field is not on the create
+        screen. An Epic Link that the create metadata of the project and issue
+        type lists stays in the create: the edit screen may lack the field,
+        and setting it after creation would then fail. Any other Epic Link is
+        removed and set after creation.
+
+        Args:
+            fields: The create ``fields`` (mutated).
+            project_key: The project of the new issue.
+            issue_type_id: The issue type id, or None if it is not known.
+
+        Returns:
+            The epic key to link after creation, or None.
+        """
         # Provided by EpicsMixin in the composed JiraFetcher.
         epics: Any = self
         candidates = set(epics._epic_link_field_ids_by_type())
         discovered = self.get_field_ids_to_epic().get("epic_link")
         if discovered:
             candidates.add(discovered)
+        present = candidates & set(fields)
+        if not present:
+            return None
+        if issue_type_id is not None:
+            on_create_screen = {
+                field.get("fieldId") or field.get("key")
+                for field in self.get_create_fields(project_key, issue_type_id)
+            }
+            if present <= on_create_screen:
+                return None
         epic: str | None = None
-        for field_id in candidates & set(fields):
+        for field_id in present:
             value = fields.pop(field_id)
             if isinstance(value, dict):
                 value = value.get("key")
@@ -688,6 +738,7 @@ class IssuesMixin(
         assignee: str | dict[str, Any] | None = None,
         components: list[str | dict[str, Any]] | None = None,
         description_format: str | None = "markdown",
+        return_fields: str | list[str] | tuple[str, ...] | set[str] | None = None,
         **kwargs: Any,  # noqa: ANN401 - Dynamic field types are necessary for Jira API
     ) -> JiraIssue:
         """
@@ -704,6 +755,9 @@ class IssuesMixin(
                 or {"id": ...} / {"name": ...} objects
             description_format: ``markdown`` (default) converts the description;
                 ``wiki`` stores it unchanged as Jira wiki markup
+            return_fields: Fields of the created issue to return (comma-separated
+                string, collection, or ``"*all"``). None returns the default
+                field set.
             **kwargs: Additional fields to set on the issue
 
         Returns:
@@ -775,7 +829,9 @@ class IssuesMixin(
                     assignee_identifier = self._get_account_id(assignee)
                     self._add_assignee_to_fields(fields, assignee_identifier)
                 except ValueError as e:
-                    logger.warning(f"Could not resolve assignee: {str(e)}")
+                    logger.warning(
+                        f"Could not resolve assignee: {privacy_safe_exception_detail(e)}"
+                    )
 
             # Add components if provided
             if components:
@@ -820,12 +876,14 @@ class IssuesMixin(
             # The post-creation Epic update is checked before anything is created.
             self.ensure_issue_relations_allowed(epic_post_creation_fields(kwargs))
 
-            # Server/DC: the Epic Link is often not on the create screen, and
-            # Jira then refuses the whole create. Set it right after creation
-            # (verified by reading it back) instead.
+            # Server/DC: an Epic Link that is not on the create screen makes
+            # Jira refuse the whole create. Such a link is set right after
+            # creation (verified by reading it back) instead.
             deferred_epic: str | None = None
             if not self.config.is_cloud:
-                deferred_epic = self._pop_epic_link_for_later(fields)
+                deferred_epic = self._pop_epic_link_for_later(
+                    fields, project_key, actual_issue_id
+                )
 
             # Create the issue (use v3 API on Cloud for any ADF field)
             has_adf = self._contains_adf_document(fields)
@@ -850,7 +908,7 @@ class IssuesMixin(
                     self.jira.assign_issue(issue_key, assignee_identifier)
                 except Exception as e:
                     logger.warning(
-                        f"Could not assign issue {issue_key} to {assignee}: {e}"
+                        f"Could not assign issue {issue_key} to {assignee}: {privacy_safe_exception_detail(e)}"
                     )
 
             if deferred_epic:
@@ -860,11 +918,11 @@ class IssuesMixin(
                 except ScopeViolationError:
                     raise
                 except Exception as link_error:
-                    raise ValueError(
+                    raise JiraEpicLinkError(
                         f"Issue {issue_key} was created, but it could not be "
-                        f"linked to epic {deferred_epic}: "
-                        f"{privacy_safe_exception_detail(link_error)}. Link it "
-                        "with jira_link_to_epic; do not create it again."
+                        f"linked to epic {deferred_epic}. Link it with "
+                        "jira_link_to_epic; do not create it again. "
+                        f"Reason: {privacy_safe_jira_error_reason(link_error)}"
                     ) from link_error
 
             # For Epics, perform the second step: update Epic-specific fields
@@ -881,22 +939,27 @@ class IssuesMixin(
                         raise
                     except Exception as update_error:
                         logger.error(
-                            f"Error during post-creation update of Epic {issue_key}: {str(update_error)}"
+                            f"Error during post-creation update of Epic {issue_key}: {privacy_safe_exception_detail(update_error)}"
                         )
                         logger.info(
                             "Continuing with the original Epic that was successfully created"
                         )
 
-            # Get the full issue data and convert to JiraIssue model
-            issue_data = self.jira.get_issue(
-                issue_key,
-                **_privacy_issue_metadata_kwargs(),
-            )
-            if not isinstance(issue_data, dict):
-                msg = f"Unexpected return value type from `jira.get_issue`: {type(issue_data)}"
-                logger.error(msg)
-                raise TypeError(msg)
-            return JiraIssue.from_api_response(issue_data, **output_scope_kwargs(self))
+            # Get the full issue data and convert to JiraIssue model. The issue
+            # exists now: a failure from here on must not read like a failed
+            # create, or the caller creates it a second time.
+            try:
+                return self._read_back_issue(
+                    issue_key, self._normalize_return_fields(return_fields)
+                )
+            except ScopeViolationError:
+                raise
+            except Exception as read_error:
+                raise ReadBackError(
+                    f"Issue {issue_key} was created, but reading it back failed "
+                    f"({privacy_safe_jira_error_reason(read_error)}). Read it "
+                    "with jira_get_issue; do not create it again."
+                ) from read_error
 
         except Exception as e:
             self._handle_create_issue_error(e, issue_type)
@@ -1005,7 +1068,9 @@ class IssuesMixin(
                     return str(type_id) if type_id is not None else None
             return None
         except Exception as e:
-            logger.warning(f"Could not get issue types for project {project_key}: {e}")
+            logger.warning(
+                f"Could not get issue types for project {project_key}: {privacy_safe_exception_detail(e)}"
+            )
             return None
 
     def _normalize_issue_type_name(self, issue_type: str) -> str:
@@ -1058,7 +1123,9 @@ class IssuesMixin(
                     return str(type_id) if type_id is not None else None
             return None
         except Exception as e:
-            logger.warning(f"Could not get issue types for project {project_key}: {e}")
+            logger.warning(
+                f"Could not get issue types for project {project_key}: {privacy_safe_exception_detail(e)}"
+            )
             return None
 
     def _prepare_epic_fields(
@@ -1162,7 +1229,9 @@ class IssuesMixin(
             field_ids = self.get_field_ids_to_epic()
             epic_link_field_id = field_ids.get("epic_link")
         except Exception as e:
-            logger.debug(f"Could not discover epic link field: {e}")
+            logger.debug(
+                f"Could not discover epic link field: {privacy_safe_exception_detail(e)}"
+            )
             epic_link_field_id = None
 
         if epic_link_field_id:
@@ -1533,7 +1602,7 @@ class IssuesMixin(
                             # skipped (or runs without the assignee) while the call
                             # still reports the issue as updated successfully.
                             raise ValueError(
-                                f"Could not update assignee: {str(e)}"
+                                f"Could not update assignee: {privacy_safe_exception_detail(e)}"
                             ) from e
                 elif key == "parent":
                     # Jira Cloud accepts an explicit null to clear the parent.
@@ -1593,7 +1662,7 @@ class IssuesMixin(
                     )
                 except Exception as e:
                     logger.error(
-                        f"Error uploading attachments to {issue_key}: {str(e)}"
+                        f"Error uploading attachments to {issue_key}: {privacy_safe_exception_detail(e)}"
                     )
                     # Continue with the update even if attachments fail
 
@@ -1614,41 +1683,22 @@ class IssuesMixin(
                 except Exception as e:
                     logger.error(
                         f"Error uploading in-memory attachments to "
-                        f"{issue_key}: {str(e)}"
+                        f"{issue_key}: {privacy_safe_exception_detail(e)}"
                     )
                     # Continue with the update even if attachments fail
 
-            # Get the updated issue data and convert to JiraIssue model
-            issue_data = self.jira.get_issue(
-                issue_key,
-                fields=return_fields_param,
-                **_privacy_issue_metadata_kwargs(),
-            )
-            if isinstance(issue_data, str):
-                # atlassian-python-api can return a string on Jira Server/DC
-                # when response.json() fails. Try parsing it as JSON first.
-                try:
-                    issue_data = json.loads(issue_data)
-                except (ValueError, TypeError):
-                    logger.warning(
-                        f"get_issue returned a string for {issue_key}, "
-                        f"re-fetching via direct GET"
-                    )
-                    issue_data = self.jira.get(
-                        self.jira.resource_url("issue/" + issue_key)
-                    )
-            if not isinstance(issue_data, dict):
-                msg = (
-                    f"Unexpected return value type from `jira.get_issue`: "
-                    f"{type(issue_data)}"
-                )
-                logger.error(msg)
-                raise TypeError(msg)
-            issue = JiraIssue.from_api_response(
-                issue_data,
-                requested_fields=return_fields_param,
-                **output_scope_kwargs(self),
-            )
+            # The update is applied now: a failure from here on must not read
+            # like a failed update, or the caller repeats it.
+            try:
+                issue = self._read_back_issue(issue_key, return_fields_param)
+            except ScopeViolationError:
+                raise
+            except Exception as read_error:
+                raise ReadBackError(
+                    f"Issue {issue_key} was updated, but reading it back failed "
+                    f"({privacy_safe_jira_error_reason(read_error)}). Read it "
+                    "with jira_get_issue; do not repeat the update."
+                ) from read_error
 
             # Add attachment results to the response if available
             if attachments_result:
@@ -1656,12 +1706,53 @@ class IssuesMixin(
 
             return issue
 
-        except ScopeViolationError:
+        except (ScopeViolationError, IdentityFreeError):
             raise
         except Exception as e:
-            error_msg = str(e)
+            error_msg = privacy_safe_exception_detail(e)
             logger.error(f"Error updating issue {issue_key}: {error_msg}")
             raise ValueError(f"Failed to update issue {issue_key}: {error_msg}") from e
+
+    def _read_back_issue(
+        self, issue_key: str, return_fields_param: str | None
+    ) -> JiraIssue:
+        """Read an issue after a write and convert it to a ``JiraIssue``.
+
+        Args:
+            issue_key: The written issue.
+            return_fields_param: The fields to return, or None for the default.
+
+        Returns:
+            The issue as Jira returns it now.
+        """
+        issue_data = self.jira.get_issue(
+            issue_key,
+            fields=return_fields_param,
+            **_privacy_issue_metadata_kwargs(),
+        )
+        if isinstance(issue_data, str):
+            # atlassian-python-api can return a string on Jira Server/DC
+            # when response.json() fails. Try parsing it as JSON first.
+            try:
+                issue_data = json.loads(issue_data)
+            except (ValueError, TypeError):
+                logger.warning(
+                    f"get_issue returned a string for {issue_key}, "
+                    f"re-fetching via direct GET"
+                )
+                issue_data = self.jira.get(self.jira.resource_url("issue/" + issue_key))
+        if not isinstance(issue_data, dict):
+            msg = (
+                f"Unexpected return value type from `jira.get_issue`: "
+                f"{type(issue_data)}"
+            )
+            logger.error(msg)
+            raise TypeError(msg)
+        return JiraIssue.from_api_response(
+            issue_data,
+            requested_fields=return_fields_param,
+            **output_scope_kwargs(self),
+        )
 
     def _assignee_reference_id(self, assignee: dict[str, Any]) -> str:
         """Extract the deployment-specific ID from a resolved Jira user."""
@@ -1727,7 +1818,7 @@ class IssuesMixin(
             # Return the updated issue
             return self.get_issue(issue_key)
         except Exception as e:
-            error_msg = str(e)
+            error_msg = privacy_safe_exception_detail(e)
             logger.error(f"Error assigning issue {issue_key}: {error_msg}")
             raise ValueError(f"Failed to assign issue {issue_key}: {error_msg}") from e
 
@@ -1905,7 +1996,9 @@ class IssuesMixin(
             self.jira.delete_issue(issue_key)
             return True
         except Exception as e:
-            msg = f"Error deleting issue {issue_key}: {str(e)}"
+            msg = (
+                f"Error deleting issue {issue_key}: {privacy_safe_exception_detail(e)}"
+            )
             logger.error(msg)
             raise Exception(msg) from e
 
@@ -2045,7 +2138,7 @@ class IssuesMixin(
         except (ValueError, NotImplementedError, TypeError):
             raise
         except Exception as e:
-            error_msg = str(e)
+            error_msg = privacy_safe_exception_detail(e)
             logger.error(
                 f"Error moving issue {issue_key} to project {target_project_key}: {error_msg}"
             )
@@ -2148,7 +2241,9 @@ class IssuesMixin(
                     field_ids["epic_name"] = field_id
                     field_ids["Epic Name"] = field_id
         except Exception as e:
-            logger.warning(f"Error processing field for epic data: {str(e)}")
+            logger.warning(
+                f"Error processing field for epic data: {privacy_safe_exception_detail(e)}"
+            )
 
     def _get_raw_transitions(self, issue_key: str) -> list[dict]:
         """
@@ -2171,9 +2266,11 @@ class IssuesMixin(
             transitions = self.jira.get_issue_transitions(issue_key)
             return transitions
         except Exception as e:
-            logger.error(f"Error getting transitions for issue {issue_key}: {str(e)}")
+            logger.error(
+                f"Error getting transitions for issue {issue_key}: {privacy_safe_exception_detail(e)}"
+            )
             raise Exception(
-                f"Error getting transitions for issue {issue_key}: {str(e)}"
+                f"Error getting transitions for issue {issue_key}: {privacy_safe_exception_detail(e)}"
             ) from e
 
     @single_segment_ids("issue_key")
@@ -2197,7 +2294,9 @@ class IssuesMixin(
             )
             return self.get_issue(issue_key)
         except Exception as e:
-            logger.error(f"Error transitioning issue {issue_key}: {str(e)}")
+            logger.error(
+                f"Error transitioning issue {issue_key}: {privacy_safe_exception_detail(e)}"
+            )
             raise
 
     def batch_create_issues(
@@ -2264,7 +2363,9 @@ class IssuesMixin(
                         assignee_identifier = self._get_account_id(assignee)
                         self._add_assignee_to_fields(fields, assignee_identifier)
                     except ValueError as e:
-                        logger.warning(f"Could not assign issue: {str(e)}")
+                        logger.warning(
+                            f"Could not assign issue: {privacy_safe_exception_detail(e)}"
+                        )
 
                 # Add components if provided
                 if components:
@@ -2296,7 +2397,9 @@ class IssuesMixin(
             except ScopeViolationError:
                 raise
             except Exception as e:
-                logger.error(f"Failed to prepare issue for creation: {str(e)}")
+                logger.error(
+                    f"Failed to prepare issue for creation: {privacy_safe_exception_detail(e)}"
+                )
                 if not issue_updates:
                     raise
 
@@ -2347,7 +2450,7 @@ class IssuesMixin(
                         )
                     except Exception as e:
                         logger.error(
-                            f"Error fetching created issue {issue_key}: {str(e)}"
+                            f"Error fetching created issue {issue_key}: {privacy_safe_exception_detail(e)}"
                         )
 
             # Log any errors from the bulk creation
@@ -2359,7 +2462,9 @@ class IssuesMixin(
             return created_issues
 
         except Exception as e:
-            logger.error(f"Error in bulk issue creation: {str(e)}")
+            logger.error(
+                f"Error in bulk issue creation: {privacy_safe_exception_detail(e)}"
+            )
             raise
 
     def batch_get_changelogs(

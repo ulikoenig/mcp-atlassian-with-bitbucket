@@ -12,9 +12,7 @@ from mcp_atlassian_with_bitbucket_and_privacy.privacy import (
     IdentityPolicy,
     IdentityPrivacyConfig,
     PrivacyMode,
-    ResponseCategory,
-    ToolResponsePolicy,
-    ToolService,
+    get_tool_response_policy,
     install_identity_privacy,
 )
 
@@ -82,11 +80,8 @@ def _dc_blame_response() -> dict[str, Any]:
 def test_dc_blame_author_and_committer_are_pseudonymized() -> None:
     result = _adapter().transform(
         tool_name="bitbucket_get_file_blame",
-        policy=ToolResponsePolicy(
-            service=ToolService.BITBUCKET,
-            category=ResponseCategory.MIXED,
-            opaque_string_result=True,
-        ),
+        # The registered policy, so the test cannot drift from the real tool.
+        policy=get_tool_response_policy("bitbucket_get_file_blame"),
         value=_dc_blame_response(),
         current_identity=None,
     )

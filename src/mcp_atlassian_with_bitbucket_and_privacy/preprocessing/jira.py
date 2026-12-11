@@ -11,6 +11,7 @@ from urllib.parse import unquote
 from ..privacy.mentions import (
     NEUTRAL_MENTION,
     is_user_profile_url,
+    jira_profile_login,
     protect_jira_mentions,
     protect_mailto_links,
 )
@@ -358,16 +359,13 @@ _PROFILE_MARKERS = (
 #: Longest link target checked for a profile URL; keeps the scan linear.
 _MAX_PROFILE_TARGET = 2048
 _URL_TOKEN = re.compile(r"""[^\s()\[\]<>|"']+""")
-_PROFILE_LOGIN = re.compile(
-    r"secure/viewprofile\.jspa\?(?:[^#]*&)?name=([^&#]+)", re.IGNORECASE
-)
 
 
 def _profile_mention(url: str, aliases: dict[str, str | None]) -> str:
     """Return the protected text for a link to a user profile page."""
-    match = _PROFILE_LOGIN.search(url)
-    if match:
-        login = unquote(match.group(1))
+    raw_login = jira_profile_login(url, ignore_case=True)
+    if raw_login:
+        login = unquote(raw_login)
         if login not in aliases:
             aliases[login] = resolve_mention_alias(login)
         if aliases[login]:
@@ -419,6 +417,8 @@ def _sub_profile_links(text: str) -> str:
             return None
         end = wiki_end(bar + 1)
         if end == len(text) or text[end] != "]":
+            return None
+        if end - bar > _MAX_PROFILE_TARGET:
             return None
         target = text[bar + 1 : end]
         if not is_user_profile_url(target):
@@ -736,6 +736,30 @@ class _DelimiterOccurrences:
             best = size
             i += 1
         return best
+
+
+_PROFILE_SCRUBBERS: list["JiraPreprocessor"] = []
+
+
+def _profile_scrubber() -> "JiraPreprocessor":
+    if not _PROFILE_SCRUBBERS:
+        _PROFILE_SCRUBBERS.append(JiraPreprocessor())
+    return _PROFILE_SCRUBBERS[0]
+
+
+def scrub_profile_references(text: str) -> str:
+    """Replace profile links and rendered user anchors in any Jira string.
+
+    The final privacy guard runs this over every string of a Jira tool result,
+    so a field that never passed ``clean_jira_text`` (a search listing,
+    ``environment``, a text custom field, a URL field) is protected the same
+    way. Linear time; text without profile markers or rendered user markup is
+    returned unchanged.
+    """
+    if not text:
+        return text
+    text = _profile_scrubber()._neutralise_rendered_user_html(text)
+    return _sub_profile_links(text)
 
 
 class JiraPreprocessor(BasePreprocessor):

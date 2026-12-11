@@ -7,8 +7,10 @@ import logging
 import os
 import re
 from dataclasses import dataclass
+from http import HTTPStatus
 from typing import Any, Literal, cast
 
+import httpx
 import mcp.types as mt
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
@@ -18,6 +20,7 @@ from fastmcp.tools import ToolResult
 from pydantic import ValidationError
 from requests.exceptions import HTTPError
 
+from ..exceptions import IdentityFreeError, ScopeViolationError
 from .alias_roundtrip import (
     AliasResolutionError,
     AliasRoundtripRegistry,
@@ -43,6 +46,8 @@ from .registry import (
     get_tool_response_policy,
 )
 from .runtime import (
+    JIRA_INVALID_ISSUE_TYPE_MESSAGES,
+    JIRA_SCREEN_ERROR,
     begin_identity_privacy_runtime,
     begin_mention_alias_resolver,
     error_details_redacted,
@@ -62,19 +67,6 @@ logger = logging.getLogger(
 
 _StructuredKind = Literal["dict", "wrap", "wrap_json_string"]
 
-_INVALID_ISSUE_TYPE_MESSAGES = frozenset(
-    {
-        "Der ausgew\u00e4hlte Vorgangstyp ist ung\u00fcltig.",
-        "The issue type selected is invalid.",
-    }
-)
-_CREATE_SCREEN_ERROR = re.compile(
-    r"Field '(?:security|summary|description|issuetype|priority|components|labels|"
-    r"project|assignee|reporter|fixVersions|versions|parent|duedate|environment|"
-    r"resolution|customfield_[0-9]+)' cannot be set\. "
-    r"It is not on the appropriate screen, or unknown\."
-)
-
 
 def _error_chain(exc: BaseException) -> list[BaseException]:
     """Return exc and its causes; FastMCP wraps tool errors in a ToolError."""
@@ -84,6 +76,107 @@ def _error_chain(exc: BaseException) -> list[BaseException]:
         chain.append(current)
         current = current.__cause__
     return chain
+
+
+def _first_in_chain(
+    exc: BaseException, kind: type[BaseException] | tuple[type[BaseException], ...]
+) -> BaseException | None:
+    """Return the first error of ``kind`` along the cause chain.
+
+    Only explicit causes count: an error merely handled before (``__context__``)
+    may be unrelated to the failure and would name a wrong reason.
+    """
+    return next((item for item in _error_chain(exc) if isinstance(item, kind)), None)
+
+
+def _identity_free_error(exc: Exception) -> BaseException | None:
+    """Return an error whose message may be shown as is, if there is one.
+
+    An ``IdentityFreeError`` is built from keys, ids, status codes and closed
+    templates. A ``ScopeViolationError`` names only what the caller passed and
+    hides whether the target exists, so no upstream status may replace it.
+    """
+    return _first_in_chain(exc, (IdentityFreeError, ScopeViolationError))
+
+
+def _upstream_status_detail(exc: Exception) -> str | None:
+    """Name the HTTP status of the upstream answer that failed, if any.
+
+    Jira and Confluence raise ``requests`` errors, Bitbucket ``httpx`` errors.
+    A status code names no person, and it tells a missing object (404) from a
+    refused one (401/403) or a bad request (400).
+    """
+    error = _first_in_chain(exc, (HTTPError, httpx.HTTPStatusError))
+    response = getattr(error, "response", None)
+    status = getattr(response, "status_code", None)
+    if not isinstance(status, int):
+        return None
+    try:
+        phrase = HTTPStatus(status).phrase
+    except ValueError:
+        return f"upstream answered HTTP {status}"
+    return f"upstream answered HTTP {status} ({phrase})"
+
+
+# Pydantic messages of these types can quote the value a validator rejected.
+_VALUE_ECHOING_ERRORS = frozenset({"value_error", "assertion_error"})
+
+
+def _validation_detail(exc: Exception) -> str | None:
+    """Name the tool arguments that do not match the schema, without values."""
+    error = _first_in_chain(exc, ValidationError)
+    if not isinstance(error, ValidationError):
+        return None
+    parts: list[str] = []
+    for item in error.errors(include_url=False, include_input=False)[:3]:
+        location = ".".join(str(part) for part in item.get("loc", ())) or "arguments"
+        kind = item.get("type", "")
+        text = "invalid value" if kind in _VALUE_ECHOING_ERRORS else item.get("msg")
+        parts.append(f"{location}: {text or 'invalid value'}")
+    return "invalid arguments: " + "; ".join(parts) if parts else None
+
+
+def _failure_message(tool_name: str, exc: Exception) -> str:
+    """Say why a tool failed while identity privacy is active, naming no person.
+
+    In order: an identity-free error (an allowlist denial included), a closed
+    Jira create template, the invalid tool arguments, a Jira query error, and
+    else the upstream HTTP status. Without any of these only the failure is
+    reported.
+    """
+    safe_error = _identity_free_error(exc)
+    if safe_error is not None:
+        return f"Tool '{tool_name}' failed: {safe_error}"
+    detail = (
+        _jira_create_validation_detail(exc)
+        if tool_name == "jira_create_issue"
+        else None
+    )
+    if detail is None:
+        detail = _validation_detail(exc)
+    if detail is None and tool_name == "jira_search":
+        detail = _jira_query_error_detail(exc)
+    if detail is None:
+        status = _upstream_status_detail(exc)
+        if status is not None:
+            detail = (
+                f"{status}; other details are withheld while identity privacy "
+                "is enabled"
+            )
+    if detail is None:
+        return f"Tool '{tool_name}' failed while identity privacy was enabled"
+    return f"Tool '{tool_name}' failed: {detail}"
+
+
+def _blocked_message(tool_name: str, completed: bool) -> str:
+    """Say that the privacy filter withheld a result, and whether the tool ran."""
+    message = f"Identity privacy filter blocked tool '{tool_name}'"
+    if completed:
+        message += (
+            ". The tool itself completed and only its response was withheld; "
+            "read the object again before repeating a write"
+        )
+    return message
 
 
 def _error_hint(exc: Exception) -> str:
@@ -123,13 +216,13 @@ def _jira_create_validation_detail(exc: Exception) -> str | None:
         safe_messages: list[str] = []
         hints: list[str] = []
         for message in [*messages, *fields.values()]:
-            if isinstance(message, str) and message in _INVALID_ISSUE_TYPE_MESSAGES:
+            if isinstance(message, str) and message in JIRA_INVALID_ISSUE_TYPE_MESSAGES:
                 safe_messages.append(message)
                 hints.append(
                     "issue type name not accepted; pass the id from "
                     "jira_get_project_issue_types"
                 )
-            elif isinstance(message, str) and _CREATE_SCREEN_ERROR.fullmatch(message):
+            elif isinstance(message, str) and JIRA_SCREEN_ERROR.fullmatch(message):
                 safe_messages.append(message)
                 hints.append("field not on create screen; check jira_get_create_fields")
             else:
@@ -155,7 +248,73 @@ _JQL_SAFE_ERRORS = (
         r"[^\n]{0,80}"
     ),
     re.compile(r"JQL-Funktion '[^'\n]{1,80}' kann nicht gefunden werden\.?"),
+    re.compile(
+        r"The operator '[^'\n]{1,20}' is not supported by the '[^'\n]{1,80}' field\."
+    ),
+    re.compile(
+        r"Der Operator '[^'\n]{1,20}' wird nicht von dem '[^'\n]{1,80}' Feld"
+        r" unterst\u00fctzt\."
+    ),
 )
+# "Value does not exist" echoes a value of the query. In a person field that
+# can be the login an alias was resolved to, so the value is shown only for
+# fields that never hold a person.
+_JQL_VALUE_ERRORS = (
+    re.compile(
+        r"The value '(?P<value>[^'\n]{1,200})' does not exist for the field"
+        r" '(?P<field>[^'\n]{1,80})'\."
+    ),
+    re.compile(
+        r"Der Wert '(?P<value>[^'\n]{1,200})' existiert nicht f\u00fcr das Feld"
+        r" '(?P<field>[^'\n]{1,80})'\."
+    ),
+)
+_JQL_VALUE_FIELDS = frozenset(
+    {
+        "affectedversion",
+        "component",
+        "fixversion",
+        "issuekey",
+        "issuetype",
+        "key",
+        "labels",
+        "parent",
+        "priority",
+        "project",
+        "resolution",
+        "sprint",
+        "status",
+        "statuscategory",
+        "type",
+    }
+)
+# Syntax errors quote pieces of the query, which can hold a resolved login;
+# the quoted pieces are withheld, the fixed text and position are shown.
+_JQL_SYNTAX_ERROR = re.compile(
+    r"(?P<prefix>Error in the JQL Query|Fehler in der JQL-Abfrage): (?P<rest>[^\n]{1,300})"
+)
+_QUOTED = re.compile(r"'[^'\n]*'|\"[^\"\n]*\"")
+
+
+def _safe_jql_message(message: object) -> str:
+    """Return a JQL error message that names no person, else ``<redacted>``."""
+    if not isinstance(message, str):
+        return "<redacted>"
+    text = message.strip()
+    if any(pattern.fullmatch(text) for pattern in _JQL_SAFE_ERRORS):
+        return text
+    for pattern in _JQL_VALUE_ERRORS:
+        match = pattern.fullmatch(text)
+        if match:
+            if match.group("field").strip().lower() in _JQL_VALUE_FIELDS:
+                return text
+            start, end = match.span("value")
+            return f"{text[:start]}<redacted>{text[end:]}"
+    match = _JQL_SYNTAX_ERROR.fullmatch(text)
+    if match:
+        rest = _QUOTED.sub("'<redacted>'", match.group("rest"))
+        return f"{match.group('prefix')}: {rest}"
+    return "<redacted>"
 
 
 def _jira_query_error_detail(exc: Exception) -> str | None:
@@ -178,14 +337,7 @@ def _jira_query_error_detail(exc: Exception) -> str | None:
         if isinstance(payload, dict):
             messages = payload.get("errorMessages", [])
             if isinstance(messages, list):
-                for message in messages[:3]:
-                    if isinstance(message, str) and any(
-                        pattern.fullmatch(message.strip())
-                        for pattern in _JQL_SAFE_ERRORS
-                    ):
-                        shown.append(message.strip())
-                    else:
-                        shown.append("<redacted>")
+                shown.extend(_safe_jql_message(message) for message in messages[:3])
         suffix = f": {'; '.join(dict.fromkeys(shown))}" if shown else ""
         return f"Jira rejected the query (HTTP {status}){suffix}"
     return None
@@ -272,6 +424,7 @@ class PrivacyFilterMiddleware(Middleware):
             self._alias_roundtrip_registry
         )
         tool_name = context.message.name
+        completed = False
         try:
             policy = get_tool_response_policy(tool_name)
             _record_request_alias_caller(policy.service)
@@ -286,25 +439,13 @@ class PrivacyFilterMiddleware(Middleware):
                     detail,
                     exc_info=not error_details_redacted(),
                 )
-                message = (
-                    f"Tool '{tool_name}' failed while identity privacy was enabled"
-                )
-                validation_detail = (
-                    _jira_create_validation_detail(exc)
-                    if tool_name == "jira_create_issue"
-                    else None
-                )
-                if validation_detail is not None:
-                    message = f"Tool '{tool_name}' failed: {validation_detail}"
-                elif tool_name == "jira_search":
-                    query_detail = _jira_query_error_detail(exc)
-                    if query_detail is not None:
-                        message = f"Tool '{tool_name}' failed: {query_detail}"
+                message = _failure_message(tool_name, exc)
                 hint = _error_hint(exc)
                 if hint:
                     message = f"{message}. {hint}"
                 raise ToolError(message) from exc
 
+            completed = True
             if policy.category is ResponseCategory.RAW:
                 return self._handle_raw(tool_name, result)
             current_identity = (
@@ -331,16 +472,14 @@ class PrivacyFilterMiddleware(Middleware):
                 tool_name,
                 type(exc).__name__,
             )
-            message = f"Identity privacy filter blocked tool '{tool_name}'"
-            raise ToolError(message) from exc
+            raise ToolError(_blocked_message(tool_name, completed)) from exc
         except Exception as exc:  # noqa: BLE001 - security boundary must fail closed
             logger.error(
                 "Identity privacy blocked tool %s after unexpected %s",
                 tool_name,
                 type(exc).__name__,
             )
-            message = f"Identity privacy filter blocked tool '{tool_name}'"
-            raise ToolError(message) from exc
+            raise ToolError(_blocked_message(tool_name, completed)) from exc
         finally:
             reset_alias_roundtrip_registry_scope(alias_registry_scope)
             reset_alias_caller_scope(alias_caller_scope)

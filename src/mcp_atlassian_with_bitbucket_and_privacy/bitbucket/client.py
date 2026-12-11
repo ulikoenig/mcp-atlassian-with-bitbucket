@@ -5,6 +5,7 @@ with automatic platform detection based on URL.
 """
 
 import errno
+import json
 import logging
 import math
 import os
@@ -55,8 +56,13 @@ _DIFF_DIR_NAME = "bitbucket-diffs"
 # Saved diffs older than this are removed on the next save
 _DIFF_MAX_AGE_SECONDS = 24 * 60 * 60
 _DIFF_CREATE_ATTEMPTS = 5
+# Ceilings for everything in the diff directory; the oldest files go first.
+_DIFF_MAX_BYTES_ENV = "BITBUCKET_DIFF_MAX_BYTES"
+_DIFF_MAX_FILES_ENV = "BITBUCKET_DIFF_MAX_FILES"
+_DIFF_MAX_BYTES_DEFAULT = 256 * 1024 * 1024
+_DIFF_MAX_FILES_DEFAULT = 200
 
-# Cloud pagination follows at most this many pages per call
+# Pagination follows at most this many pages per call
 _MAX_PAGES = 100
 
 # Server/DC search returns at most this many hits per request
@@ -250,23 +256,62 @@ def _open_private_diff_dir() -> tuple[Path, int]:
     return directory, fd
 
 
-def _prune_saved_diffs(directory: Path, dir_fd: int, suffix: str) -> None:
-    """Remove saved diff files older than ``_DIFF_MAX_AGE_SECONDS``."""
+def _diff_limits() -> tuple[int, int]:
+    """Return the ceiling of saved diff bytes and files; ``0`` turns one off."""
+    return (
+        max(get_int_env(_DIFF_MAX_BYTES_ENV, _DIFF_MAX_BYTES_DEFAULT), 0),
+        max(get_int_env(_DIFF_MAX_FILES_ENV, _DIFF_MAX_FILES_DEFAULT), 0),
+    )
+
+
+def _prune_saved_diffs(
+    directory: Path, dir_fd: int, suffix: str, incoming_bytes: int = 0
+) -> None:
+    """Make room for one more saved diff of ``incoming_bytes``.
+
+    Removes files older than ``_DIFF_MAX_AGE_SECONDS``, then the oldest files
+    until the directory, with the new file, stays within the byte and file
+    ceilings of ``_diff_limits``.
+
+    Raises:
+        ValueError: If the new diff alone is larger than the byte ceiling.
+    """
+    max_bytes, max_files = _diff_limits()
+    if max_bytes and incoming_bytes > max_bytes:
+        msg = (
+            f"Diff of {incoming_bytes} bytes is larger than the {max_bytes} "
+            f"byte limit for saved diffs ({_DIFF_MAX_BYTES_ENV})"
+        )
+        raise ValueError(msg)
     cutoff = time.time() - _DIFF_MAX_AGE_SECONDS
+    kept: list[tuple[float, str, int]] = []
+    stale: list[str] = []
     try:
         with (
             os.scandir(dir_fd) if dir_fd >= 0 else os.scandir(str(directory))
         ) as entries:
-            stale = [
-                entry.name
-                for entry in entries
-                if entry.name.startswith("bitbucket-")
-                and entry.name.endswith(suffix)
-                and entry.is_file(follow_symlinks=False)
-                and entry.stat(follow_symlinks=False).st_mtime < cutoff
-            ]
+            for entry in entries:
+                if not entry.name.startswith("bitbucket-") or not entry.is_file(
+                    follow_symlinks=False
+                ):
+                    continue
+                info = entry.stat(follow_symlinks=False)
+                if entry.name.endswith(suffix) and info.st_mtime < cutoff:
+                    stale.append(entry.name)
+                else:
+                    kept.append((info.st_mtime, entry.name, info.st_size))
     except OSError:
         return
+    kept.sort()
+    total = sum(size for _, _, size in kept)
+    # Oldest first, until the new file fits within both ceilings.
+    while kept and (
+        (max_files and len(kept) + 1 > max_files)
+        or (max_bytes and total + incoming_bytes > max_bytes)
+    ):
+        _, name, size = kept.pop(0)
+        total -= size
+        stale.append(name)
     for name in stale:
         try:
             if dir_fd >= 0:
@@ -530,7 +575,9 @@ class BitbucketClient:
             params.setdefault("limit", min(max_results, 25))
             start = params.get("start", 0)
 
-            while len(results) < max_results:
+            pages = 0
+            while len(results) < max_results and pages < _MAX_PAGES:
+                pages += 1
                 params["start"] = start
                 data = self._request("GET", path, params=params, base_url=base_url)
 
@@ -543,7 +590,10 @@ class BitbucketClient:
                 if data.get("isLastPage", True):
                     break
 
-                start = data.get("nextPageStart", start + len(values))
+                next_start = data.get("nextPageStart", start + len(values))
+                if not isinstance(next_start, int) or next_start <= start:
+                    break
+                start = next_start
 
         return results[:max_results]
 
@@ -971,12 +1021,19 @@ class BitbucketClient:
 
         results = self._paginate(path, params=params, max_results=max_results)
         if compact:
-            return [self._compact_pull_request(pr) for pr in results]
+            return [self._compact_pull_request(pr, list_row=True) for pr in results]
         return results
 
     @staticmethod
-    def _compact_pull_request(data: dict[str, Any]) -> dict[str, Any]:
-        """Extract essential PR fields, stripping verbose nested objects."""
+    def _compact_pull_request(
+        data: dict[str, Any], *, list_row: bool = False
+    ) -> dict[str, Any]:
+        """Extract essential PR fields, stripping verbose nested objects.
+
+        Reads Cloud (``source``/``destination``) and Server/DC
+        (``fromRef``/``toRef``) pull requests. ``list_row`` gives the short
+        form of a list: counts instead of the description and reviewers.
+        """
 
         def _user_name(user_obj: Any) -> str | None:
             if not user_obj or not isinstance(user_obj, dict):
@@ -1023,55 +1080,111 @@ class BitbucketClient:
             return _user_name(user_obj)
 
         def _branch_info(ref: Any) -> dict[str, str | None] | None:
+            """Branch, repository and head commit of a Cloud or Server/DC ref."""
             if not ref or not isinstance(ref, dict):
                 return None
-            branch = ref.get("branch", {})
-            repo = ref.get("repository", {})
+            branch = ref.get("branch")
+            name = branch.get("name") if isinstance(branch, dict) else None
+            ref_id = ref.get("id")
+            if not name:
+                name = ref.get("displayId") or (
+                    ref_id.removeprefix("refs/heads/")
+                    if isinstance(ref_id, str)
+                    else None
+                )
+            repo = ref.get("repository")
+            repo_name = None
+            if isinstance(repo, dict):
+                project = repo.get("project")
+                project_key = project.get("key") if isinstance(project, dict) else None
+                repo_name = repo.get("full_name") or (
+                    f"{project_key}/{repo.get('slug')}"
+                    if project_key and repo.get("slug")
+                    else repo.get("slug")
+                )
+            commit = ref.get("commit")
+            head = (
+                commit.get("hash") if isinstance(commit, dict) else None
+            ) or ref.get("latestCommit")
             return {
-                "branch": branch.get("name") if isinstance(branch, dict) else None,
-                "repo": repo.get("full_name") or repo.get("slug")
-                if isinstance(repo, dict)
-                else None,
-                "commit": (ref.get("commit", {}) or {}).get("hash", "")[:12],
+                "branch": name,
+                "repo": repo_name,
+                "commit": str(head or "")[:12],
             }
 
-        reviewers = data.get("reviewers") or []
-        participants = data.get("participants") or []
+        def _approved(entry: dict[str, Any]) -> bool:
+            status = entry.get("status")
+            return bool(entry.get("approved")) or (
+                isinstance(status, str) and status.casefold() == "approved"
+            )
+
+        reviewers = [r for r in data.get("reviewers") or [] if isinstance(r, dict)]
+        participants = [
+            p for p in data.get("participants") or [] if isinstance(p, dict)
+        ]
         author = data.get("author", {})
         author_user = (
             author.get("user") if isinstance(author, dict) else None
         ) or author
 
-        return {
+        # Server/DC keeps the approvals of reviewers on the reviewers, Cloud on
+        # the participants; a person in both lists counts once.
+        approvers: list[Any] = []
+        seen: set[str] = set()
+        for entry in (*participants, *reviewers):
+            if not _approved(entry):
+                continue
+            user = entry.get("user") or entry
+            marker = json.dumps(user, sort_keys=True, default=str)
+            if marker not in seen:
+                seen.add(marker)
+                approvers.append(user)
+
+        properties = data.get("properties")
+        properties = properties if isinstance(properties, dict) else {}
+        links = data.get("links") or {}
+        self_links = links.get("self") if isinstance(links, dict) else None
+        html = (
+            (links.get("html", {}) or {}).get("href")
+            if isinstance(links, dict)
+            else None
+        )
+        if not html and isinstance(self_links, list) and self_links:
+            first = self_links[0]
+            html = first.get("href") if isinstance(first, dict) else None
+        source = _branch_info(data.get("source") or data.get("fromRef"))
+        destination = _branch_info(data.get("destination") or data.get("toRef"))
+        summary = {
             "id": data.get("id"),
             "title": data.get("title"),
             "state": data.get("state"),
+            "draft": data.get("draft"),
             "author": _compact_identity(author_user),
-            "source": _branch_info(data.get("source")),
-            "destination": _branch_info(data.get("destination")),
+            "source": source,
+            "destination": destination,
+            "created_on": data.get("created_on") or data.get("createdDate"),
+            "updated_on": data.get("updated_on") or data.get("updatedDate"),
+            "comment_count": data.get("comment_count", properties.get("commentCount")),
+            "task_count": data.get("task_count", properties.get("openTaskCount")),
+        }
+        if list_row:
+            # One row of a list: enough to pick a pull request, without the
+            # description and the reviewer objects that made lists huge.
+            return {
+                **summary,
+                "reviewer_count": len(reviewers),
+                "approval_count": len(approvers),
+                "links": {"html": html},
+            }
+        return {
+            **summary,
             "description": data.get("description")
-            or data.get("summary", {}).get("raw", ""),
-            "created_on": data.get("created_on"),
-            "updated_on": data.get("updated_on"),
-            "comment_count": data.get("comment_count"),
-            "task_count": data.get("task_count"),
-            "reviewers": [
-                _compact_identity(r.get("user") or r)
-                for r in reviewers
-                if isinstance(r, dict)
-            ],
-            "approved_by": [
-                _compact_identity(p.get("user") or p)
-                for p in participants
-                if isinstance(p, dict)
-                and (p.get("approved") or p.get("status") == "approved")
-            ],
+            or (data.get("summary") or {}).get("raw", ""),
+            "reviewers": [_compact_identity(r.get("user") or r) for r in reviewers],
+            "approved_by": [_compact_identity(user) for user in approvers],
             "merge_commit": (data.get("merge_commit") or {}).get("hash"),
             "close_source_branch": data.get("close_source_branch"),
-            "draft": data.get("draft"),
-            "links": {
-                "html": (data.get("links", {}).get("html", {}) or {}).get("href"),
-            },
+            "links": {"html": html},
         }
 
     @staticmethod
@@ -1087,13 +1200,15 @@ class BitbucketClient:
         directory. Its name carries a random part and it is created
         exclusively with owner-only permissions, so it is neither guessable nor
         written through a pre-existing file or link, and no two saves share
-        one. Files older than a day are removed on the next save.
+        one. Files older than a day are removed on the next save, and so are the
+        oldest files once the directory would pass the ceilings of
+        ``BITBUCKET_DIFF_MAX_BYTES`` and ``BITBUCKET_DIFF_MAX_FILES``.
         """
         directory, dir_fd = _open_private_diff_dir()
         try:
-            _prune_saved_diffs(directory, dir_fd, suffix)
-            safe_prefix = re.sub(r"[^A-Za-z0-9._-]", "_", prefix)
             data = content.encode("utf-8")
+            _prune_saved_diffs(directory, dir_fd, suffix, len(data))
+            safe_prefix = re.sub(r"[^A-Za-z0-9._-]", "_", prefix)
             flags = (
                 os.O_WRONLY
                 | os.O_CREAT
@@ -2732,7 +2847,9 @@ class BitbucketClient:
 
         results: list[dict[str, Any]] = []
         start = 0
-        while len(results) < max_results:
+        pages = 0
+        while len(results) < max_results and pages < _MAX_PAGES:
+            pages += 1
             payload = {
                 "query": search_query,
                 "entities": {
@@ -2760,7 +2877,7 @@ class BitbucketClient:
                 break
 
             next_start = code.get("nextStart")
-            if next_start is None or next_start <= start:
+            if not isinstance(next_start, int) or next_start <= start:
                 break
             start = next_start
 

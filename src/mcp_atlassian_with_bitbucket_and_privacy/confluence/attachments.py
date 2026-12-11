@@ -1065,6 +1065,9 @@ class AttachmentsMixin(ConfluenceClient, AttachmentsOperationsProto):
                     f"Using v1 API for token/basic authentication to delete attachment '{attachment_id}'"
                 )
                 # Use v1 API endpoint for deletion
+                self._require_content_type(
+                    attachment_id, frozenset({"attachment"}), "an attachment"
+                )
                 base_url = self._rest_base_url()
                 url = f"{base_url}/rest/api/content/{path_segment(attachment_id)}"
                 response = self.confluence._session.delete(url)

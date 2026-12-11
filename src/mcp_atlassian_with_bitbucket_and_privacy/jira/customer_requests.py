@@ -13,6 +13,7 @@ from ..models.jira import (
     JiraRequestTypeFieldsResult,
     JiraRequestTypesResult,
 )
+from ..privacy.runtime import privacy_safe_exception_detail
 from ..utils.media import ATTACHMENT_MAX_BYTES
 from ..utils.urls import path_segment
 from .client import JiraClient
@@ -701,7 +702,7 @@ class CustomerRequestsMixin(JiraClient):
                     request_type_id,
                     "FIELD_ERROR",
                 )
-                message = f"{prefix} field_id={field_id}: {exc}"
+                message = f"{prefix} field_id={field_id}: {privacy_safe_exception_detail(exc)}"
                 raise ValueError(message) from exc
 
         payload: dict[str, Any] = {

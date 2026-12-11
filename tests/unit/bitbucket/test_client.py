@@ -1,5 +1,6 @@
 """Tests for Bitbucket client module."""
 
+import json
 from unittest.mock import patch
 
 import httpx
@@ -1100,3 +1101,108 @@ class TestResolveRef:
     def test_conflict(self):
         with pytest.raises(ValueError):
             _resolve_ref("main", "other")
+
+
+def _server_pull_request(number: int = 1) -> dict:
+    """A Bitbucket Server/DC pull request as the REST API returns it."""
+    return {
+        "id": number,
+        "title": f"PR {number}",
+        "state": "OPEN",
+        "description": "x" * 5000,
+        "createdDate": 1765360000000,
+        "updatedDate": 1765361000000,
+        "fromRef": {
+            "id": "refs/heads/feature/one",
+            "displayId": "feature/one",
+            "latestCommit": "0123456789abcdef0123",
+            "repository": {"slug": "repo", "project": {"key": "PROJ"}},
+        },
+        "toRef": {
+            "id": "refs/heads/main",
+            "displayId": "main",
+            "latestCommit": "fedcba9876543210fedc",
+            "repository": {"slug": "repo", "project": {"key": "PROJ"}},
+        },
+        "author": {"user": {"name": "author", "displayName": "Author"}},
+        "reviewers": [
+            {
+                "user": {"name": "rev1", "displayName": "Reviewer One"},
+                "status": "APPROVED",
+                "approved": True,
+            },
+            {
+                "user": {"name": "rev2", "displayName": "Reviewer Two"},
+                "status": "UNAPPROVED",
+                "approved": False,
+            },
+        ],
+        "participants": [],
+        "properties": {"commentCount": 3, "openTaskCount": 1},
+        "links": {"self": [{"href": "https://bitbucket.example/pr/1"}]},
+    }
+
+
+class TestCompactPullRequests:
+    """Compact pull requests name both branches on Cloud and Server/DC."""
+
+    def test_server_refs_give_source_and_destination(self):
+        compact = BitbucketClient._compact_pull_request(_server_pull_request())
+
+        assert compact["source"] == {
+            "branch": "feature/one",
+            "repo": "PROJ/repo",
+            "commit": "0123456789ab",
+        }
+        assert compact["destination"]["branch"] == "main"
+        assert compact["comment_count"] == 3
+        assert compact["links"]["html"] == "https://bitbucket.example/pr/1"
+        # Server/DC approvals sit on the reviewers, with an upper-case status.
+        assert compact["approved_by"] == ["rev1"]
+
+    def test_list_row_counts_instead_of_listing(self):
+        row = BitbucketClient._compact_pull_request(
+            _server_pull_request(), list_row=True
+        )
+
+        assert "description" not in row
+        assert "reviewers" not in row
+        assert row["reviewer_count"] == 2
+        assert row["approval_count"] == 1
+        assert row["source"]["branch"] == "feature/one"
+
+    def test_cloud_branches_are_unchanged(self):
+        compact = BitbucketClient._compact_pull_request(
+            {
+                "id": 7,
+                "source": {
+                    "branch": {"name": "topic"},
+                    "repository": {"full_name": "ws/repo"},
+                    "commit": {"hash": "abcdef0123456789"},
+                },
+                "destination": {"branch": {"name": "main"}},
+                "participants": [{"user": {"display_name": "P"}, "approved": True}],
+            },
+            list_row=True,
+        )
+
+        assert compact["source"] == {
+            "branch": "topic",
+            "repo": "ws/repo",
+            "commit": "abcdef012345",
+        }
+        assert compact["destination"]["branch"] == "main"
+        assert compact["approval_count"] == 1
+
+    @patch.object(BitbucketClient, "_validate_connection")
+    @patch.object(BitbucketClient, "_paginate")
+    def test_compact_list_of_100_stays_small(
+        self, mock_paginate, mock_validate, server_config
+    ):
+        mock_paginate.return_value = [_server_pull_request(n) for n in range(100)]
+        client = BitbucketClient(config=server_config)
+
+        rows = client.list_pull_requests(repo_slug="repo", compact=True)
+
+        assert len(rows) == 100
+        assert len(json.dumps(rows)) < 60_000  # was over 500,000 with descriptions

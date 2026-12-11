@@ -17,6 +17,7 @@ from typing import Any
 from ..exceptions import ScopeViolationError
 from ..models.jira.changelog_identity import field_metadata_identity_kinds
 from ..models.jira.issue import field_metadata_kinds, normalize_field_name
+from ..privacy.runtime import privacy_safe_exception_detail
 from ..utils.urls import ensure_single_segment_id, path_segment
 from .client import JiraClient
 
@@ -175,7 +176,9 @@ def board_project_keys(jira: Any, board_id: object) -> frozenset[str] | None:
                 return None
             start += len(values)
     except Exception as e:  # noqa: BLE001 - any failure denies
-        logger.warning(f"Could not list projects of Jira board {board_id!r}: {e}")
+        logger.warning(
+            f"Could not list projects of Jira board {board_id!r}: {privacy_safe_exception_detail(e)}"
+        )
         return None
     return None
 
@@ -238,6 +241,10 @@ _JQL_ISSUE_FUNCTIONS: dict[str, tuple[int, ...]] = {
     "portfolioparentissuesof": (0,),
     "childissuesof": (0,),
 }
+# Issue functions that take no issue argument and name no issue.
+_JQL_PLAIN_ISSUE_FUNCTIONS = frozenset({"issuehistory", "watchedissues", "votedissues"})
+# Issue functions whose first argument is a JQL query, checked recursively.
+_JQL_SUBQUERY_FUNCTIONS = frozenset({"issuesinepics", "epicsof"})
 # Words that are never function names, so "AND (" is a group, not a call.
 _JQL_RESERVED = frozenset(
     {"and", "or", "not", "in", "is", "was", "changed", "empty", "null",
@@ -245,6 +252,7 @@ _JQL_RESERVED = frozenset(
      "on"}
 )  # fmt: skip
 _JQL_OPERATOR_CHARS = "=!<>~"
+_JQL_LOGIC_CHARS = "|&"
 # Unicode-aware on purpose: a project part such as "ſECRET" upper-cases to an
 # ASCII key, so a lookalike must reach the allowlist test instead of passing as
 # "not an issue key".
@@ -326,6 +334,14 @@ def _jql_tokens(jql: str) -> list[tuple[str, str]]:
         elif c in "(),":
             tokens.append(("punct", c))
             i += 1
+        elif c in _JQL_LOGIC_CHARS:
+            # ``|``, ``||``, ``&`` and ``&&`` are OR and AND in JQL and end
+            # an unquoted word, with or without whitespace around them.
+            j = i
+            while j < n and jql[j] == c:
+                j += 1
+            tokens.append(("word", "or" if c == "|" else "and"))
+            i = j
         elif c in _JQL_OPERATOR_CHARS:
             j = i
             while j < n and jql[j] in _JQL_OPERATOR_CHARS:
@@ -344,6 +360,7 @@ def _jql_tokens(jql: str) -> list[tuple[str, str]]:
                     jql[j].isspace()
                     or jql[j] in "(),\"'"
                     or jql[j] in _JQL_OPERATOR_CHARS
+                    or jql[j] in _JQL_LOGIC_CHARS
                 ):
                     break
                 word.append(jql[j])
@@ -366,6 +383,19 @@ def _out_of_scope_issue_value(value: str, allowed: frozenset[str]) -> bool:
         return True
     match = _ISSUE_KEY_FULL_RE.fullmatch(value)
     return bool(match) and match.group(1).upper() not in allowed
+
+
+def _recognized_issue_value(value: str, allowed: frozenset[str]) -> bool:
+    """Tell whether an operand of an issue field is positively acceptable.
+
+    Only a key of an allowed project, or an empty/null keyword, is accepted.
+    Any other shape cannot be attributed to a project.
+    """
+    value = value.strip()
+    if not value or value.lower() in ("empty", "null"):
+        return True
+    match = _ISSUE_KEY_FULL_RE.fullmatch(value)
+    return bool(match) and match.group(1).upper() in allowed
 
 
 def refuse_out_of_scope_jql_references(
@@ -435,7 +465,14 @@ def refuse_out_of_scope_jql_references(
                 "JQL issue value holds a control character and cannot be checked "
                 f"against the configured {_FILTER_NAME}."
             )
-        if role == "other" or not _out_of_scope_issue_value(value, allowed):
+        if role == "other":
+            return
+        if not _out_of_scope_issue_value(value, allowed):
+            if role == "issue" and not _recognized_issue_value(value, allowed):
+                raise ScopeViolationError(
+                    f"JQL issue value '{value}' is not a key of a project in the "
+                    f"configured {_FILTER_NAME}; it cannot be checked."
+                )
             return
         if role == "unverified":
             raise ScopeViolationError(
@@ -478,6 +515,12 @@ def refuse_out_of_scope_jql_references(
         stack: list[list[Any]] = [
             [_JQL_ISSUE_FUNCTIONS.get(tokens[i][1].lower(), ()), False, 0]
         ]
+        if tokens[i][1].lower() in _JQL_SUBQUERY_FUNCTIONS and i + 2 < n:
+            # The first argument is a JQL query; its issue positions count too.
+            if tokens[i + 2][0] == "str":
+                refuse_out_of_scope_jql_references(
+                    tokens[i + 2][1], allowed, field_kinds
+                )
         j = i + 2
         while j < n and stack:
             kind, text = tokens[j]
@@ -496,6 +539,42 @@ def refuse_out_of_scope_jql_references(
                 check(text, "issue")
             j += 1
         return j
+
+    def check_call(i: int, role: str) -> None:
+        """Refuse a function that takes the place of an issue operand and is
+        not known to name no issue, or check its JQL argument."""
+        name = tokens[i][1].lower()
+        if role != "issue":
+            return
+        if name in _JQL_ISSUE_FUNCTIONS or name in _JQL_SUBQUERY_FUNCTIONS:
+            return
+        if name not in _JQL_PLAIN_ISSUE_FUNCTIONS:
+            raise ScopeViolationError(
+                f"JQL function '{tokens[i][1]}' in an issue position cannot be "
+                f"checked against the configured {_FILTER_NAME}."
+            )
+
+    def operand_list(i: int, role: str) -> int:
+        """Check a parenthesised operand list that starts after its ``(``.
+
+        Lists may nest; every operand at any depth is checked. Returns the
+        index after the matching ``)``.
+        """
+        depth = 1
+        while i < n and depth:
+            if is_call(i):
+                check_call(i, role)
+                i = skip_call(i)
+                continue
+            token = tokens[i]
+            if token == ("punct", "("):
+                depth += 1
+            elif token == ("punct", ")"):
+                depth -= 1
+            elif token[0] in ("str", "word"):
+                check(token[1], role)
+            i += 1
+        return i
 
     def operator_end(i: int) -> int | None:
         """Return where the operand starts if an operator begins at ``i``."""
@@ -530,17 +609,10 @@ def refuse_out_of_scope_jql_references(
             if i >= n:
                 return i
             if is_call(i):
+                check_call(i, operand_role)
                 i = skip_call(i)
             elif tokens[i] == ("punct", "("):
-                i += 1
-                while i < n and tokens[i] != ("punct", ")"):
-                    if is_call(i):
-                        i = skip_call(i)
-                        continue
-                    if tokens[i][0] in ("str", "word"):
-                        check(tokens[i][1], operand_role)
-                    i += 1
-                i += 1
+                i = operand_list(i + 1, operand_role)
             else:
                 if tokens[i][0] == "str" or (
                     tokens[i][0] == "word" and tokens[i][1].lower() not in _JQL_RESERVED
@@ -555,6 +627,10 @@ def refuse_out_of_scope_jql_references(
         if is_call(i):
             i = skip_call(i)
             field = None
+            continue
+        if tokens[i][0] == "op" and set(tokens[i][1]) == {"!"}:
+            # A bare ``!`` negates the clause that follows; it is no operator.
+            i += 1
             continue
         start = operator_end(i)
         if start is None:
@@ -581,17 +657,10 @@ def refuse_out_of_scope_jql_references(
         if i >= n:
             break
         if is_call(i):
+            check_call(i, role)
             i = skip_call(i)
         elif tokens[i] == ("punct", "("):
-            i += 1
-            while i < n and tokens[i] != ("punct", ")"):
-                if is_call(i):
-                    i = skip_call(i)
-                    continue
-                if tokens[i][0] in ("str", "word"):
-                    check(tokens[i][1], role)
-                i += 1
-            i += 1
+            i = operand_list(i + 1, role)
         else:
             if tokens[i][0] == "str" or (
                 tokens[i][0] == "word" and tokens[i][1].lower() not in _JQL_RESERVED
@@ -686,7 +755,9 @@ class ScopeMixin(JiraClient):
             project = self._get_json(f"rest/api/2/project/{path_segment(project_id)}")
             key = project.get("key")
         except Exception as e:  # noqa: BLE001 - any failure denies
-            logger.warning(f"Could not resolve Jira project {project_id!r}: {e}")
+            logger.warning(
+                f"Could not resolve Jira project {project_id!r}: {privacy_safe_exception_detail(e)}"
+            )
             raise _denied("project", project_id) from e
         if not isinstance(key, str):
             raise _denied("project", project_id)
@@ -707,7 +778,9 @@ class ScopeMixin(JiraClient):
             project = ((issue or {}).get("fields") or {}).get("project") or {}
             project_key = project.get("key")
         except Exception as e:  # noqa: BLE001 - any failure denies
-            logger.warning(f"Could not resolve Jira issue {issue_key!r}: {e}")
+            logger.warning(
+                f"Could not resolve Jira issue {issue_key!r}: {privacy_safe_exception_detail(e)}"
+            )
             raise _denied("issue", issue_key) from e
         if not isinstance(project_key, str) or project_key.upper() not in allowed:
             raise _denied("issue", issue_key)
@@ -725,7 +798,9 @@ class ScopeMixin(JiraClient):
                 raise_errors=True
             )
         except Exception as e:  # noqa: BLE001 - any failure is "unknown"
-            logger.warning(f"Could not discover the Epic Link field: {e}")
+            logger.warning(
+                f"Could not discover the Epic Link field: {privacy_safe_exception_detail(e)}"
+            )
             raise _denied("custom field", "Epic Link") from e
         field_id = field_ids.get("epic_link") if isinstance(field_ids, dict) else None
         return field_id if isinstance(field_id, str) and field_id else None
@@ -873,7 +948,9 @@ class ScopeMixin(JiraClient):
                     kinds[key] = "plain"
             return kinds
         except Exception as e:  # noqa: BLE001 - any failure means "unknown"
-            logger.warning(f"Could not read the Jira field metadata: {e}")
+            logger.warning(
+                f"Could not read the Jira field metadata: {privacy_safe_exception_detail(e)}"
+            )
             return None
 
     def ensure_issues_allowed(self, issue_keys: object) -> None:
@@ -906,7 +983,9 @@ class ScopeMixin(JiraClient):
             board = self._get_json(f"rest/agile/1.0/board/{path_segment(board_id)}")
             project_key = (board.get("location") or {}).get("projectKey")
         except Exception as e:  # noqa: BLE001 - any failure denies
-            logger.warning(f"Could not resolve Jira board {board_id!r}: {e}")
+            logger.warning(
+                f"Could not resolve Jira board {board_id!r}: {privacy_safe_exception_detail(e)}"
+            )
             raise _denied("board", board_id) from e
         if isinstance(project_key, str):
             with _denied_as("board", board_id):
@@ -924,7 +1003,9 @@ class ScopeMixin(JiraClient):
             sprint = self._get_json(f"rest/agile/1.0/sprint/{path_segment(sprint_id)}")
             board_id = sprint.get("originBoardId")
         except Exception as e:  # noqa: BLE001 - any failure denies
-            logger.warning(f"Could not resolve Jira sprint {sprint_id!r}: {e}")
+            logger.warning(
+                f"Could not resolve Jira sprint {sprint_id!r}: {privacy_safe_exception_detail(e)}"
+            )
             raise _denied("sprint", sprint_id) from e
         if board_id is None:
             raise _denied("sprint", sprint_id)
@@ -939,7 +1020,9 @@ class ScopeMixin(JiraClient):
             version = self._get_json(f"rest/api/2/version/{path_segment(version_id)}")
             project_id = version.get("projectId")
         except Exception as e:  # noqa: BLE001 - any failure denies
-            logger.warning(f"Could not resolve Jira version {version_id!r}: {e}")
+            logger.warning(
+                f"Could not resolve Jira version {version_id!r}: {privacy_safe_exception_detail(e)}"
+            )
             raise _denied("version", version_id) from e
         if project_id is None:
             raise _denied("version", version_id)
@@ -957,7 +1040,9 @@ class ScopeMixin(JiraClient):
                 for side in ("inwardIssue", "outwardIssue")
             ]
         except Exception as e:  # noqa: BLE001 - any failure denies
-            logger.warning(f"Could not resolve Jira issue link {link_id!r}: {e}")
+            logger.warning(
+                f"Could not resolve Jira issue link {link_id!r}: {privacy_safe_exception_detail(e)}"
+            )
             raise _denied("issue link", link_id) from e
         with _denied_as("issue link", link_id):
             for key in keys:
@@ -973,7 +1058,9 @@ class ScopeMixin(JiraClient):
             )
             project_key = desk.get("projectKey")
         except Exception as e:  # noqa: BLE001 - any failure denies
-            logger.warning(f"Could not resolve service desk {service_desk_id!r}: {e}")
+            logger.warning(
+                f"Could not resolve service desk {service_desk_id!r}: {privacy_safe_exception_detail(e)}"
+            )
             raise _denied("service desk", service_desk_id) from e
         if not isinstance(project_key, str):
             raise _denied("service desk", service_desk_id)

@@ -4,12 +4,14 @@ import asyncio
 from collections import OrderedDict
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from typing import Any
+from typing import Annotated, Any
 
 import pytest
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
+from pydantic import BeforeValidator, TypeAdapter
 
+from mcp_atlassian_with_bitbucket_and_privacy.exceptions import IdentityFreeError
 from mcp_atlassian_with_bitbucket_and_privacy.privacy import (
     AliasResolutionError,
     AliasRoundtripRegistry,
@@ -39,7 +41,9 @@ from mcp_atlassian_with_bitbucket_and_privacy.privacy.registry import (
     ToolResponsePolicy,
 )
 from mcp_atlassian_with_bitbucket_and_privacy.servers.bitbucket import (
+    _list_as_json_text,
     _resolve_bitbucket_reviewers,
+    _reviewer_entries,
 )
 from mcp_atlassian_with_bitbucket_and_privacy.servers.jira import (
     _resolve_jira_identity_input,
@@ -334,7 +338,7 @@ async def test_roundtrip_across_tool_calls_and_foreign_caller_block() -> None:
     with pytest.raises(
         ToolError,
         match=(
-            "failed while identity privacy was enabled\\. "
+            "failed: invalid arguments: page_id: Unexpected keyword argument\\. "
             "Hint: the tool arguments do not match"
         ),
     ):
@@ -440,9 +444,37 @@ def test_bitbucket_write_helper_preserves_plain_and_resolves_alias() -> None:
             "plain-user,pid:v1:test-alias",
             client,
         ) == ["plain-user", "target-user"]
+        assert _resolve_bitbucket_reviewers(
+            ["plain-user", "pid:v1:test-alias"],
+            client,
+        ) == ["plain-user", "target-user"]
     finally:
         reset_alias_caller_scope(caller_scope)
         reset_alias_roundtrip_registry_scope(registry_scope)
+
+
+@pytest.mark.parametrize(
+    "reviewers",
+    [["a", " b ", ""], "a, b", '["a", "b"]'],
+    ids=["list", "comma", "json-array-text"],
+)
+def test_bitbucket_reviewers_accept_list_comma_and_json_text(
+    reviewers: str | list[str],
+) -> None:
+    assert _reviewer_entries(reviewers) == ["a", "b"]
+
+
+def test_bitbucket_reviewers_parameter_takes_a_real_list() -> None:
+    parameter = TypeAdapter(Annotated[str | None, BeforeValidator(_list_as_json_text)])
+    assert _reviewer_entries(parameter.validate_python(["a", "b"])) == ["a", "b"]
+    assert parameter.validate_python("a,b") == "a,b"
+
+
+@pytest.mark.parametrize("reviewers", ['["CANARY"', '[1, "CANARY"]'])
+def test_bitbucket_reviewers_reject_malformed_without_quoting(reviewers: str) -> None:
+    with pytest.raises(IdentityFreeError) as exc_info:
+        _reviewer_entries(reviewers)
+    assert "CANARY" not in str(exc_info.value)
 
 
 class _CountingRecords(OrderedDict[Any, Any]):

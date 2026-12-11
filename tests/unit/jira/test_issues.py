@@ -375,7 +375,7 @@ class TestIssuesMixin:
         sent = issues_mixin.jira.create_issue.call_args[1]["fields"]["description"]
         assert isinstance(sent, dict)
         assert sent["version"] == 1
-        issues_mixin.jira.get_issue.assert_called_once_with("TEST-123")
+        issues_mixin.jira.get_issue.assert_called_once_with("TEST-123", fields=None)
 
         # Verify issue
         assert issue.key == "TEST-123"
@@ -1777,7 +1777,7 @@ class TestIssuesMixin:
         assert fields["fixVersions"] == [{"name": "1.0.0"}]
 
         # Verify API call to get issue
-        issues_mixin.jira.get_issue.assert_called_once_with("TEST-123")
+        issues_mixin.jira.get_issue.assert_called_once_with("TEST-123", fields=None)
 
         # Verify result
         assert result.key == "TEST-123"

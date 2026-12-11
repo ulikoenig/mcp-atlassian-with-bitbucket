@@ -28,6 +28,7 @@ from mcp_atlassian_with_bitbucket_and_privacy.utils.logging import (
 )
 
 _SECRETS = ("hunter2", "proxyuser", "sEcReT#pw", "u:p")
+_PROXY_PW = "s3cret" + "pw"
 _PROXY_URLS = (
     "http://proxyuser:" + "hunter2@proxy.example.com:3128",
     "socks5://proxyuser:" + "hunter2@proxy.example.com:1080",
@@ -129,7 +130,7 @@ def test_log_handler_scrubs_userinfo_in_messages_and_tracebacks() -> None:
 
 @pytest.mark.parametrize("redacted", [False, True])
 def test_exception_detail_scrubs_userinfo(
-    redacted: bool, monkeypatch: pytest.MonkeyPatch
+    monkeypatch: pytest.MonkeyPatch, *, redacted: bool
 ) -> None:
     monkeypatch.delenv("IDENTITY_PRIVACY_REDACT_ERRORS", raising=False)
     error = requests.exceptions.InvalidURL(_LEAKING_ERROR)
@@ -234,3 +235,35 @@ def test_scrub_leaves_text_without_userinfo_untouched() -> None:
     text = "GET https://jira.example.com/rest/api/2/issue/X-1 failed: timeout"
 
     assert scrub_url_userinfo(text) == text
+
+
+def test_non_propagating_logger_with_its_own_handler_is_scrubbed() -> None:
+    """A logger outside the root handler still prints no proxy password."""
+    import io
+    import logging
+
+    from mcp_atlassian_with_bitbucket_and_privacy.utils.logging import (
+        install_userinfo_scrub_record_factory,
+    )
+
+    previous = logging.getLogRecordFactory()
+    install_userinfo_scrub_record_factory()
+    stream = io.StringIO()
+    handler = logging.StreamHandler(stream)
+    logger = logging.getLogger("test.nonpropagating.scrub")
+    logger.propagate = False
+    logger.addHandler(handler)
+    try:
+        try:
+            raise RuntimeError(
+                f"proxy http://user:{_PROXY_PW}@proxy.example:8080 failed"
+            )
+        except RuntimeError:
+            logger.exception(f"call to http://user:{_PROXY_PW}@proxy.example failed")
+    finally:
+        logger.removeHandler(handler)
+        logging.setLogRecordFactory(previous)
+
+    output = stream.getvalue()
+    assert _PROXY_PW not in output
+    assert "proxy.example" in output

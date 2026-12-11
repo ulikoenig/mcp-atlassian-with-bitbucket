@@ -77,6 +77,42 @@ class TestLinksMixin:
         assert "Link created between PROJ-123 and PROJ-456" in response["message"]
         links_mixin.jira.create_issue_link.assert_called_once_with(data)
 
+    def test_create_issue_link_names_how_jira_reads_it(self, links_mixin):
+        links_mixin.jira.get.return_value = {
+            "issueLinkTypes": [
+                {
+                    "id": "10801",
+                    "name": "Contained",
+                    "inward": "contains",
+                    "outward": "contained in",
+                }
+            ]
+        }
+        data = {
+            "type": {"name": "contained"},
+            "inwardIssue": {"key": "PROJ-1"},
+            "outwardIssue": {"key": "EPIC-1"},
+        }
+
+        response = links_mixin.create_issue_link(data)
+
+        assert response["reads"] == "PROJ-1 contained in EPIC-1"
+
+    def test_create_issue_link_succeeds_when_link_types_cannot_be_read(
+        self, links_mixin
+    ):
+        links_mixin.jira.get.side_effect = RuntimeError("link types unavailable")
+        data = {
+            "type": {"name": "Blocks"},
+            "inwardIssue": {"key": "PROJ-1"},
+            "outwardIssue": {"key": "PROJ-2"},
+        }
+
+        response = links_mixin.create_issue_link(data)
+
+        assert response["success"] is True
+        assert "reads" not in response
+
     # --- JIRA_INTERNAL_ONLY_PROJECTS guard on link comments ---
 
     @pytest.mark.parametrize("issue_key", ["CC-123", "CC%2D123", "%43C-123"])

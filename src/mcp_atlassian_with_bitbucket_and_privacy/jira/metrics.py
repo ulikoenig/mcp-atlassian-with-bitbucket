@@ -12,6 +12,7 @@ from ..models.jira.metrics import (
     StatusChangeEntry,
     StatusTimeSummary,
 )
+from ..privacy.runtime import privacy_safe_exception_detail
 from ..utils import parse_date
 from ..utils.urls import single_segment_ids
 from .client import JiraClient
@@ -149,7 +150,9 @@ class MetricsMixin(JiraClient, IssueOperationsProto):
             )
 
         except Exception as e:
-            logger.error(f"Error getting dates for issue {issue_key}: {str(e)}")
+            logger.error(
+                f"Error getting dates for issue {issue_key}: {privacy_safe_exception_detail(e)}"
+            )
             raise
 
     @single_segment_ids("issue_keys")
@@ -194,11 +197,13 @@ class MetricsMixin(JiraClient, IssueOperationsProto):
                 )
                 issues.append(issue_dates)
             except Exception as e:
-                logger.warning(f"Error getting dates for {issue_key}: {str(e)}")
+                logger.warning(
+                    f"Error getting dates for {issue_key}: {privacy_safe_exception_detail(e)}"
+                )
                 errors.append(
                     {
                         "issue_key": issue_key,
-                        "error": str(e),
+                        "error": privacy_safe_exception_detail(e),
                     }
                 )
 

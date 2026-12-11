@@ -18,6 +18,7 @@ from ..models.jira.sla import (
     TimeInStatusMetric,
     WorkingHoursConfig,
 )
+from ..privacy.runtime import privacy_safe_exception_detail
 from ..utils.urls import single_segment_ids
 from .client import JiraClient
 from .config import SLAConfig
@@ -194,11 +195,13 @@ class SLAMixin(JiraClient, MetricsOperationsProto):
                 )
                 issues.append(issue_sla)
             except Exception as e:
-                logger.warning(f"Error calculating SLA for {issue_key}: {str(e)}")
+                logger.warning(
+                    f"Error calculating SLA for {issue_key}: {privacy_safe_exception_detail(e)}"
+                )
                 errors.append(
                     {
                         "issue_key": issue_key,
-                        "error": str(e),
+                        "error": privacy_safe_exception_detail(e),
                     }
                 )
 
@@ -504,7 +507,9 @@ class SLAMixin(JiraClient, MetricsOperationsProto):
                     if name:
                         self._status_category_cache[name] = category_key
             except Exception as e:
-                logger.debug(f"Could not fetch status categories: {e}")
+                logger.debug(
+                    f"Could not fetch status categories: {privacy_safe_exception_detail(e)}"
+                )
         return self._status_category_cache
 
     def _is_in_progress_status(self, issue_key: str, status_name: str) -> bool:

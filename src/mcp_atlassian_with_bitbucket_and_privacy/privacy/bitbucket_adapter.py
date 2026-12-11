@@ -9,6 +9,7 @@ from datetime import datetime
 from pathlib import PurePosixPath, PureWindowsPath
 from typing import Any
 
+from ..utils.url_redaction import scrub_url_userinfo
 from .alias_roundtrip import AliasRoundtripRegistry
 from .bitbucket_scrub import (
     PERSONAL_PROJECT_NAME_PLACEHOLDER,
@@ -112,7 +113,21 @@ _OWNER_TOKEN_KEYS = (
 # Strings under these keys carry a login, slug or key in clear text.
 _IDENTIFIER_KEYS = frozenset({"key", "project_key", "projectKey"})
 _FULL_NAME_KEYS = frozenset({"full_name", "fullName"})
+# Plain ``workspace/repo`` strings of compact output (a pull request's
+# ``source.repo``) and a group's ``full_slug`` carry the workspace in clear text.
+_WORKSPACE_STRING_KEYS = frozenset({"repo", "full_slug"})
 _KEY_PREFIX = re.compile(r"^(?:~|%7e)", re.IGNORECASE)
+
+
+def _strip_url_userinfo(value: Any) -> Any:
+    """Return a copy of ``value`` whose URL strings carry no userinfo."""
+    if isinstance(value, str):
+        return scrub_url_userinfo(value) if "://" in value and "@" in value else value
+    if isinstance(value, list):
+        return [_strip_url_userinfo(item) for item in value]
+    if isinstance(value, dict):
+        return {key: _strip_url_userinfo(item) for key, item in value.items()}
+    return value
 
 
 def _strip_tilde(key: Any) -> str:
@@ -159,9 +174,11 @@ class BitbucketIdentityAdapter:
         result = self._walk(value, current_identity=current_identity)
         scrub = IdentityScrub()
         self._collect_personal(value, scrub, current_identity=current_identity)
-        if not scrub:
-            return result
-        return self._scrub(result, scrub)
+        if scrub:
+            result = self._scrub(result, scrub)
+        # A clone link carries the caller's login as ``<login>@`` whether or
+        # not anything was collected, so the userinfo goes in every response.
+        return _strip_url_userinfo(result)
 
     def _walk(
         self,
@@ -476,6 +493,10 @@ class BitbucketIdentityAdapter:
             scrub.stub_heads.append(self._full_name_head(value))
         elif self._should_transform_user(value, field_name):
             self._collect_user(value, scrub, current_identity=current_identity)
+        compact_repo = value.get("repo")
+        if "branch" in value and isinstance(compact_repo, str) and "/" in compact_repo:
+            # Compact pull-request output: the same workspace as a bare string.
+            scrub.stub_heads.append(compact_repo.partition("/")[0])
         if value.get("type") == "workspace" and isinstance(value.get("slug"), str):
             workspaces.append(value)
         for key, item in value.items():
@@ -601,7 +622,12 @@ class BitbucketIdentityAdapter:
         if isinstance(value, str):
             if field_name in _FULL_NAME_KEYS:
                 return scrub.apply_full_name(value)
-            if in_links or field_name in _IDENTIFIER_KEYS or looks_like_url(value):
+            if (
+                in_links
+                or field_name in _IDENTIFIER_KEYS
+                or field_name in _WORKSPACE_STRING_KEYS
+                or looks_like_url(value)
+            ):
                 return scrub.apply(value)
             return value
         if isinstance(value, list):

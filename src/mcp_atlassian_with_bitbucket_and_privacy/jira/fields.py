@@ -5,6 +5,7 @@ from typing import Any
 
 from thefuzz import fuzz
 
+from ..privacy.runtime import privacy_safe_exception_detail
 from ..utils import parse_date
 from .client import JiraClient
 from .protocols import EpicOperationsProto, UsersOperationsProto
@@ -65,7 +66,9 @@ class FieldsMixin(JiraClient, EpicOperationsProto, UsersOperationsProto):
             return fields
 
         except Exception as e:
-            logger.error(f"Error getting Jira fields: {str(e)}")
+            logger.error(
+                f"Error getting Jira fields: {privacy_safe_exception_detail(e)}"
+            )
             if raise_errors:
                 raise
             return []
@@ -130,7 +133,9 @@ class FieldsMixin(JiraClient, EpicOperationsProto, UsersOperationsProto):
                 return None
 
         except Exception as e:
-            logger.error(f"Error getting field ID for '{field_name}': {str(e)}")
+            logger.error(
+                f"Error getting field ID for '{field_name}': {privacy_safe_exception_detail(e)}"
+            )
             return None
 
     def get_field_by_id(
@@ -157,7 +162,9 @@ class FieldsMixin(JiraClient, EpicOperationsProto, UsersOperationsProto):
             return None
 
         except Exception as e:
-            logger.error(f"Error getting field by ID '{field_id}': {str(e)}")
+            logger.error(
+                f"Error getting field by ID '{field_id}': {privacy_safe_exception_detail(e)}"
+            )
             return None
 
     def get_custom_fields(self, refresh: bool = False) -> list[dict[str, Any]]:
@@ -181,7 +188,9 @@ class FieldsMixin(JiraClient, EpicOperationsProto, UsersOperationsProto):
             return custom_fields
 
         except Exception as e:
-            logger.error(f"Error getting custom fields: {str(e)}")
+            logger.error(
+                f"Error getting custom fields: {privacy_safe_exception_detail(e)}"
+            )
             return []
 
     def get_required_fields(self, issue_type: str, project_key: str) -> dict[str, Any]:
@@ -272,7 +281,7 @@ class FieldsMixin(JiraClient, EpicOperationsProto, UsersOperationsProto):
         except Exception as e:
             logger.error(
                 f"Error getting required fields for issue type '{issue_type}' "
-                f"in project '{project_key}': {str(e)}"
+                f"in project '{project_key}': {privacy_safe_exception_detail(e)}"
             )
             return {}
 
@@ -424,7 +433,9 @@ class FieldsMixin(JiraClient, EpicOperationsProto, UsersOperationsProto):
             return field_ids
 
         except Exception as e:
-            logger.error(f"Error discovering Jira field IDs: {str(e)}")
+            logger.error(
+                f"Error discovering Jira field IDs: {privacy_safe_exception_detail(e)}"
+            )
             if raise_errors:
                 raise
             # Return an empty dict as fallback
@@ -648,7 +659,9 @@ class FieldsMixin(JiraClient, EpicOperationsProto, UsersOperationsProto):
                     return {"accountId": reporter_identifier}
                 return {"name": reporter_identifier}
             except ValueError as e:
-                logger.warning(f"Could not format reporter field: {str(e)}")
+                logger.warning(
+                    f"Could not format reporter field: {privacy_safe_exception_detail(e)}"
+                )
                 return None
         if isinstance(value, dict) and ("name" in value or "accountId" in value):
             return value
@@ -771,7 +784,9 @@ class FieldsMixin(JiraClient, EpicOperationsProto, UsersOperationsProto):
                     return {"accountId": identifier}
                 return {"name": identifier}
             except Exception as e:
-                logger.warning(f"Could not resolve user for field {field_id}: {e}")
+                logger.warning(
+                    f"Could not resolve user for field {field_id}: {privacy_safe_exception_detail(e)}"
+                )
                 return None
         return value
 
@@ -905,5 +920,5 @@ class FieldsMixin(JiraClient, EpicOperationsProto, UsersOperationsProto):
             return sorted_fields[:limit]
 
         except Exception as e:
-            logger.error(f"Error searching fields: {str(e)}")
+            logger.error(f"Error searching fields: {privacy_safe_exception_detail(e)}")
             return []

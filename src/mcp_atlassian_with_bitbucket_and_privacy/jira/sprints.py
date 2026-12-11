@@ -7,6 +7,7 @@ from typing import Any
 import requests
 
 from ..models.jira import JiraSprint
+from ..privacy.runtime import privacy_safe_exception_detail
 from ..utils import parse_date
 from ..utils.urls import path_segment, single_segment_ids
 from .client import JiraClient
@@ -47,7 +48,9 @@ class SprintsMixin(JiraClient):
             )
             return []
         except Exception as e:
-            logger.error(f"Error getting all sprints from board: {str(e)}")
+            logger.error(
+                f"Error getting all sprints from board: {privacy_safe_exception_detail(e)}"
+            )
             return []
 
     @single_segment_ids("board_id")
@@ -131,7 +134,7 @@ class SprintsMixin(JiraClient):
             logger.error(f"Error updating sprint: {str(e.response.content)}")
             return None
         except Exception as e:
-            logger.error(f"Error updating sprint: {str(e)}")
+            logger.error(f"Error updating sprint: {privacy_safe_exception_detail(e)}")
             return None
 
     def add_issues_to_sprint(self, sprint_id: str, issue_keys: list[str]) -> bool:
@@ -237,5 +240,5 @@ class SprintsMixin(JiraClient):
             logger.error(f"Error creating sprint: {str(e.response.content)}")
             raise
         except Exception as e:
-            logger.error(f"Error creating sprint: {str(e)}")
+            logger.error(f"Error creating sprint: {privacy_safe_exception_detail(e)}")
             raise
