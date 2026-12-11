@@ -681,7 +681,7 @@ _GROWTH_CASES = {
 }
 
 _GROWTH_SCRIPT = """
-import functools, logging, sys, time
+import functools, gc, logging, sys, time
 logging.disable(logging.CRITICAL)
 from mcp_atlassian_with_bitbucket_and_privacy.models.jira.adf import adf_to_text, markdown_to_adf
 from mcp_atlassian_with_bitbucket_and_privacy.preprocessing.confluence import ConfluencePreprocessor
@@ -697,22 +697,28 @@ call = {
 }[sys.argv[1]]
 make = eval("lambda k: " + sys.argv[2])
 
-def best(k):
-    value = make(k)
-    times = []
-    for _ in range(5):
+k = int(sys.argv[3])
+values = (make(k), make(2 * k))
+times = ([], [])
+gc.disable()
+for _ in range(5):
+    for value, spent in zip(values, times):
+        gc.collect()
         start = time.process_time()
         call(value)
-        times.append(time.process_time() - start)
-    return min(times)
+        spent.append(time.process_time() - start)
 
-print(best(int(sys.argv[3])), best(2 * int(sys.argv[3])))
+print(min(times[0]), min(times[1]))
 """
 
 #: Linear work takes about twice as long at twice the size, quadratic work
 #: four times as long. Times this short are mostly noise. The time is the CPU
 #: time of the child process, so a runner that pauses it for other jobs does
-#: not count as slow code.
+#: not count as slow code. The two sizes run in turns, so a busy period of the
+#: runner slows both instead of only the larger one, and the garbage of the
+#: previous run is collected before the clock starts instead of inside the
+#: measured call. Measured one after the other and with the collector running,
+#: the ratio for linear work spread up to 2.6 and failed the limit.
 GROWTH_RATIO_LIMIT = 2.5
 GROWTH_NOISE_SECONDS = 0.1
 GROWTH_MAX_SECONDS = 2.0
