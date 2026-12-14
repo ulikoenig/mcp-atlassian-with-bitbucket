@@ -18,6 +18,7 @@ from mcp_atlassian_with_bitbucket_and_privacy.exceptions import (
     JiraEpicLinkError,
     ReadBackError,
     ScopeViolationError,
+    UpstreamStatusError,
 )
 from mcp_atlassian_with_bitbucket_and_privacy.privacy import (
     CurrentIdentityResolver,
@@ -492,6 +493,38 @@ async def test_bitbucket_not_found_names_the_status_only() -> None:
     message = str(exc_info.value)
     assert "upstream answered HTTP 404 (Not Found)" in message
     assert "withheld while identity privacy is enabled" in message
+    assert "CANARY" not in message
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("status", "phrase"), [(403, "Forbidden"), (503, "Service Unavailable")]
+)
+async def test_failed_credential_check_names_its_status(
+    status: int, phrase: str
+) -> None:
+    """A Jira in maintenance answered the credential check with 403.
+
+    Every Jira tool then said only that it failed; the status and the step
+    tell the caller that the upstream refused the check, not the tool.
+    """
+    server = _server_with_adapter(ReplacingAdapter())
+
+    @server.tool(name="jira_search")
+    async def search() -> dict[str, str]:
+        raise ValueError(
+            "Invalid user Jira token or configuration: CANARY-UPSTREAM-TEXT"
+        ) from UpstreamStatusError(status, "while checking the credentials")
+
+    with pytest.raises(ToolError) as exc_info:
+        await server.call_tool("jira_search", {})
+
+    message = str(exc_info.value)
+    assert message.startswith(
+        f"Tool 'jira_search' failed: upstream answered HTTP {status} ({phrase}) "
+        "while checking the credentials; other details are withheld while "
+        "identity privacy is enabled"
+    )
     assert "CANARY" not in message
 
 

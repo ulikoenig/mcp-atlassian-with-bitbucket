@@ -20,7 +20,7 @@ from fastmcp.tools import ToolResult
 from pydantic import ValidationError
 from requests.exceptions import HTTPError
 
-from ..exceptions import IdentityFreeError, ScopeViolationError
+from ..exceptions import IdentityFreeError, ScopeViolationError, UpstreamStatusError
 from .alias_roundtrip import (
     AliasResolutionError,
     AliasRoundtripRegistry,
@@ -103,19 +103,27 @@ def _upstream_status_detail(exc: Exception) -> str | None:
     """Name the HTTP status of the upstream answer that failed, if any.
 
     Jira and Confluence raise ``requests`` errors, Bitbucket ``httpx`` errors.
-    A status code names no person, and it tells a missing object (404) from a
-    refused one (401/403) or a bad request (400).
+    A failed credential check keeps only an ``UpstreamStatusError`` with the
+    step it failed in. A status code names no person, and it tells a missing
+    object (404) from a refused one (401/403), a bad request (400) or an
+    upstream that is down (502/503).
     """
-    error = _first_in_chain(exc, (HTTPError, httpx.HTTPStatusError))
-    response = getattr(error, "response", None)
-    status = getattr(response, "status_code", None)
+    error = _first_in_chain(
+        exc, (HTTPError, httpx.HTTPStatusError, UpstreamStatusError)
+    )
+    stage = ""
+    if isinstance(error, UpstreamStatusError):
+        status: object = error.status_code
+        stage = error.stage
+    else:
+        status = getattr(getattr(error, "response", None), "status_code", None)
     if not isinstance(status, int):
         return None
     try:
-        phrase = HTTPStatus(status).phrase
+        text = f"upstream answered HTTP {status} ({HTTPStatus(status).phrase})"
     except ValueError:
-        return f"upstream answered HTTP {status}"
-    return f"upstream answered HTTP {status} ({phrase})"
+        text = f"upstream answered HTTP {status}"
+    return f"{text} {stage}" if stage else text
 
 
 # Pydantic messages of these types can quote the value a validator rejected.

@@ -16,9 +16,11 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
+import httpx
 from cachetools import TTLCache
 from fastmcp import Context
 from fastmcp.server.dependencies import get_access_token, get_http_request
+from requests.exceptions import HTTPError
 from starlette.requests import Request
 
 from mcp_atlassian_with_bitbucket_and_privacy.bitbucket import (
@@ -29,6 +31,7 @@ from mcp_atlassian_with_bitbucket_and_privacy.confluence import (
     ConfluenceConfig,
     ConfluenceFetcher,
 )
+from mcp_atlassian_with_bitbucket_and_privacy.exceptions import UpstreamStatusError
 from mcp_atlassian_with_bitbucket_and_privacy.jira import JiraConfig, JiraFetcher
 from mcp_atlassian_with_bitbucket_and_privacy.privacy.current_user import (
     record_current_identity,
@@ -683,6 +686,27 @@ def _get_operator_policy_kwargs(ctx: Context, spec: _ServiceSpec) -> dict[str, A
     }
 
 
+def _upstream_status_code(error: BaseException) -> int | None:
+    """Return the HTTP status of the upstream answer behind a failure, if any.
+
+    Only explicit causes count, as in the privacy guard: an error merely
+    handled before may be unrelated and would name a wrong status. Only the
+    status code is read, never the text of the answer.
+    """
+    seen: list[BaseException] = []
+    current: BaseException | None = error
+    while current is not None and current not in seen:
+        seen.append(current)
+        if isinstance(current, UpstreamStatusError):
+            return current.status_code
+        if isinstance(current, HTTPError | httpx.HTTPStatusError):
+            status = getattr(getattr(current, "response", None), "status_code", None)
+            if isinstance(status, int):
+                return status
+        current = current.__cause__
+    return None
+
+
 def _create_and_validate(
     request: Request,
     spec: _ServiceSpec,
@@ -786,9 +810,17 @@ def _create_and_validate(
             detail,
             scrub_url_userinfo("".join(traceback.format_exception(e))),
         )
+        # The chain stays cut so that no upstream text travels on; only the
+        # status is kept, so a caller under identity privacy still learns
+        # that, say, Jira answered 403 or 503 to the credential check.
+        status = _upstream_status_code(e)
         raise ValueError(
             f"Invalid {auth_desc} {spec.name} token or configuration: {detail}"
-        ) from None
+        ) from (
+            UpstreamStatusError(status, "while checking the credentials")
+            if status is not None
+            else None
+        )
 
 
 async def _validate_for_request(
