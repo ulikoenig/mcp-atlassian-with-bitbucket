@@ -1,16 +1,131 @@
 """Module for Jira field operations."""
 
 import logging
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 from thefuzz import fuzz
 
+from ..models.jira.issue import normalize_field_name
 from ..privacy.runtime import privacy_safe_exception_detail
 from ..utils import parse_date
 from .client import JiraClient
 from .protocols import EpicOperationsProto, UsersOperationsProto
 
 logger = logging.getLogger("mcp-jira")
+
+# System fields whose write performs the operation of another tool (add a
+# comment, add a worklog, create an issue link), and the custom field type of
+# the Jira Software Sprint field, whose write assigns the issue to a sprint.
+_OPERATION_SYSTEM_FIELDS = frozenset({"comment", "worklog", "issuelinks"})
+_SPRINT_FIELD_TYPE = "com.pyxis.greenhopper.jira:gh-sprint"
+_SPRINT_OPERATION = "sprint"
+
+
+def build_field_map(fields: Iterable[Any]) -> dict[str, str]:
+    """Map lower-cased field names and field ids to field ids.
+
+    Args:
+        fields: Field definitions from ``GET /rest/api/2/field``.
+
+    Returns:
+        Lower-cased name to id, and id to itself; an id wins over a name.
+    """
+    name_map: dict[str, str] = {}
+    id_map: dict[str, str] = {}
+    for field in fields:
+        if not isinstance(field, dict):
+            continue
+        field_id = field.get("id")
+        field_name = field.get("name")
+        if field_id:
+            id_map[field_id] = field_id
+            if field_name:
+                name_map.setdefault(field_name.lower(), field_id)
+    return name_map | id_map
+
+
+def resolve_field_key(key: str, field_map: Mapping[str, str]) -> str | None:
+    """Resolve a caller's field key to the Jira field id it is written to.
+
+    The key may be a field name in any casing, a ``customfield_`` id or a
+    system field id. This is the resolution the write paths apply to
+    additional fields.
+
+    Args:
+        key: Field key as given by the caller.
+        field_map: Map from ``build_field_map``.
+
+    Returns:
+        The field id, or None when the key names no known field.
+    """
+    normalized_key = key.lower()
+    if normalized_key in field_map:
+        return field_map[normalized_key]
+    if key.startswith("customfield_"):
+        return key
+    if key in field_map:
+        return field_map[key]
+    return None
+
+
+def field_write_operations(
+    keys: Iterable[object], fields: list[dict[str, Any]] | None
+) -> dict[str, str]:
+    """Find the keys of a write payload that perform another tool's operation.
+
+    A key is resolved to the real Jira field the way the write paths resolve
+    it (name in any casing, ``customfield_`` id, system field id), so every
+    spelling of the same field gets the same answer. The operation is
+    ``comment``, ``worklog`` or ``issuelinks`` for those system fields and
+    ``sprint`` for a field of the Jira Software Sprint type.
+
+    Args:
+        keys: Field keys of a ``fields``, ``update`` or additional fields
+            payload.
+        fields: Field definitions from ``GET /rest/api/2/field``, or None when
+            they could not be read. Without them every ``customfield_`` key
+            counts as a sprint field, because it cannot be told apart.
+
+    Returns:
+        Key to operation, for the keys that perform one.
+    """
+    field_map: dict[str, str] = {}
+    operations_by_id: dict[str, str] = {}
+    if fields is not None:
+        field_map = build_field_map(fields)
+        for field in fields:
+            if not isinstance(field, dict):
+                continue
+            field_id = str(field.get("id") or "").casefold()
+            schema = field.get("schema")
+            schema = schema if isinstance(schema, dict) else {}
+            if schema.get("custom") == _SPRINT_FIELD_TYPE:
+                operations_by_id[field_id] = _SPRINT_OPERATION
+            elif schema.get("system") in _OPERATION_SYSTEM_FIELDS:
+                operations_by_id[field_id] = str(schema["system"])
+    for name in (*_OPERATION_SYSTEM_FIELDS, _SPRINT_OPERATION):
+        operations_by_id.setdefault(name, name)
+
+    result: dict[str, str] = {}
+    for key in keys:
+        if not isinstance(key, str):
+            continue
+        normalized = normalize_field_name(key)
+        candidates = {key, normalized}
+        for spelling in (key, normalized):
+            resolved = resolve_field_key(spelling, field_map)
+            if resolved:
+                candidates.add(resolved)
+        for candidate in candidates:
+            operation = operations_by_id.get(candidate.casefold())
+            if operation:
+                result[key] = operation
+                break
+        else:
+            if fields is None and normalized.startswith("customfield_"):
+                result[key] = _SPRINT_OPERATION
+    return result
 
 
 class FieldsMixin(JiraClient, EpicOperationsProto, UsersOperationsProto):
@@ -86,19 +201,8 @@ class FieldsMixin(JiraClient, EpicOperationsProto, UsersOperationsProto):
             self._field_name_to_id_map = {}
             return {}
 
-        name_map: dict[str, str] = {}
-        id_map: dict[str, str] = {}  # Also map ID to ID for consistency
-        for field in fields:
-            field_id = field.get("id")
-            field_name = field.get("name")
-            if field_id:
-                id_map[field_id] = field_id  # Map ID to itself
-                if field_name:
-                    # Store lowercase name -> ID. Handle potential name collisions if necessary.
-                    name_map.setdefault(field_name.lower(), field_id)
-
-        # Combine maps, ensuring IDs can also be looked up directly
-        self._field_name_to_id_map = name_map | id_map
+        # Lowercase name -> ID, and ID -> ID so IDs can be looked up directly
+        self._field_name_to_id_map = build_field_map(fields)
         logger.debug(
             f"Generated/Updated field name map: {len(self._field_name_to_id_map)} entries"
         )

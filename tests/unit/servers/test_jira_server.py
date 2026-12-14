@@ -6210,3 +6210,331 @@ async def test_update_issue_fields_of_other_toolsets_are_refused(
     assert kwargs["summary"] == "New"
     assert field not in kwargs
     assert any(toolset in failed for failed in result["operations_failed"])
+
+
+# Field metadata as GET /rest/api/2/field returns it: the Sprint field is a
+# custom field, issue links, comment and worklog are system fields.
+_OPERATION_FIELD_METADATA = [
+    {"id": "summary", "name": "Summary", "schema": {"system": "summary"}},
+    {
+        "id": "customfield_10020",
+        "name": "Sprint",
+        "custom": True,
+        "schema": {
+            "type": "array",
+            "custom": "com.pyxis.greenhopper.jira:gh-sprint",
+            "customId": 10020,
+        },
+    },
+    {
+        "id": "issuelinks",
+        "name": "Linked Issues",
+        "schema": {"type": "array", "items": "issuelinks", "system": "issuelinks"},
+    },
+    {"id": "comment", "name": "Comment", "schema": {"system": "comment"}},
+    {
+        "id": "worklog",
+        "name": "Log Work",
+        "schema": {"type": "array", "items": "worklog", "system": "worklog"},
+    },
+    {
+        "id": "customfield_10500",
+        "name": "Team",
+        "custom": True,
+        "schema": {
+            "type": "string",
+            "custom": "com.atlassian.jira.plugin.system.customfieldtypes:textfield",
+        },
+    },
+]
+
+# Every spelling the write paths resolve to the same field, with its toolset.
+_RESOLVED_OPERATION_KEYS = [
+    ("customfield_10020", "jira_agile"),
+    ("Sprint", "jira_agile"),
+    ("SPRINT", "jira_agile"),
+    ("CustomField_10020", "jira_agile"),
+    ("Linked Issues", "jira_links"),
+    ("linked issues", "jira_links"),
+    ("IssueLinks", "jira_links"),
+    ("Comment", "jira_comments"),
+    ("Log Work", "jira_worklog"),
+    ("WORKLOG", "jira_worklog"),
+]
+
+
+@pytest.mark.anyio
+@pytest.mark.security_regression
+@pytest.mark.parametrize(("field", "toolset"), _RESOLVED_OPERATION_KEYS)
+async def test_update_issue_refuses_resolved_spellings_of_other_toolset_fields(
+    jira_client, mock_jira_fetcher, monkeypatch, field, toolset
+):
+    """The decision uses the resolved Jira field, not the caller's spelling."""
+    monkeypatch.setenv("TOOLSETS", "jira_issues")
+    monkeypatch.delenv("ENABLED_TOOLS", raising=False)
+    mock_jira_fetcher.get_fields.return_value = _OPERATION_FIELD_METADATA
+
+    response = await jira_client.call_tool(
+        "jira_update_issue",
+        {
+            "issue_key": "TEST-123",
+            "fields": json.dumps(
+                {"summary": "New", "customfield_10500": "A", field: [{"id": 1}]}
+            ),
+        },
+    )
+    result = json.loads(response.content[0].text)
+
+    kwargs = mock_jira_fetcher.update_issue.call_args.kwargs
+    assert kwargs["summary"] == "New"
+    assert kwargs["customfield_10500"] == "A"
+    assert field not in kwargs
+    assert any(
+        failed.startswith(f"{field}:") and toolset in failed
+        for failed in result["operations_failed"]
+    )
+
+
+@pytest.mark.anyio
+async def test_update_issue_sends_sprint_field_when_agile_is_enabled(
+    jira_client, mock_jira_fetcher, monkeypatch
+):
+    monkeypatch.setenv("TOOLSETS", "jira_issues,jira_agile")
+    monkeypatch.delenv("ENABLED_TOOLS", raising=False)
+    mock_jira_fetcher.get_fields.return_value = _OPERATION_FIELD_METADATA
+
+    await jira_client.call_tool(
+        "jira_update_issue",
+        {"issue_key": "TEST-123", "fields": json.dumps({"customfield_10020": 5})},
+    )
+
+    assert mock_jira_fetcher.update_issue.call_args.kwargs["customfield_10020"] == 5
+
+
+@pytest.mark.anyio
+@pytest.mark.security_regression
+async def test_update_issue_sprint_follows_enabled_tools(
+    jira_client, mock_jira_fetcher, monkeypatch
+):
+    """ENABLED_TOOLS without jira_add_issues_to_sprint denies the Sprint field."""
+    monkeypatch.setenv("TOOLSETS", "jira_issues,jira_agile")
+    monkeypatch.setenv("ENABLED_TOOLS", "jira_update_issue")
+    mock_jira_fetcher.get_fields.return_value = _OPERATION_FIELD_METADATA
+
+    response = await jira_client.call_tool(
+        "jira_update_issue",
+        {"issue_key": "TEST-123", "fields": json.dumps({"Sprint": 5})},
+    )
+    result = json.loads(response.content[0].text)
+
+    assert "jira_add_issues_to_sprint" in " ".join(result["operations_failed"])
+    mock_jira_fetcher.update_issue.assert_not_called()
+
+
+@pytest.mark.anyio
+@pytest.mark.security_regression
+@pytest.mark.parametrize("section", ["fields", "update_data"])
+@pytest.mark.parametrize(("field", "toolset"), _RESOLVED_OPERATION_KEYS)
+async def test_transition_refuses_other_toolset_fields_in_both_sections(
+    jira_client, mock_jira_fetcher, monkeypatch, section, field, toolset
+):
+    monkeypatch.setenv("TOOLSETS", "jira_issues,jira_transitions")
+    monkeypatch.delenv("ENABLED_TOOLS", raising=False)
+    mock_jira_fetcher.get_fields.return_value = _OPERATION_FIELD_METADATA
+    mock_jira_fetcher.get_available_transitions.return_value = [
+        {"id": "31", "name": "Done"}
+    ]
+    payload = {field: [{"add": {"id": 1}}]}
+
+    with pytest.raises(ToolError, match=toolset):
+        await jira_client.call_tool(
+            "jira_transition_issue",
+            {
+                "issue_key": "TEST-123",
+                "transition_id": "31",
+                section: json.dumps(payload),
+            },
+        )
+
+    mock_jira_fetcher.transition_issue.assert_not_called()
+
+
+@pytest.mark.anyio
+async def test_transition_sends_issue_links_when_links_are_enabled(
+    jira_client, mock_jira_fetcher, monkeypatch
+):
+    monkeypatch.setenv("TOOLSETS", "jira_issues,jira_transitions,jira_links")
+    monkeypatch.delenv("ENABLED_TOOLS", raising=False)
+    mock_jira_fetcher.get_fields.return_value = _OPERATION_FIELD_METADATA
+    mock_jira_fetcher.get_available_transitions.return_value = [
+        {"id": "31", "name": "Done"}
+    ]
+    mock_jira_fetcher.transition_issue.return_value = None
+    update = {"issuelinks": [{"add": {"type": {"name": "Blocks"}}}]}
+
+    await jira_client.call_tool(
+        "jira_transition_issue",
+        {
+            "issue_key": "TEST-123",
+            "transition_id": "31",
+            "fields": json.dumps({"resolution": {"name": "Fixed"}}),
+            "update_data": json.dumps(update),
+        },
+    )
+
+    kwargs = mock_jira_fetcher.transition_issue.call_args.kwargs
+    assert kwargs["update_data"] == update
+    assert kwargs["fields"] == {"resolution": {"name": "Fixed"}}
+
+
+@pytest.mark.anyio
+@pytest.mark.security_regression
+async def test_transition_without_field_metadata_refuses_custom_fields(
+    jira_client, mock_jira_fetcher, monkeypatch
+):
+    """Unreadable metadata cannot tell the Sprint field apart: deny custom ids."""
+    monkeypatch.setenv("TOOLSETS", "jira_issues,jira_transitions")
+    monkeypatch.delenv("ENABLED_TOOLS", raising=False)
+    mock_jira_fetcher.get_fields.side_effect = RuntimeError("unavailable")
+    mock_jira_fetcher.get_available_transitions.return_value = [
+        {"id": "31", "name": "Done"}
+    ]
+    mock_jira_fetcher.transition_issue.return_value = None
+
+    with pytest.raises(ToolError, match="jira_agile"):
+        await jira_client.call_tool(
+            "jira_transition_issue",
+            {
+                "issue_key": "TEST-123",
+                "transition_id": "31",
+                "fields": json.dumps({"customfield_10020": 5}),
+            },
+        )
+    mock_jira_fetcher.transition_issue.assert_not_called()
+
+    await jira_client.call_tool(
+        "jira_transition_issue",
+        {
+            "issue_key": "TEST-123",
+            "transition_id": "31",
+            "fields": json.dumps({"resolution": {"name": "Fixed"}}),
+        },
+    )
+    mock_jira_fetcher.transition_issue.assert_called_once()
+
+
+@pytest.mark.anyio
+@pytest.mark.security_regression
+async def test_transition_with_empty_field_metadata_refuses_custom_fields(
+    jira_client, mock_jira_fetcher, monkeypatch
+):
+    """An empty field list is as uninformative as a failed lookup."""
+    monkeypatch.setenv("TOOLSETS", "jira_issues,jira_transitions")
+    monkeypatch.delenv("ENABLED_TOOLS", raising=False)
+    mock_jira_fetcher.get_fields.return_value = []
+    mock_jira_fetcher.get_available_transitions.return_value = [
+        {"id": "31", "name": "Done"}
+    ]
+
+    with pytest.raises(ToolError, match="metadata could not be read"):
+        await jira_client.call_tool(
+            "jira_transition_issue",
+            {
+                "issue_key": "TEST-123",
+                "transition_id": "31",
+                "fields": json.dumps({"customfield_10020": 5}),
+            },
+        )
+    mock_jira_fetcher.transition_issue.assert_not_called()
+
+
+@pytest.mark.anyio
+@pytest.mark.security_regression
+@pytest.mark.parametrize(("field", "toolset"), _RESOLVED_OPERATION_KEYS)
+async def test_create_issue_refuses_other_toolset_additional_fields(
+    jira_client, mock_jira_fetcher, monkeypatch, field, toolset
+):
+    monkeypatch.setenv("TOOLSETS", "jira_issues")
+    monkeypatch.delenv("ENABLED_TOOLS", raising=False)
+    mock_jira_fetcher.get_fields.return_value = _OPERATION_FIELD_METADATA
+
+    with pytest.raises(ToolError, match=toolset):
+        await jira_client.call_tool(
+            "jira_create_issue",
+            {
+                "project_key": "TEST",
+                "summary": "New Issue",
+                "issue_type": "Task",
+                "additional_fields": json.dumps({field: 5}),
+            },
+        )
+
+    mock_jira_fetcher.create_issue.assert_not_called()
+
+
+@pytest.mark.anyio
+async def test_create_issue_keeps_plain_custom_fields_when_agile_is_off(
+    jira_client, mock_jira_fetcher, monkeypatch
+):
+    monkeypatch.setenv("TOOLSETS", "jira_issues")
+    monkeypatch.delenv("ENABLED_TOOLS", raising=False)
+    mock_jira_fetcher.get_fields.return_value = _OPERATION_FIELD_METADATA
+
+    await jira_client.call_tool(
+        "jira_create_issue",
+        {
+            "project_key": "TEST",
+            "summary": "New Issue",
+            "issue_type": "Task",
+            "additional_fields": json.dumps({"customfield_10500": "A"}),
+        },
+    )
+
+    kwargs = mock_jira_fetcher.create_issue.call_args.kwargs
+    assert kwargs["customfield_10500"] == "A"
+
+
+@pytest.mark.anyio
+@pytest.mark.security_regression
+@pytest.mark.parametrize(("field", "toolset"), _RESOLVED_OPERATION_KEYS)
+async def test_batch_create_issues_refuses_other_toolset_fields(
+    jira_client, mock_jira_fetcher, monkeypatch, field, toolset
+):
+    monkeypatch.setenv("TOOLSETS", "jira_issues")
+    monkeypatch.delenv("ENABLED_TOOLS", raising=False)
+    mock_jira_fetcher.get_fields.return_value = _OPERATION_FIELD_METADATA
+    issues = [
+        {"project_key": "TEST", "summary": "A", "issue_type": "Task"},
+        {"project_key": "TEST", "summary": "B", "issue_type": "Task", field: 5},
+    ]
+
+    with pytest.raises(ToolError, match=toolset):
+        await jira_client.call_tool(
+            "jira_batch_create_issues", {"issues": json.dumps(issues)}
+        )
+
+    mock_jira_fetcher.batch_create_issues.assert_not_called()
+
+
+@pytest.mark.anyio
+@pytest.mark.security_regression
+async def test_create_customer_request_refuses_sprint_field(
+    jira_client, mock_jira_fetcher, monkeypatch
+):
+    monkeypatch.setenv("TOOLSETS", "jira_issues,jira_service_desk")
+    monkeypatch.delenv("ENABLED_TOOLS", raising=False)
+    mock_jira_fetcher.get_fields.return_value = _OPERATION_FIELD_METADATA
+
+    with pytest.raises(ToolError, match="jira_agile"):
+        await jira_client.call_tool(
+            "jira_create_customer_request",
+            {
+                "service_desk_id": "4",
+                "request_type_id": "23",
+                "request_field_values": json.dumps(
+                    {"summary": "x", "customfield_10020": 5}
+                ),
+            },
+        )
+
+    mock_jira_fetcher.create_customer_request.assert_not_called()
