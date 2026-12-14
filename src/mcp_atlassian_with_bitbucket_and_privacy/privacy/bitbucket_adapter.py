@@ -443,7 +443,21 @@ class BitbucketIdentityAdapter:
         classifies it as a person's login. A team workspace stays readable. The
         service-account exception never applies: a bare workspace name is no
         login read from an account object, and its length gives no verdict.
+
+        A head with a ``~`` or ``%7E`` prefix is a Server/DC personal project
+        key (compact pull-request output flattens it to ``~login/slug``). Its
+        login is protected like the key of a personal project object: with the
+        replacement the same login got elsewhere in the response, or else by
+        the policy, which keeps only a service account readable.
         """
+        if is_personal_space_key(head):
+            login = _strip_tilde(head)
+            protected = scrub.logins.get(login.casefold())
+            if protected is None:
+                self._collect_ownerless_project({"key": head}, scrub)
+            else:
+                self._add_token(scrub, login, protected)
+            return
         key = head.strip().casefold()
         protected = scrub.logins.get(key)
         if protected is None:
