@@ -6425,13 +6425,15 @@ async def test_transition_without_field_metadata_refuses_custom_fields(
 
 @pytest.mark.anyio
 @pytest.mark.security_regression
+@pytest.mark.parametrize("metadata", [[], [None], [{"name": "Sprint"}]])
+@pytest.mark.parametrize("key", ["customfield_10020", "CustomField_10020"])
 async def test_transition_with_empty_field_metadata_refuses_custom_fields(
-    jira_client, mock_jira_fetcher, monkeypatch
+    jira_client, mock_jira_fetcher, monkeypatch, metadata, key
 ):
-    """An empty field list is as uninformative as a failed lookup."""
+    """A field list without definitions is as uninformative as a failed lookup."""
     monkeypatch.setenv("TOOLSETS", "jira_issues,jira_transitions")
     monkeypatch.delenv("ENABLED_TOOLS", raising=False)
-    mock_jira_fetcher.get_fields.return_value = []
+    mock_jira_fetcher.get_fields.return_value = metadata
     mock_jira_fetcher.get_available_transitions.return_value = [
         {"id": "31", "name": "Done"}
     ]
@@ -6442,7 +6444,7 @@ async def test_transition_with_empty_field_metadata_refuses_custom_fields(
             {
                 "issue_key": "TEST-123",
                 "transition_id": "31",
-                "fields": json.dumps({"customfield_10020": 5}),
+                "fields": json.dumps({key: 5}),
             },
         )
     mock_jira_fetcher.transition_issue.assert_not_called()

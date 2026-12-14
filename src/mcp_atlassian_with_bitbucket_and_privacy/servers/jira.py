@@ -365,8 +365,10 @@ def _denied_payload_fields(
             privacy_safe_exception_detail(e),
         )
         fields = None
-    if not isinstance(fields, list) or not fields:
-        # An empty list tells as little about the Sprint field as a failure.
+    if not isinstance(fields, list) or not any(
+        isinstance(field, dict) and field.get("id") for field in fields
+    ):
+        # A list without field definitions tells as little as a failure.
         fields = None
     unknown = (
         " The Jira field metadata could not be read, so a custom field may be "
@@ -375,7 +377,8 @@ def _denied_payload_fields(
         else ""
     )
     return {
-        key: denied[operation] + (unknown if key.startswith("customfield_") else "")
+        key: denied[operation]
+        + (unknown if key.strip().lower().startswith("customfield_") else "")
         for key, operation in field_write_operations(keys, fields).items()
         if operation in denied
     }
