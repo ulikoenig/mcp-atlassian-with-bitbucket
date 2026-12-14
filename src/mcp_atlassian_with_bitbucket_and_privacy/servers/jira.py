@@ -315,8 +315,24 @@ def _operation_unavailable_reason(
     return None
 
 
-async def _denied_field_operations(
-    ctx: Context, jira: Any, *payloads: dict[str, Any] | None
+def _denied_field_operations(ctx: Context) -> dict[str, str]:
+    """Return the field operations of other tools that are not allowed.
+
+    Args:
+        ctx: The FastMCP context.
+
+    Returns:
+        Operation (as named by ``field_write_operations``) to the reason.
+    """
+    denied: dict[str, str] = {}
+    for operation, (toolset, tool_name) in _UPDATE_FIELD_OPERATIONS.items():
+        if reason := _operation_unavailable_reason(ctx, toolset, tool_name):
+            denied[operation] = reason
+    return denied
+
+
+def _denied_payload_fields(
+    jira: Any, denied: dict[str, str], *payloads: dict[str, Any] | None
 ) -> dict[str, str]:
     """Find payload keys that write a field whose operation is not allowed.
 
@@ -325,27 +341,24 @@ async def _denied_field_operations(
     field and the comment, worklog and issue link fields follow the toolset
     and ``ENABLED_TOOLS`` decision of their own tools however they are
     spelled. Without readable field metadata every ``customfield_`` key
-    counts as a possible Sprint field.
+    counts as a possible Sprint field. Blocking: run it with
+    ``run_fetcher_call``.
 
     Args:
-        ctx: The FastMCP context.
         jira: The Jira fetcher, used to read the field metadata.
+        denied: Result of ``_denied_field_operations``.
         *payloads: Caller-controlled ``fields``, ``update`` or additional
             fields payloads.
 
     Returns:
         Payload key to the reason it is denied, for the denied keys only.
     """
-    denied: dict[str, str] = {}
-    for operation, (toolset, tool_name) in _UPDATE_FIELD_OPERATIONS.items():
-        if reason := _operation_unavailable_reason(ctx, toolset, tool_name):
-            denied[operation] = reason
     keys = [key for payload in payloads if payload for key in payload]
     if not denied or not keys:
         return {}
     fields: list[dict[str, Any]] | None
     try:
-        fields = await run_fetcher_call(jira.get_fields, raise_errors=True)
+        fields = jira.get_fields(raise_errors=True)
     except Exception as e:  # noqa: BLE001 - unknown metadata is checked strictly
         logger.warning(
             "Could not read the Jira field metadata: %s",
@@ -368,16 +381,17 @@ async def _denied_field_operations(
     }
 
 
-async def _refuse_denied_field_operations(
-    ctx: Context, jira: Any, *payloads: dict[str, Any] | None
-) -> None:
+def _refuse_denied_payload_fields(denied_fields: dict[str, str]) -> None:
     """Refuse a call whose payload writes a field of a denied operation.
+
+    Args:
+        denied_fields: Result of ``_denied_payload_fields``.
 
     Raises:
         ValueError: A payload field performs an operation that is not allowed.
     """
-    if denied := await _denied_field_operations(ctx, jira, *payloads):
-        key, reason = next(iter(denied.items()))
+    if denied_fields:
+        key, reason = next(iter(denied_fields.items()))
         raise ValueError(f"Field '{key}' cannot be written: {reason}")
 
 
@@ -2571,7 +2585,11 @@ async def create_issue(
     )
     # A sprint, issue link, comment or worklog field performs another tool's
     # operation and follows its toolset decision.
-    await _refuse_denied_field_operations(ctx, jira, extra_fields)
+    _refuse_denied_payload_fields(
+        await run_fetcher_call(
+            _denied_payload_fields, jira, _denied_field_operations(ctx), extra_fields
+        )
+    )
     params: dict[str, Any] = {
         "project_key": project_key,
         "summary": summary,
@@ -2667,8 +2685,13 @@ async def batch_create_issues(
         _resolve_jira_batch_assignees, issues_list, jira
     )
     # Every key besides the named ones becomes a field of the new issue.
-    await _refuse_denied_field_operations(
-        ctx, jira, *(item for item in issues_list if isinstance(item, dict))
+    _refuse_denied_payload_fields(
+        await run_fetcher_call(
+            _denied_payload_fields,
+            jira,
+            _denied_field_operations(ctx),
+            *(item for item in issues_list if isinstance(item, dict)),
+        )
     )
 
     # Create issues in batch
@@ -3061,7 +3084,9 @@ async def update_issue(
     # A field that carries another tool's operation follows that tool's
     # decision as well: a comment or worklog entry, an issue link, a sprint,
     # decided on the resolved Jira field and not on the caller's spelling.
-    denied_fields = await _denied_field_operations(ctx, jira, all_updates)
+    denied_fields = await run_fetcher_call(
+        _denied_payload_fields, jira, _denied_field_operations(ctx), all_updates
+    )
     for key, reason in denied_fields.items():
         all_updates.pop(key, None)
         operations_failed.append(f"{key}: {reason}")
@@ -4048,7 +4073,15 @@ async def transition_issue(
     )
     # Issue links, sprints and any other spelling of a comment or worklog
     # field, in both sections of the transition request.
-    await _refuse_denied_field_operations(ctx, jira, update_fields, update_ops)
+    _refuse_denied_payload_fields(
+        await run_fetcher_call(
+            _denied_payload_fields,
+            jira,
+            _denied_field_operations(ctx),
+            update_fields,
+            update_ops,
+        )
+    )
 
     available_transitions = await run_fetcher_call(
         jira.get_available_transitions, issue_key
@@ -4913,7 +4946,14 @@ async def create_customer_request(
     """
     jira = await get_jira_fetcher(ctx)
     parsed_field_values = _parse_request_field_values(request_field_values)
-    await _refuse_denied_field_operations(ctx, jira, parsed_field_values)
+    _refuse_denied_payload_fields(
+        await run_fetcher_call(
+            _denied_payload_fields,
+            jira,
+            _denied_field_operations(ctx),
+            parsed_field_values,
+        )
+    )
     parsed_request_participants = _parse_request_participants(request_participants)
     parsed_attachments = _parse_attachments(attachments)
 
