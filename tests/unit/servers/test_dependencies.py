@@ -8,6 +8,8 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from requests import Response
+from requests.exceptions import HTTPError
 from starlette.datastructures import Headers
 from starlette.requests import Request
 
@@ -16,6 +18,7 @@ from mcp_atlassian_with_bitbucket_and_privacy.confluence import (
     ConfluenceConfig,
     ConfluenceFetcher,
 )
+from mcp_atlassian_with_bitbucket_and_privacy.exceptions import UpstreamStatusError
 from mcp_atlassian_with_bitbucket_and_privacy.jira import JiraConfig, JiraFetcher
 from mcp_atlassian_with_bitbucket_and_privacy.privacy.current_user import (
     CurrentIdentityResolver,
@@ -925,6 +928,68 @@ class TestGetJiraFetcher:
         ):
             await get_jira_fetcher(mock_context)
         mock_fetcher.close.assert_called_once()
+
+    @pytest.mark.parametrize("status", [403, 503, None])
+    @patch(
+        "mcp_atlassian_with_bitbucket_and_privacy.servers.dependencies.get_http_request"
+    )
+    @patch("mcp_atlassian_with_bitbucket_and_privacy.servers.dependencies.JiraFetcher")
+    async def test_failed_credential_check_keeps_only_the_upstream_status(
+        self,
+        mock_jira_fetcher_class,
+        mock_get_http_request,
+        mock_context,
+        mock_request,
+        config_factory,
+        auth_scenarios,
+        status,
+    ):
+        """A failed check keeps the upstream status, never the upstream text.
+
+        A Jira in maintenance answered every call, the credential check
+        included, with 403; under identity privacy the tools then said only
+        that they failed, because the cut chain hid the status.
+        """
+        _setup_mock_request_state(mock_request, auth_scenarios["pat"])
+        mock_get_http_request.return_value = mock_request
+        app_context = config_factory.create_app_context(
+            config_factory.create_jira_config(auth_type="pat"),
+            config_factory.create_confluence_config(auth_type="pat"),
+        )
+        _setup_mock_context(mock_context, app_context)
+
+        if status is None:
+            failure = Exception("CANARY-UPSTREAM-TEXT")
+        else:
+            response = Response()
+            response.status_code = status
+            response._content = b"CANARY-UPSTREAM-BODY"
+            try:
+                raise HTTPError("CANARY-UPSTREAM-TEXT", response=response)
+            except HTTPError as http_err:
+                try:
+                    raise Exception("Unable to get current user") from http_err
+                except Exception as wrapped:
+                    failure = wrapped
+        mock_jira_fetcher_class.return_value = _create_mock_fetcher(
+            JiraFetcher, validation_error=failure
+        )
+
+        with pytest.raises(
+            ValueError, match="Invalid user Jira token or configuration"
+        ) as exc_info:
+            await get_jira_fetcher(mock_context)
+
+        cause = exc_info.value.__cause__
+        if status is None:
+            assert cause is None
+        else:
+            assert isinstance(cause, UpstreamStatusError)
+            assert cause.status_code == status
+            assert cause.stage == "while checking the credentials"
+            assert cause.__cause__ is None
+            assert "CANARY" not in str(cause)
+        assert exc_info.value.__suppress_context__ is True
 
     @pytest.mark.parametrize("scenario_key", ["oauth", "pat"])
     @patch(

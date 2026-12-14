@@ -28,6 +28,10 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- A tool whose credential check fails under identity privacy names the
+  upstream HTTP status of that check (for example 403 or 503 while Jira is in
+  maintenance) instead of only "failed while identity privacy was enabled";
+  the upstream text stays withheld
 - `jira_search_projects` and `jira_get_all_projects` under identity privacy
   keep project keys and names readable; a project lead is still protected
 - Compact Bitbucket Server/DC pull requests name their source and destination
@@ -36,7 +40,6 @@ All notable changes to this project will be documented in this file.
   check instead of answering "Server busy checking request URLs"
 - A Jira attachment path that does not exist on the MCP server says that
   paths are read on the server and points to `attachments_base64`
-
 - `jira_link_to_epic` on Server/DC sets the Epic Link field and reads it back
   instead of reporting success for an ignored `parent` update
 - `jira_create_issue` on Server/DC sets the Epic Link right after creation,
