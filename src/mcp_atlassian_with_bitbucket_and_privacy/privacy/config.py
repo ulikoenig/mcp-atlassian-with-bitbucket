@@ -36,6 +36,8 @@ UNMATCHED_ERROR_STORE_ENV = "MCP_ATLASSIAN_IDENTITY_UNMATCHED_ERROR_STORE"
 DEFAULT_ROTATION_HOURS = 24
 MINIMUM_PSEUDONYM_KEY_BYTES = 32
 MAXIMUM_ROTATION_HOURS = 24 * 365
+#: An alias that reaches a caller must not stay stable for longer than a day.
+MAXIMUM_PSEUDONYM_ROTATION_HOURS = 24
 MAXIMUM_PREVIOUS_PSEUDONYM_KEYS = 4
 _KEY_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,32}$")
 
@@ -82,6 +84,24 @@ def _parse_rotation_hours(raw: str | None) -> int:
         message = f"{ROTATION_HOURS_ENV} must be between 1 and {MAXIMUM_ROTATION_HOURS}"
         raise ValueError(message)
     return value
+
+
+def check_pseudonym_rotation(mode: PrivacyMode, rotation_hours: int) -> None:
+    """Refuse a rotation period over a day in pseudonymize mode.
+
+    Raises:
+        ValueError: If an alias would stay stable for longer than a day.
+    """
+    if (
+        mode is PrivacyMode.PSEUDONYMIZE
+        and rotation_hours > MAXIMUM_PSEUDONYM_ROTATION_HOURS
+    ):
+        message = (
+            f"{ROTATION_HOURS_ENV} must be at most "
+            f"{MAXIMUM_PSEUDONYM_ROTATION_HOURS} in pseudonymize mode: no alias "
+            "that reaches a caller may stay stable for longer than a day"
+        )
+        raise ValueError(message)
 
 
 def _load_policy(raw_path: str | None) -> tuple[Path | None, IdentityPolicy]:
@@ -344,6 +364,8 @@ class IdentityPrivacyConfig:
             )
 
         pseudonym_key, keyring_file, keyring = _load_pseudonym_keys(source, mode)
+        rotation_hours = _parse_rotation_hours(source.get(ROTATION_HOURS_ENV))
+        check_pseudonym_rotation(mode, rotation_hours)
         templates_file, templates = _load_error_templates(
             source.get(ERROR_TEMPLATES_FILE_ENV)
         )
@@ -357,7 +379,7 @@ class IdentityPrivacyConfig:
             pseudonym_keyring=keyring,
             correlation_scope=correlation_scope,
             correlation_domain=correlation_domain,
-            rotation_hours=_parse_rotation_hours(source.get(ROTATION_HOURS_ENV)),
+            rotation_hours=rotation_hours,
             self_identification_enabled=_parse_bool(
                 source.get(SELF_IDENTIFICATION_ENV),
                 default=True,

@@ -284,7 +284,7 @@ unchanged until the feature is explicitly enabled.
 | `MCP_ATLASSIAN_PSEUDONYM_KEYRING_FILE` | — | Versioned JSON keyring with one active key and up to four accepted predecessors; mutually exclusive with the other key sources |
 | `MCP_ATLASSIAN_PSEUDONYM_CORRELATION_SCOPE` | `deployment` | `deployment`, `connector`, or `instance` |
 | `MCP_ATLASSIAN_PSEUDONYM_CORRELATION_DOMAIN` | — | Required for deployment-scoped pseudonyms |
-| `MCP_ATLASSIAN_PSEUDONYM_ROTATION_HOURS` | `24` | UTC-aligned alias rotation period |
+| `MCP_ATLASSIAN_PSEUDONYM_ROTATION_HOURS` | `24` | UTC-aligned alias rotation period, at most 24 hours in `pseudonymize` mode |
 | `MCP_ATLASSIAN_IDENTITY_SELF_IDENTIFICATION_ENABLED` | `true` | Mark the authenticated caller as `is_current_user: true` / `You` without revealing the raw identity |
 | `MCP_ATLASSIAN_IDENTITY_ALIAS_ROUNDTRIP_ENABLED` | `false` | Allow caller- and tenant-bound pseudonym aliases in supported identity write workflows |
 | `MCP_ATLASSIAN_UNSTRUCTURED_CONTENT_POLICY` | `allow` | `allow` registered raw content or `deny` it entirely |

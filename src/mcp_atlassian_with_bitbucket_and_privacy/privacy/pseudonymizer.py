@@ -8,7 +8,11 @@ import hmac
 from collections.abc import Callable, Iterable
 from datetime import datetime, timezone
 
-from .config import MINIMUM_PSEUDONYM_KEY_BYTES, IdentityPrivacyConfig
+from .config import (
+    MINIMUM_PSEUDONYM_KEY_BYTES,
+    IdentityPrivacyConfig,
+    check_pseudonym_rotation,
+)
 from .keyring import PseudonymKeyVersion
 from .types import CanonicalIdentity, PrivacyMode
 
@@ -75,6 +79,7 @@ class Pseudonymizer:
             raise ValueError("Pseudonymizer requires pseudonymize privacy mode")
         if config.pseudonym_key is None:
             raise ValueError("Pseudonymizer configuration is missing its key")
+        check_pseudonym_rotation(config.mode, config.rotation_hours)
 
         keyring = config.pseudonym_keyring
         return cls(

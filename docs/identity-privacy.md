@@ -76,7 +76,7 @@ MCP_ATLASSIAN_IDENTITY_UNMATCHED_ERROR_STORE=/home/app/data/unmatched-errors.sql
 | `MCP_ATLASSIAN_PSEUDONYM_KEYRING_FILE` | none | Versioned JSON keyring; mutually exclusive with direct and single-file keys |
 | `MCP_ATLASSIAN_PSEUDONYM_CORRELATION_SCOPE` | `deployment` | `deployment`, `connector`, or `instance` |
 | `MCP_ATLASSIAN_PSEUDONYM_CORRELATION_DOMAIN` | none | Required when pseudonymizing at deployment scope |
-| `MCP_ATLASSIAN_PSEUDONYM_ROTATION_HOURS` | `24` | Unix-aligned UTC periods from 1 to 8,760 hours |
+| `MCP_ATLASSIAN_PSEUDONYM_ROTATION_HOURS` | `24` | Unix-aligned UTC periods from 1 to 24 hours in `pseudonymize` mode, so that no alias reaching a caller stays stable for longer than a day; a longer period stops startup |
 | `MCP_ATLASSIAN_IDENTITY_SELF_IDENTIFICATION_ENABLED` | `true` | Marks the caller without restoring raw identity data |
 | `MCP_ATLASSIAN_IDENTITY_ALIAS_ROUNDTRIP_ENABLED` | `false` | Resolve caller- and tenant-bound aliases in supported writes; requires `pseudonymize` |
 | `MCP_ATLASSIAN_UNSTRUCTURED_CONTENT_POLICY` | `allow` | `allow` or `deny` explicitly registered raw outputs |

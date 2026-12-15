@@ -31,6 +31,9 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- **Breaking:** in `pseudonymize` mode `MCP_ATLASSIAN_PSEUDONYM_ROTATION_HOURS`
+  above 24 stops startup, so that no alias reaching a caller stays stable for
+  longer than a day; lower the value to 24 or less
 - Under identity privacy a failed call names the reason the upstream gave,
   not only the HTTP status: Jira `errorMessages` and field errors (such as
   a field a workflow validator requires on a transition), Bitbucket
