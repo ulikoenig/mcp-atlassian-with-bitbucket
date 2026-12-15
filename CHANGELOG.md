@@ -52,6 +52,13 @@ All notable changes to this project will be documented in this file.
   error is shown when the caller's own query holds it
 - Atlassian Server/DC user keys of 32 hex digits and UUIDs without braces
   count as identifiers in upstream error texts
+- A Jira failure reported inside a result, such as a partial
+  `jira_update_issue`, names the field key of each reason
+  (`HTTP 400: customfield_10100: ...`), and its texts without template are
+  recorded too
+- `jira_transition_issue` and `jira_update_issue` with an unknown transition
+  name the available transitions under identity privacy as well, as
+  `jira_get_transitions` shows them anyway
 - A person the server protected in a response within the last 24 hours is
   recognized in an upstream error by display name (both orders), login,
   mail address or local id and shown as the person's current alias; the

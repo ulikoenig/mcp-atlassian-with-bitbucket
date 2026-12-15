@@ -4,6 +4,7 @@ import logging
 
 import pytest
 
+from src.mcp_atlassian_with_bitbucket_and_privacy.exceptions import IdentityFreeError
 from src.mcp_atlassian_with_bitbucket_and_privacy.servers.helpers import (
     parse_include,
     resolve_transition,
@@ -74,4 +75,12 @@ def test_resolve_transition_not_found_lists_available_options(
 ) -> None:
     """An unresolved transition reports the available options."""
     with pytest.raises(ValueError, match=r"Start Progress \(11\).*Done \(21\)"):
+        resolve_transition(transitions, "Missing")
+
+
+def test_resolve_transition_not_found_is_identity_free(
+    transitions: list[dict[str, str]],
+) -> None:
+    """The workflow's transitions name no person; privacy shows the error."""
+    with pytest.raises(IdentityFreeError):
         resolve_transition(transitions, "Missing")

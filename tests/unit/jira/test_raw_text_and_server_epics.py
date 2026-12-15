@@ -260,9 +260,10 @@ class TestServerEpicLink:
 
         message = str(exc_info.value)
         assert message.startswith("Could not link issue T-1 to epic E-1:")
-        assert f"Epic Link field customfield_10100 (HTTP 400: {SCREEN_ERROR})" in (
-            message
-        )
+        assert (
+            "Epic Link field customfield_10100 "
+            f"(HTTP 400: customfield_10100: {SCREEN_ERROR})"
+        ) in (message)
         assert "Jira Software epic API (HTTP 403: <redacted>)" in message
         assert "CANARY" not in message
 

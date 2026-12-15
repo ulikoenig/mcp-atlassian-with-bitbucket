@@ -25,6 +25,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Callable, Iterable, Mapping
+from contextvars import ContextVar, Token
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -263,6 +264,39 @@ class UnmatchedText:
     kind: TextKind
     text: str
     field: str = ""
+
+
+_pending_unmatched: ContextVar[list[tuple[UnmatchedText, int]] | None] = ContextVar(
+    "mcp_atlassian_with_bitbucket_and_privacy_pending_unmatched_errors",
+    default=None,
+)
+
+
+def begin_unmatched_scope() -> Token[list[tuple[UnmatchedText, int]] | None]:
+    """Start collecting texts without template noted during one tool call."""
+    return _pending_unmatched.set([])
+
+
+def reset_unmatched_scope(token: Token[list[tuple[UnmatchedText, int]] | None]) -> None:
+    """Forget the texts of the finished tool call."""
+    _pending_unmatched.reset(token)
+
+
+def note_unmatched(item: UnmatchedText, status: int) -> None:
+    """Note a text without template, with its HTTP status, for the record."""
+    pending = _pending_unmatched.get()
+    if pending is not None and len(pending) < MAX_ITEMS * 5:
+        pending.append((item, status))
+
+
+def take_unmatched() -> list[tuple[UnmatchedText, int]]:
+    """Return and clear the texts noted in the current tool call."""
+    pending = _pending_unmatched.get()
+    if not pending:
+        return []
+    taken = list(pending)
+    pending.clear()
+    return taken
 
 
 @dataclass(frozen=True, slots=True)

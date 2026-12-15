@@ -52,6 +52,9 @@ from mcp_atlassian_with_bitbucket_and_privacy.privacy.middleware import (
 from mcp_atlassian_with_bitbucket_and_privacy.privacy.person_index import PersonIndex
 from mcp_atlassian_with_bitbucket_and_privacy.privacy.policy import IdentityPolicy
 from mcp_atlassian_with_bitbucket_and_privacy.privacy.registry import ToolService
+from mcp_atlassian_with_bitbucket_and_privacy.privacy.runtime import (
+    privacy_safe_jira_error_reason,
+)
 from mcp_atlassian_with_bitbucket_and_privacy.privacy.transformer import (
     IdentityResponseTransformer,
 )
@@ -367,6 +370,35 @@ async def test_the_exception_is_recorded_with_the_text(tmp_path: Path) -> None:
 
 
 @pytest.mark.anyio
+async def test_texts_a_tool_reports_inside_its_result_are_recorded(
+    tmp_path: Path,
+) -> None:
+    """A partial Jira update names its failure inside a successful result."""
+    store = UnmatchedErrorStore(tmp_path / "store.sqlite")
+    server = _server(store)
+
+    @server.tool(name="jira_get_issue_dates")
+    async def dates(issue_key: str) -> dict[str, Any]:
+        response = Response()
+        response.status_code = 400
+        response._content = json.dumps(
+            {"errors": {"duedate": "Kein gueltiges Datum: kein-datum."}}
+        ).encode()
+        reason = privacy_safe_jira_error_reason(HTTPError("x", response=response))
+        return {"key": issue_key, "operations_failed": [reason]}
+
+    result = await server.call_tool("jira_get_issue_dates", {"issue_key": "PROJ-1"})
+    assert result.structured_content is not None
+    assert result.structured_content["operations_failed"] == [
+        "HTTP 400: duedate: <redacted>"
+    ]
+    (row,) = store.rows()
+    assert (row["kind"], row["field"], row["status"]) == ("field_error", "duedate", 400)
+    assert row["text"] == "Kein gueltiges Datum: kein-datum."
+    store.close()
+
+
+@pytest.mark.anyio
 async def test_nothing_is_recorded_when_switched_off(tmp_path: Path) -> None:
     store = UnmatchedErrorStore(tmp_path / "store.sqlite")
     with pytest.raises(ToolError):
@@ -507,7 +539,14 @@ def test_the_check_command_reports_and_exits(tmp_path: Path) -> None:
     assert run_check(str(tmp_path / "missing.json"), None)[0] == 2
 
 
-def test_the_command_line_runs_the_report(tmp_path: Path) -> None:
+def test_the_command_line_runs_the_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The command would set up logging on the runner's stream, which closes.
+    monkeypatch.setattr(
+        "mcp_atlassian_with_bitbucket_and_privacy.setup_logging",
+        lambda *_args, **_kwargs: logging.getLogger("cli-test"),
+    )
     store_path = tmp_path / "store.sqlite"
     store = UnmatchedErrorStore(store_path)
     store.record(_record())

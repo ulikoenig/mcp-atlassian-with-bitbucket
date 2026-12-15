@@ -78,10 +78,13 @@ from .upstream_errors import (
     REDACTED,
     SlotGuard,
     UnmatchedText,
+    begin_unmatched_scope,
     error_fields,
     protect_error_texts,
     render_error_fields,
+    reset_unmatched_scope,
     summary,
+    take_unmatched,
 )
 
 logger = logging.getLogger(
@@ -479,9 +482,11 @@ class PrivacyFilterMiddleware(Middleware):
             self._alias_roundtrip_registry
         )
         resolved_alias_scope = begin_resolved_alias_scope()
+        unmatched_scope = begin_unmatched_scope()
         template_scope = begin_error_template_scope(self._error_templates)
         tool_name = context.message.name
         completed = False
+        policy: ToolResponsePolicy | None = None
         try:
             policy = get_tool_response_policy(tool_name)
             _record_request_alias_caller(policy.service)
@@ -549,6 +554,8 @@ class PrivacyFilterMiddleware(Middleware):
             )
             raise ToolError(_blocked_message(tool_name, completed)) from exc
         finally:
+            self._record_pending(tool_name, policy)
+            reset_unmatched_scope(unmatched_scope)
             reset_error_template_scope(template_scope)
             reset_resolved_alias_scope(resolved_alias_scope)
             reset_alias_roundtrip_registry_scope(alias_registry_scope)
@@ -613,7 +620,12 @@ class PrivacyFilterMiddleware(Middleware):
         logger.error(
             "Tool %s failed: %s; error fields: %s", tool_name, status_text, rendered
         )
-        self._record_unmatched(tool_name, policy, status, fields, shown.unmatched)
+        exception = ", ".join(str(name) for name in fields.get("exceptions", []))
+        self._record_unmatched(
+            tool_name,
+            policy,
+            [(item, status, exception) for item in shown.unmatched],
+        )
         return _UpstreamError(
             status=status,
             status_text=status_text,
@@ -622,13 +634,27 @@ class PrivacyFilterMiddleware(Middleware):
             hints=shown.hints,
         )
 
+    def _record_pending(
+        self, tool_name: str, policy: ToolResponsePolicy | None
+    ) -> None:
+        """Record the texts without template noted during the tool call.
+
+        Tools that report an upstream failure inside a result, such as a
+        partial Jira update, note their texts while they run.
+        """
+        pending = take_unmatched()
+        if pending and policy is not None:
+            self._record_unmatched(
+                tool_name,
+                policy,
+                [(item, status, "") for item, status in pending],
+            )
+
     def _record_unmatched(
         self,
         tool_name: str,
         policy: ToolResponsePolicy,
-        status: int,
-        fields: dict[str, Any],
-        unmatched: tuple[UnmatchedText, ...],
+        unmatched: list[tuple[UnmatchedText, int, str]],
     ) -> None:
         """Record each text without template, protected, for the operator.
 
@@ -636,12 +662,11 @@ class PrivacyFilterMiddleware(Middleware):
         rules (the caller's input included, as it varies) and the person
         index. It never reaches the caller; a failure is only logged.
         """
-        if not unmatched:
+        if not unmatched or not self._config.upstream_error_details_enabled:
             return
-        exception = ", ".join(str(name) for name in fields.get("exceptions", []))
         resolved = resolved_aliases_in_call()
         try:
-            for item in unmatched:
+            for item, status, exception in unmatched:
                 transformed = self._transformer.transform(
                     tool_name=f"{policy.service.value}_upstream_error",
                     policy=policy,
