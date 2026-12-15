@@ -335,6 +335,14 @@ def parse_template_document(
     Returns:
         The templates without errors, and every problem found.
     """
+    entries, problems = parse_template_entries(document, source=source)
+    return tuple(template for _, template in entries), problems
+
+
+def parse_template_entries(
+    document: object, *, source: Source = "file"
+) -> tuple[tuple[tuple[int, ErrorTemplate], ...], tuple[TemplateProblem, ...]]:
+    """Like ``parse_template_document``, each template with its entry index."""
     problems: list[TemplateProblem] = []
     if isinstance(document, dict):
         unknown = set(document).difference({"version", "templates"})
@@ -356,7 +364,7 @@ def parse_template_document(
             TemplateProblem(-1, "error", f"more than {MAX_ENTRIES} templates")
         )
         return (), tuple(problems)
-    templates: list[ErrorTemplate] = []
+    templates: list[tuple[int, ErrorTemplate]] = []
     seen: set[tuple[str, str]] = set()
     for index, entry in enumerate(entries):
         template, found = _check_entry(index, entry, source)
@@ -368,7 +376,7 @@ def parse_template_document(
             problems.append(TemplateProblem(index, "error", "duplicate template"))
             continue
         seen.add(key)
-        templates.append(template)
+        templates.append((index, template))
     return tuple(templates), tuple(problems)
 
 

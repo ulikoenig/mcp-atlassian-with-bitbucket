@@ -69,10 +69,17 @@ from .transformer import (
     PrivacyTransformationError,
 )
 from .types import PrivacyMode, UnstructuredContentPolicy
+from .unmatched_errors import (
+    UnmatchedErrorRecorder,
+    UnmatchedRecord,
+    open_unmatched_error_store,
+)
 from .upstream_errors import (
     REDACTED,
     SlotGuard,
+    UnmatchedText,
     error_fields,
+    protect_error_texts,
     render_error_fields,
     summary,
 )
@@ -444,6 +451,7 @@ class PrivacyFilterMiddleware(Middleware):
         current_identity_resolver: CurrentIdentityResolver | None = None,
         alias_roundtrip_registry: AliasRoundtripRegistry | None = None,
         error_templates: ErrorTemplateCatalog | None = None,
+        unmatched_recorder: UnmatchedErrorRecorder | None = None,
     ) -> None:
         self._config = config
         self._transformer = transformer
@@ -454,6 +462,7 @@ class PrivacyFilterMiddleware(Middleware):
         self._error_templates = error_templates or default_catalog(
             config.error_templates
         )
+        self._unmatched = unmatched_recorder or UnmatchedErrorRecorder(None)
 
     async def on_call_tool(
         self,
@@ -604,6 +613,7 @@ class PrivacyFilterMiddleware(Middleware):
         logger.error(
             "Tool %s failed: %s; error fields: %s", tool_name, status_text, rendered
         )
+        self._record_unmatched(tool_name, policy, status, fields, shown.unmatched)
         return _UpstreamError(
             status=status,
             status_text=status_text,
@@ -611,6 +621,60 @@ class PrivacyFilterMiddleware(Middleware):
             rendered=rendered,
             hints=shown.hints,
         )
+
+    def _record_unmatched(
+        self,
+        tool_name: str,
+        policy: ToolResponsePolicy,
+        status: int,
+        fields: dict[str, Any],
+        unmatched: tuple[UnmatchedText, ...],
+    ) -> None:
+        """Record each text without template, protected, for the operator.
+
+        The text passes the identity adapter, the identifier and quoted-part
+        rules (the caller's input included, as it varies) and the person
+        index. It never reaches the caller; a failure is only logged.
+        """
+        if not unmatched:
+            return
+        exception = ", ".join(str(name) for name in fields.get("exceptions", []))
+        resolved = resolved_aliases_in_call()
+        try:
+            for item in unmatched:
+                transformed = self._transformer.transform(
+                    tool_name=f"{policy.service.value}_upstream_error",
+                    policy=policy,
+                    value={"messages": [item.text]},
+                    current_identity=None,
+                )
+                protected = protect_error_texts(
+                    transformed, resolved=resolved, caller_values=[]
+                )
+                messages = (
+                    protected.get("messages") if isinstance(protected, dict) else None
+                )
+                text = str(messages[0]) if messages else REDACTED
+                text = self._transformer.replace_known_persons(
+                    policy.service, text, unresolved=REDACTED
+                )
+                self._unmatched.record(
+                    UnmatchedRecord(
+                        service=policy.service.value,
+                        tool=tool_name,
+                        status=status,
+                        kind=item.kind,
+                        field=item.field,
+                        exception=exception[:300],
+                        text=text,
+                    )
+                )
+        except Exception as failure:  # noqa: BLE001 - the record is only an aid
+            logger.warning(
+                "Upstream error texts of tool %s not recorded after %s",
+                tool_name,
+                type(failure).__name__,
+            )
 
     def _handle_raw(self, tool_name: str, result: ToolResult) -> ToolResult:
         if self._config.unstructured_content_policy is UnstructuredContentPolicy.ALLOW:
@@ -679,6 +743,7 @@ def install_identity_privacy(
     transformer: IdentityResponseTransformer | None = None,
     alias_roundtrip_registry: AliasRoundtripRegistry | None = None,
     error_templates: ErrorTemplateCatalog | None = None,
+    unmatched_recorder: UnmatchedErrorRecorder | None = None,
 ) -> bool:
     """Install the final-response guard when privacy mode is enabled.
 
@@ -689,6 +754,8 @@ def install_identity_privacy(
         alias_roundtrip_registry: Optional registry for alias writes.
         error_templates: Optional template catalog; defaults to the built-in
             templates and those of the configured file.
+        unmatched_recorder: Optional recorder of error texts without
+            template; defaults to the configured store, else the log.
 
     Returns:
         True when middleware was installed, otherwise False.
@@ -696,6 +763,12 @@ def install_identity_privacy(
     resolved_config = config or IdentityPrivacyConfig.from_env()
     if not resolved_config.enabled:
         return False
+    catalog = error_templates or default_catalog(resolved_config.error_templates)
+    recorder = unmatched_recorder or UnmatchedErrorRecorder(
+        open_unmatched_error_store(resolved_config.unmatched_error_store, catalog)
+        if resolved_config.upstream_error_details_enabled
+        else None
+    )
     resolved_alias_registry = (
         alias_roundtrip_registry
         if alias_roundtrip_registry is not None
@@ -721,7 +794,8 @@ def install_identity_privacy(
                 )
             ),
             alias_roundtrip_registry=resolved_alias_registry,
-            error_templates=error_templates,
+            error_templates=catalog,
+            unmatched_recorder=recorder,
         )
     )
     return True

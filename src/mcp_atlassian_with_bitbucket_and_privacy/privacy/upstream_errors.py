@@ -549,16 +549,22 @@ def _withhold_identifiers(text: str, caller_texts: list[str], *, keep: set[str])
 
 def _withhold_quoted(text: str, caller_texts: list[str]) -> str:
     """Replace the inside of each quoted part that may name a person."""
+    return replace_quoted(
+        text,
+        lambda inside: inside if _is_safe_quote(inside, caller_texts) else REDACTED,
+    )
+
+
+def replace_quoted(text: str, replace_inside: Callable[[str], str]) -> str:
+    """Replace the inside of each quoted part by what ``replace_inside`` says."""
 
     def replace(match: re.Match[str]) -> str:
         index = next(i for i, group in enumerate(match.groups(), 1) if group)
-        fragment = match.group(index)
-        if _is_safe_quote(fragment, caller_texts):
-            return match.group(0)
         start, end = match.span(index)
         whole_start = match.start(0)
         whole = match.group(0)
-        return whole[: start - whole_start] + REDACTED + whole[end - whole_start :]
+        inside = replace_inside(match.group(index))
+        return whole[: start - whole_start] + inside + whole[end - whole_start :]
 
     return _QUOTED.sub(replace, text)
 

@@ -56,6 +56,7 @@ MCP_ATLASSIAN_IDENTITY_ALIAS_ROUNDTRIP_ENABLED=false
 MCP_ATLASSIAN_UNSTRUCTURED_CONTENT_POLICY=allow
 MCP_ATLASSIAN_IDENTITY_UPSTREAM_ERROR_DETAILS_ENABLED=true
 MCP_ATLASSIAN_IDENTITY_ERROR_TEMPLATES_FILE=/run/secrets/error-templates.json
+MCP_ATLASSIAN_IDENTITY_UNMATCHED_ERROR_STORE=/home/app/data/unmatched-errors.sqlite
 ```
 
 `anonymize` mode does not require a key or correlation domain.
@@ -81,6 +82,7 @@ MCP_ATLASSIAN_IDENTITY_ERROR_TEMPLATES_FILE=/run/secrets/error-templates.json
 | `MCP_ATLASSIAN_UNSTRUCTURED_CONTENT_POLICY` | `allow` | `allow` or `deny` explicitly registered raw outputs |
 | `MCP_ATLASSIAN_IDENTITY_UPSTREAM_ERROR_DETAILS_ENABLED` | `true` | Pass the error texts of a failed upstream answer on, each only through a closed template as described in [Upstream Errors](#upstream-errors); `false` names only the HTTP status |
 | `MCP_ATLASSIAN_IDENTITY_ERROR_TEMPLATES_FILE` | none | JSON file with error templates in addition to the built-in ones; an invalid file stops startup |
+| `MCP_ATLASSIAN_IDENTITY_UNMATCHED_ERROR_STORE` | none | SQLite file that records upstream error texts without template, protected, for the operator; none logs them |
 
 Aliases do not include the tool name. At deployment scope, the same exact
 normalized login can therefore receive the same alias across Jira, Confluence,
@@ -483,6 +485,45 @@ company or its fields; they belong in an operator file, set with
 - The fixed text and the hint may not contain an alias, `<redacted>`,
   `<withheld`, a mail address, an account id or a user key. An invalid
   file stops startup, like an invalid policy file.
+
+### Texts Without Template
+
+So that a template can be written for a withheld text later, the server
+records it, never in its raw form: the text passes the identity adapter,
+the identifier and quoted-part rules (also for what the caller typed, as
+it varies) and the person index. With
+`MCP_ATLASSIAN_IDENTITY_UNMATCHED_ERROR_STORE` set to a file, for example
+on a volume at `/home/app/data/unmatched-errors.sqlite`, each text is a
+row of an SQLite file (readable by its owner only) with a template
+proposal, service, tool, status, kind, field, exception names, a counter,
+the first and the last occurrence. A text keeps its row for 90 days after
+its last occurrence, the file holds at most 5,000 rows (the oldest go
+first), and at startup rows that a template now matches are deleted. The
+log names each new fingerprint once a day without the text. Without the
+setting the log names the protected text and the proposal instead, once a
+day. Nothing is recorded with
+`MCP_ATLASSIAN_IDENTITY_UPSTREAM_ERROR_DETAILS_ENABLED=false`, and the
+record never reaches a caller.
+
+A recorded text can still hold a name that no rule recognized. Evaluate
+the record only with a processor approved for such data:
+
+```bash
+mcp-atlassian-with-bitbucket-and-privacy --error-template-report > prompts.txt
+mcp-atlassian-with-bitbucket-and-privacy --check-error-templates answer.json
+```
+
+`--error-template-report` reads the store without changing it and prints
+prompts, no model involved: texts with the same proposal are grouped,
+texts that differ in one span only are aligned with `{?}` for the span,
+and each part (`--report-part-size`, 12,000 characters by default) holds
+the instructions and as many groups as fit. The answer is a template
+file. `--check-error-templates` checks it like the server does at startup
+and, with a store, that each template matches at least one recorded text,
+so an invented template is an error; a possible name in fixed text is a
+warning. A person reviews the answer before it goes into the operator
+file, or, for a core product message, into the built-in catalog.
+`--error-store` names a store other than the configured one.
 
 ## Fail-closed Behavior
 

@@ -290,6 +290,7 @@ unchanged until the feature is explicitly enabled.
 | `MCP_ATLASSIAN_UNSTRUCTURED_CONTENT_POLICY` | `allow` | `allow` registered raw content or `deny` it entirely |
 | `MCP_ATLASSIAN_IDENTITY_UPSTREAM_ERROR_DETAILS_ENABLED` | `true` | Name the reason a failed upstream call gave, each text only through a closed template; `false` names only the HTTP status |
 | `MCP_ATLASSIAN_IDENTITY_ERROR_TEMPLATES_FILE` | — | JSON file with error templates in addition to the built-in ones (plugin, validator and merge-check messages) |
+| `MCP_ATLASSIAN_IDENTITY_UNMATCHED_ERROR_STORE` | — | SQLite file that records upstream error texts without template, protected, for deriving templates (`--error-template-report`, `--check-error-templates`) |
 
 See [Structured Identity Privacy](docs/identity-privacy.md) for policy syntax,
 Docker and Kubernetes/Helm examples, failure behavior, and scope limitations.

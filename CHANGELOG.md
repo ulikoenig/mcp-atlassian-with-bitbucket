@@ -6,6 +6,18 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+**Templates for upstream errors under identity privacy**
+
+- Upstream error texts without template are recorded protected, with a
+  template proposal, in an SQLite file
+  (`MCP_ATLASSIAN_IDENTITY_UNMATCHED_ERROR_STORE`, 90 days, 5,000 rows,
+  owner-only), else logged once a day; the record never reaches a caller
+- `--error-template-report` prints prompts that derive templates from the
+  record (grouped, aligned, in parts) for a processor approved for personal
+  data, and `--check-error-templates` checks the answer, including that
+  each template matches a recorded text
+- The container image has `/home/app/data` as mount point for the store
+
 **Jira without a side channel to the REST API**
 
 - `description_format` (`markdown` default, or `wiki`) on `jira_create_issue`,

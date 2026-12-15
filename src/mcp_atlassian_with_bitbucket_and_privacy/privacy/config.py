@@ -31,6 +31,7 @@ UNSTRUCTURED_CONTENT_POLICY_ENV = "MCP_ATLASSIAN_UNSTRUCTURED_CONTENT_POLICY"
 ALIAS_ROUNDTRIP_ENV = "MCP_ATLASSIAN_IDENTITY_ALIAS_ROUNDTRIP_ENABLED"
 UPSTREAM_ERROR_DETAILS_ENV = "MCP_ATLASSIAN_IDENTITY_UPSTREAM_ERROR_DETAILS_ENABLED"
 ERROR_TEMPLATES_FILE_ENV = "MCP_ATLASSIAN_IDENTITY_ERROR_TEMPLATES_FILE"
+UNMATCHED_ERROR_STORE_ENV = "MCP_ATLASSIAN_IDENTITY_UNMATCHED_ERROR_STORE"
 
 DEFAULT_ROTATION_HOURS = 24
 MINIMUM_PSEUDONYM_KEY_BYTES = 32
@@ -102,6 +103,12 @@ def _load_policy(raw_path: str | None) -> tuple[Path | None, IdentityPolicy]:
     if not isinstance(parsed, dict):
         raise ValueError("Identity policy file must contain a JSON object")
     return policy_path, IdentityPolicy.from_mapping(parsed)
+
+
+def _optional_path(raw_path: str | None) -> Path | None:
+    if raw_path is None or not raw_path.strip():
+        return None
+    return Path(raw_path).expanduser()
 
 
 def _load_error_templates(
@@ -268,6 +275,9 @@ class IdentityPrivacyConfig:
     #: the built-in ones.
     error_templates_file: Path | None = None
     error_templates: tuple[ErrorTemplate, ...] = field(default=(), repr=False)
+    #: SQLite file that records upstream error texts without template for the
+    #: operator; none logs them instead.
+    unmatched_error_store: Path | None = None
 
     @property
     def enabled(self) -> bool:
@@ -367,4 +377,5 @@ class IdentityPrivacyConfig:
             ),
             error_templates_file=templates_file,
             error_templates=templates,
+            unmatched_error_store=_optional_path(source.get(UNMATCHED_ERROR_STORE_ENV)),
         )
