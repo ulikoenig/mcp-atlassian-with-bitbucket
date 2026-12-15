@@ -17,6 +17,10 @@ All notable changes to this project will be documented in this file.
   data, and `--check-error-templates` checks the answer, including that
   each template matches a recorded text
 - The container image has `/home/app/data` as mount point for the store
+- Built-in templates for observed Jira messages (a missing summary, an
+  invalid component, version, priority, resolution, date or issue type, an
+  issue that does not exist) and the Bitbucket message for a project that
+  does not exist
 
 **Jira without a side channel to the REST API**
 

@@ -454,8 +454,9 @@ are still shown then, as before.
 
 ### Error Templates
 
-The built-in templates cover core messages of the three products in
-English and German, each the wording of an observed message. Messages
+The built-in templates cover core messages of Jira and Bitbucket in
+English and German, each the wording of a message observed with made-up
+values; Confluence messages have no built-in template yet. Messages
 of plugins, workflow validators and merge checks can carry names of a
 company or its fields; they belong in an operator file, set with
 `MCP_ATLASSIAN_IDENTITY_ERROR_TEMPLATES_FILE`:

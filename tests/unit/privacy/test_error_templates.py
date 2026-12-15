@@ -163,10 +163,28 @@ def test_the_builtin_templates_are_valid() -> None:
         "Der Operator '~' wird nicht von dem 'labels' Feld unterstützt.",
         "The value 'NOSUCHPRJ42' does not exist for the field 'project'.",
         "The operator '~' is not supported by the 'labels' field.",
+        "valid issue type is required",
+        "Sie müssen eine Zusammenfassung des Vorgangs angeben.",
+        "Der Namen'Gibt-es-nicht' der Komponente ist nicht gültig",
+        'Versionsname "Gibt-es-nicht"ist nicht gültig',
+        'Prioritätsname "Gibt-es-nicht" ist ungültig',
+        "Error parsing date string: kein-datum",
+        "Die ausgewählte Lösung kann während dieser Aktion nicht ausgewählt werden.",
+        "DER VORGANG EXISTIERT NICHT.",
     ],
 )
 def test_observed_messages_match_a_builtin_template(message: str) -> None:
     assert default_catalog().match("jira", message) is not None
+
+
+def test_observed_bitbucket_messages_match_a_builtin_template() -> None:
+    match = default_catalog().match(
+        "bitbucket", 'Das Projekt "GIBTESNICHT" existiert nicht.'
+    )
+    assert match is not None
+    guard = SlotGuard(caller_values=[{"project_key": "GIBTESNICHT"}])
+    assert match.render(guard) == 'Das Projekt "GIBTESNICHT" existiert nicht.'
+    assert match.render(SlotGuard()) == f'Das Projekt "{REDACTED}" existiert nicht.'
 
 
 # --- Template documents ----------------------------------------------------------

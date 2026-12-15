@@ -334,6 +334,14 @@ _JQL_FUNCTION_ERROR = re.compile(
 _QUOTED = re.compile(r"'[^'\n]*'|\"[^\"\n]*\"")
 
 
+def _handled_by_jql_rule(service: ToolService, text: str) -> bool:
+    """Return whether a code rule for JQL errors covers a text already."""
+    stripped = text.strip()
+    return service is ToolService.JIRA and bool(
+        _JQL_SYNTAX_ERROR.fullmatch(stripped) or _JQL_FUNCTION_ERROR.fullmatch(stripped)
+    )
+
+
 def _safe_jql_message(
     message: object,
     *,
@@ -624,7 +632,11 @@ class PrivacyFilterMiddleware(Middleware):
         self._record_unmatched(
             tool_name,
             policy,
-            [(item, status, exception) for item in shown.unmatched],
+            [
+                (item, status, exception)
+                for item in shown.unmatched
+                if not _handled_by_jql_rule(policy.service, item.text)
+            ],
         )
         return _UpstreamError(
             status=status,

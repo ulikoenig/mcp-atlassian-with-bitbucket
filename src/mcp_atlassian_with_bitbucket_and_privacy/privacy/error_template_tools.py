@@ -106,7 +106,8 @@ def _align(first: list[str], second: list[str]) -> list[str] | None:
     shared = prefix + suffix
     if prefix + suffix >= len(first) or prefix + suffix >= len(second):
         return None
-    if shared < 2 or shared * 2 < shortest:
+    # Two shared words ("nicht gültig") join different messages too easily.
+    if shared < 3 or shared * 2 < shortest:
         return None
     return [*first[:prefix], _UNKNOWN, *first[len(first) - suffix :]]
 

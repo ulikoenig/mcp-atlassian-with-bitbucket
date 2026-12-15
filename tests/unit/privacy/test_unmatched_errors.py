@@ -399,6 +399,34 @@ async def test_texts_a_tool_reports_inside_its_result_are_recorded(
 
 
 @pytest.mark.anyio
+async def test_a_jql_error_a_code_rule_covers_is_not_recorded(tmp_path: Path) -> None:
+    store = UnmatchedErrorStore(tmp_path / "store.sqlite")
+    server = _server(store)
+
+    @server.tool(name="jira_search")
+    async def search(jql: str) -> dict[str, Any]:
+        response = Response()
+        response.status_code = 400
+        response._content = json.dumps(
+            {
+                "errorMessages": [
+                    "Fehler in der JQL-Abfrage: Am Ende der Abfrage wird ein "
+                    "Feldname erwartet.",
+                    "Some other refusal",
+                ]
+            }
+        ).encode()
+        raise HTTPError("x", response=response)
+
+    with pytest.raises(ToolError) as exc_info:
+        await server.call_tool("jira_search", {"jql": "project = X AND ("})
+
+    assert "Am Ende der Abfrage wird ein Feldname erwartet." in str(exc_info.value)
+    assert [row["text"] for row in store.rows()] == ["Some other refusal"]
+    store.close()
+
+
+@pytest.mark.anyio
 async def test_nothing_is_recorded_when_switched_off(tmp_path: Path) -> None:
     store = UnmatchedErrorStore(tmp_path / "store.sqlite")
     with pytest.raises(ToolError):
@@ -451,6 +479,14 @@ def test_texts_differing_in_one_span_are_aligned() -> None:
 def test_short_or_unrelated_texts_are_not_aligned() -> None:
     groups = group_rows([_row("Alpha beta"), _row("Gamma beta")])
     assert sorted(group.proposal for group in groups) == ["Alpha beta", "Gamma beta"]
+    # Two shared words do not make one message.
+    groups = group_rows(
+        [
+            _row("Der Name der Komponente ist nicht gültig"),
+            _row('Versionsname "<redacted>"ist nicht gültig'),
+        ]
+    )
+    assert len(groups) == 2
 
 
 def test_the_report_is_split_into_parts_with_instructions() -> None:
