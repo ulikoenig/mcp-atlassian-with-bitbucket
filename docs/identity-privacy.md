@@ -415,10 +415,32 @@ placeholder value is checked:
 
 - `{person}` becomes the alias of an identifier that a caller's alias
   resolved to in this call; what the caller typed itself stays as typed;
-  anything else becomes `<redacted>`;
+  a known person (below) becomes that person's current alias; anything
+  else becomes `<redacted>`;
 - `{value}` stays only if it names no one new: an alias, a number, an
-  issue key, a field id, punctuation, or something the caller passed;
-  anything else becomes `<redacted>`.
+  issue key, a field id, punctuation, or something the caller passed; a
+  known person becomes that person's current alias; anything else
+  becomes `<redacted>`.
+
+What the caller typed stays as typed even when it names a known person:
+showing the alias for it would tell the caller which alias belongs to
+that name.
+
+### Known People
+
+Whenever an adapter protects a person in a response, it records the
+person's display name in both orders ("Max Mustermann" and "Mustermann,
+Max"), login, mail addresses and local id in a person index in memory.
+A placeholder value that equals one of them as a whole is replaced by
+that person's alias, derived again in the current rotation epoch; the
+index keeps no alias. Parts of a name are not recorded, as surnames such
+as Koch or Klein are ordinary words. Names and logins shorter than three
+characters and service accounts shown in clear are not recorded either.
+An entry lives 24 hours after the person was last seen, at most 10,000
+people per process (the least recently seen go first), and nothing is
+written to disk. A name that belongs to two people is recognized as a
+person but resolved to no alias, so it becomes `<redacted>`. The index
+exists only in `pseudonymize` mode.
 
 A text without a template becomes `<withheld: no template>`. Field keys
 of Jira field errors and Bitbucket exception names stay, so the caller

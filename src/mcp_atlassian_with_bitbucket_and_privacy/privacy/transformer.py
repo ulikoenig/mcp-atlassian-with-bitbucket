@@ -10,6 +10,7 @@ from typing import Any, Protocol
 from .alias_roundtrip import AliasRoundtripRegistry
 from .config import IdentityPrivacyConfig
 from .current_user import CurrentIdentity
+from .person_index import PersonIndex
 from .registry import ToolResponsePolicy, ToolService
 
 
@@ -48,6 +49,7 @@ class IdentityResponseTransformer:
         *,
         clock: Callable[[], datetime] | None = None,
         alias_roundtrip_registry: AliasRoundtripRegistry | None = None,
+        person_index: PersonIndex | None = None,
     ) -> IdentityResponseTransformer:
         """Build the adapters currently available in the privacy MVP."""
         from .bitbucket_adapter import BitbucketIdentityAdapter
@@ -60,19 +62,38 @@ class IdentityResponseTransformer:
                     config,
                     clock=clock,
                     alias_roundtrip_registry=alias_roundtrip_registry,
+                    person_index=person_index,
                 ),
                 ToolService.BITBUCKET: BitbucketIdentityAdapter(
                     config,
                     clock=clock,
                     alias_roundtrip_registry=alias_roundtrip_registry,
+                    person_index=person_index,
                 ),
                 ToolService.CONFLUENCE: ConfluenceIdentityAdapter(
                     config,
                     clock=clock,
                     alias_roundtrip_registry=alias_roundtrip_registry,
+                    person_index=person_index,
                 ),
             }
         )
+
+    def person_alias(self, service: ToolService, text: str) -> str | None:
+        """Return the alias of a known person a whole text names, or None."""
+        method = getattr(self._adapters.get(service), "person_alias", None)
+        alias = method(text) if callable(method) else None
+        return alias if isinstance(alias, str) else None
+
+    def replace_known_persons(
+        self, service: ToolService, text: str, *, unresolved: str
+    ) -> str:
+        """Replace each known person a text names by the person's alias."""
+        method = getattr(self._adapters.get(service), "replace_known_persons", None)
+        if not callable(method):
+            return text
+        replaced = method(text, unresolved=unresolved)
+        return replaced if isinstance(replaced, str) else text
 
     def alias_for_login(self, login: str) -> str | None:
         """Return the Confluence alias for a login used in page mentions."""

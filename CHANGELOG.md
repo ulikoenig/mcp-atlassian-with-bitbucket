@@ -37,6 +37,11 @@ All notable changes to this project will be documented in this file.
   error is shown when the caller's own query holds it
 - Atlassian Server/DC user keys of 32 hex digits and UUIDs without braces
   count as identifiers in upstream error texts
+- A person the server protected in a response within the last 24 hours is
+  recognized in an upstream error by display name (both orders), login,
+  mail address or local id and shown as the person's current alias; the
+  index lives in memory only, holds at most 10,000 people and no alias, and
+  a name the caller typed stays as typed
 - `jira_create_issue` returns only `key`, `summary` and `status` unless
   `return_fields` asks for more (`'*all'` for the whole issue), so the
   description sent is not echoed back

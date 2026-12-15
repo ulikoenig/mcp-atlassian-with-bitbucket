@@ -48,6 +48,7 @@ from .error_templates import (
     default_catalog,
     reset_error_template_scope,
 )
+from .person_index import PersonIndex
 from .registry import (
     ResponseCategory,
     ToolResponsePolicy,
@@ -67,7 +68,7 @@ from .transformer import (
     IdentityResponseTransformer,
     PrivacyTransformationError,
 )
-from .types import UnstructuredContentPolicy
+from .types import PrivacyMode, UnstructuredContentPolicy
 from .upstream_errors import (
     REDACTED,
     SlotGuard,
@@ -575,6 +576,9 @@ class PrivacyFilterMiddleware(Middleware):
             guard = SlotGuard(
                 caller_values=[arguments or {}],
                 resolved=resolved_aliases_in_call(),
+                person_alias=lambda text: self._transformer.person_alias(
+                    policy.service, text
+                ),
             )
             shown = render_error_fields(
                 fields,
@@ -709,6 +713,11 @@ def install_identity_privacy(
                 or IdentityResponseTransformer.from_config(
                     resolved_config,
                     alias_roundtrip_registry=resolved_alias_registry,
+                    person_index=(
+                        PersonIndex()
+                        if resolved_config.mode is PrivacyMode.PSEUDONYMIZE
+                        else None
+                    ),
                 )
             ),
             alias_roundtrip_registry=resolved_alias_registry,

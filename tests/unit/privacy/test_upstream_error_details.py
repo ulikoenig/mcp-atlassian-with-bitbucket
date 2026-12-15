@@ -46,6 +46,7 @@ from mcp_atlassian_with_bitbucket_and_privacy.privacy.jira_adapter import (
 from mcp_atlassian_with_bitbucket_and_privacy.privacy.middleware import (
     install_identity_privacy,
 )
+from mcp_atlassian_with_bitbucket_and_privacy.privacy.person_index import PersonIndex
 from mcp_atlassian_with_bitbucket_and_privacy.privacy.policy import IdentityPolicy
 from mcp_atlassian_with_bitbucket_and_privacy.privacy.registry import ToolService
 from mcp_atlassian_with_bitbucket_and_privacy.privacy.transformer import (
@@ -91,19 +92,31 @@ def _templates(*entries: tuple[str, str]) -> tuple[ErrorTemplate, ...]:
 
 
 def _server(
-    *, details: bool = True, templates: tuple[ErrorTemplate, ...] = ()
+    *,
+    details: bool = True,
+    templates: tuple[ErrorTemplate, ...] = (),
+    person_index: PersonIndex | None = None,
 ) -> FastMCP:
     config = _config(details=details)
     registry = AliasRoundtripRegistry(config)
     adapters = {
         ToolService.JIRA: JiraIdentityAdapter(
-            config, instance=JIRA, alias_roundtrip_registry=registry
+            config,
+            instance=JIRA,
+            alias_roundtrip_registry=registry,
+            person_index=person_index,
         ),
         ToolService.BITBUCKET: BitbucketIdentityAdapter(
-            config, instance=BITBUCKET, alias_roundtrip_registry=registry
+            config,
+            instance=BITBUCKET,
+            alias_roundtrip_registry=registry,
+            person_index=person_index,
         ),
         ToolService.CONFLUENCE: ConfluenceIdentityAdapter(
-            config, instance=CONFLUENCE, alias_roundtrip_registry=registry
+            config,
+            instance=CONFLUENCE,
+            alias_roundtrip_registry=registry,
+            person_index=person_index,
         ),
     }
     server = FastMCP("upstream-errors")
@@ -279,6 +292,83 @@ async def test_an_echoed_identity_comes_back_as_the_alias_the_caller_passed(
     assert "target01" not in message
     assert "error fields:" in caplog.text
     assert "target01" not in caplog.text
+
+
+def _known_person_server() -> FastMCP:
+    server = _server(
+        templates=_templates(
+            ("jira", "User '{person}' cannot be assigned issues."),
+            ("jira", "Locked by {value} until {value}."),
+        ),
+        person_index=PersonIndex(),
+    )
+
+    @server.tool(name="jira_get_issue")
+    async def get_issue(issue_key: str) -> dict[str, Any]:
+        return {
+            "key": issue_key,
+            "assignee": {"name": "mmuster", "displayName": "Max Mustermann"},
+        }
+
+    @server.tool(name="jira_update_issue")
+    async def update(issue_key: str, note: str = "") -> dict[str, Any]:
+        raise _jira_error(
+            400,
+            {
+                "errorMessages": ["Locked by Mustermann, Max until 2026."],
+                "errors": {
+                    "assignee": "User 'Max Mustermann' cannot be assigned issues."
+                },
+            },
+        )
+
+    return server
+
+
+@pytest.mark.anyio
+async def test_a_person_seen_before_comes_back_as_the_same_alias() -> None:
+    server = _known_person_server()
+    read = await server.call_tool("jira_get_issue", {"issue_key": "PROJ-1"})
+    assert read.structured_content is not None
+    alias = read.structured_content["assignee"]["name"]
+    assert alias.startswith("pid:")
+
+    with pytest.raises(ToolError) as exc_info:
+        await server.call_tool("jira_update_issue", {"issue_key": "PROJ-1"})
+
+    message = str(exc_info.value)
+    assert f"assignee: User '{alias}' cannot be assigned issues." in message
+    assert f"Locked by {alias} until 2026." in message
+    assert "Mustermann" not in message
+
+
+@pytest.mark.anyio
+async def test_a_person_never_seen_is_redacted() -> None:
+    server = _known_person_server()
+
+    with pytest.raises(ToolError) as exc_info:
+        await server.call_tool("jira_update_issue", {"issue_key": "PROJ-1"})
+
+    message = str(exc_info.value)
+    assert f"assignee: User '{REDACTED}' cannot be assigned issues." in message
+    assert f"Locked by {REDACTED} until 2026." in message
+    assert "Mustermann" not in message
+
+
+@pytest.mark.anyio
+async def test_a_known_name_the_caller_typed_stays_as_typed() -> None:
+    server = _known_person_server()
+    await server.call_tool("jira_get_issue", {"issue_key": "PROJ-1"})
+
+    with pytest.raises(ToolError) as exc_info:
+        await server.call_tool(
+            "jira_update_issue",
+            {"issue_key": "PROJ-1", "note": "assign Max Mustermann"},
+        )
+
+    # Showing the alias for a name the caller typed would tell it which
+    # alias belongs to that name.
+    assert "User 'Max Mustermann' cannot be assigned issues." in str(exc_info.value)
 
 
 @pytest.mark.anyio
