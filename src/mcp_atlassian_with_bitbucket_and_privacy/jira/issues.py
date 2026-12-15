@@ -31,6 +31,7 @@ from ..utils.truncation import merge_truncation
 from ..utils.urls import path_segment, single_segment_ids
 from .constants import DEFAULT_READ_JIRA_FIELDS
 from .epics import epic_post_creation_fields
+from .fields import resolve_field_key
 from .protocols import (
     AttachmentsOperationsProto,
     EpicOperationsProto,
@@ -1322,25 +1323,11 @@ class IssuesMixin(
             if key.startswith("__epic_") or key in ("parent", "assignee"):
                 continue
 
-            normalized_key = key.lower()
-            api_field_id = None
-
-            # 1. Check if key is a known field name in the map
-            if normalized_key in field_map:
-                api_field_id = field_map[normalized_key]
-                logger.debug(
-                    f"Identified field '{key}' as '{api_field_id}' via name map."
-                )
-
-            # 2. Check if key is a direct custom field ID
-            elif key.startswith("customfield_"):
-                api_field_id = key
-                logger.debug(f"Identified field '{key}' as direct custom field ID.")
-
-            # 3. Check if key is a standard system field ID (like 'summary', 'priority')
-            elif key in field_map:  # Check original case for system fields
-                api_field_id = field_map[key]
-                logger.debug(f"Identified field '{key}' as standard system field ID.")
+            # Field name in any casing, direct custom field ID or system field
+            # ID. The toolset check of the server resolves keys the same way.
+            api_field_id = resolve_field_key(key, field_map)
+            if api_field_id:
+                logger.debug(f"Identified field '{key}' as '{api_field_id}'.")
 
             if api_field_id == "project":
                 # The project comes only from the explicit project_key argument,

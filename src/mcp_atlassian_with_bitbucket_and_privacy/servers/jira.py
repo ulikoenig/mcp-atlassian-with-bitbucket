@@ -18,6 +18,9 @@ from mcp_atlassian_with_bitbucket_and_privacy.exceptions import (
 from mcp_atlassian_with_bitbucket_and_privacy.jira.constants import (
     DEFAULT_READ_JIRA_FIELDS,
 )
+from mcp_atlassian_with_bitbucket_and_privacy.jira.fields import (
+    field_write_operations,
+)
 from mcp_atlassian_with_bitbucket_and_privacy.jira.forms_common import (
     convert_datetime_to_timestamp,
 )
@@ -202,8 +205,9 @@ _GET_ISSUE_SECTION_OWNERS: dict[str, tuple[str, str | None]] = {
     "watchers": ("jira_watchers", "jira_get_issue_watchers"),
     "worklogs": (_WORKLOG_TOOLSET, "jira_get_worklog"),
 }
-# Field names of jira_update_issue that perform the operation of another
-# toolset's write tool: field -> (owning toolset, standalone tool name).
+# Operations a write payload field can perform on behalf of another toolset's
+# write tool, as named by ``field_write_operations``:
+# operation -> (owning toolset, standalone tool name).
 _UPDATE_FIELD_OPERATIONS: dict[str, tuple[str, str]] = {
     "comment": ("jira_comments", "jira_add_comment"),
     "worklog": (_WORKLOG_TOOLSET, "jira_add_worklog"),
@@ -309,6 +313,89 @@ def _operation_unavailable_reason(
         if not should_include_tool(tool_name, enabled_tools):
             return f"Tool '{tool_name}' is not enabled on this server."
     return None
+
+
+def _denied_field_operations(ctx: Context) -> dict[str, str]:
+    """Return the field operations of other tools that are not allowed.
+
+    Args:
+        ctx: The FastMCP context.
+
+    Returns:
+        Operation (as named by ``field_write_operations``) to the reason.
+    """
+    denied: dict[str, str] = {}
+    for operation, (toolset, tool_name) in _UPDATE_FIELD_OPERATIONS.items():
+        if reason := _operation_unavailable_reason(ctx, toolset, tool_name):
+            denied[operation] = reason
+    return denied
+
+
+def _denied_payload_fields(
+    jira: Any, denied: dict[str, str], *payloads: dict[str, Any] | None
+) -> dict[str, str]:
+    """Find payload keys that write a field whose operation is not allowed.
+
+    A field key is resolved to the real Jira field (name in any casing,
+    ``customfield_`` id, system field id) before the decision, so the Sprint
+    field and the comment, worklog and issue link fields follow the toolset
+    and ``ENABLED_TOOLS`` decision of their own tools however they are
+    spelled. Without readable field metadata every ``customfield_`` key
+    counts as a possible Sprint field. Blocking: run it with
+    ``run_fetcher_call``.
+
+    Args:
+        jira: The Jira fetcher, used to read the field metadata.
+        denied: Result of ``_denied_field_operations``.
+        *payloads: Caller-controlled ``fields``, ``update`` or additional
+            fields payloads.
+
+    Returns:
+        Payload key to the reason it is denied, for the denied keys only.
+    """
+    keys = [key for payload in payloads if payload for key in payload]
+    if not denied or not keys:
+        return {}
+    fields: list[dict[str, Any]] | None
+    try:
+        fields = jira.get_fields(raise_errors=True)
+    except Exception as e:  # noqa: BLE001 - unknown metadata is checked strictly
+        logger.warning(
+            "Could not read the Jira field metadata: %s",
+            privacy_safe_exception_detail(e),
+        )
+        fields = None
+    if not isinstance(fields, list) or not any(
+        isinstance(field, dict) and field.get("id") for field in fields
+    ):
+        # A list without field definitions tells as little as a failure.
+        fields = None
+    unknown = (
+        " The Jira field metadata could not be read, so a custom field may be "
+        "the Sprint field."
+        if fields is None
+        else ""
+    )
+    return {
+        key: denied[operation]
+        + (unknown if key.strip().lower().startswith("customfield_") else "")
+        for key, operation in field_write_operations(keys, fields).items()
+        if operation in denied
+    }
+
+
+def _refuse_denied_payload_fields(denied_fields: dict[str, str]) -> None:
+    """Refuse a call whose payload writes a field of a denied operation.
+
+    Args:
+        denied_fields: Result of ``_denied_payload_fields``.
+
+    Raises:
+        ValueError: A payload field performs an operation that is not allowed.
+    """
+    if denied_fields:
+        key, reason = next(iter(denied_fields.items()))
+        raise ValueError(f"Field '{key}' cannot be written: {reason}")
 
 
 def _parse_get_issue_include(include: str | None) -> set[str]:
@@ -2499,6 +2586,13 @@ async def create_issue(
             jira,
         )
     )
+    # A sprint, issue link, comment or worklog field performs another tool's
+    # operation and follows its toolset decision.
+    _refuse_denied_payload_fields(
+        await run_fetcher_call(
+            _denied_payload_fields, jira, _denied_field_operations(ctx), extra_fields
+        )
+    )
     params: dict[str, Any] = {
         "project_key": project_key,
         "summary": summary,
@@ -2592,6 +2686,15 @@ async def batch_create_issues(
         raise ValueError(f"Invalid input for issues: {e}") from e
     issues_list = await run_fetcher_call(
         _resolve_jira_batch_assignees, issues_list, jira
+    )
+    # Every key besides the named ones becomes a field of the new issue.
+    _refuse_denied_payload_fields(
+        await run_fetcher_call(
+            _denied_payload_fields,
+            jira,
+            _denied_field_operations(ctx),
+            *(item for item in issues_list if isinstance(item, dict)),
+        )
     )
 
     # Create issues in batch
@@ -2982,12 +3085,14 @@ async def update_issue(
             all_updates.pop("status")
             operations_failed.append(f"status: {transition_denied}")
     # A field that carries another tool's operation follows that tool's
-    # decision as well: a comment or worklog entry, an issue link, a sprint.
-    for field_name, (toolset, tool_name) in _UPDATE_FIELD_OPERATIONS.items():
-        for key in [k for k in all_updates if k.casefold() == field_name]:
-            if reason := _operation_unavailable_reason(ctx, toolset, tool_name):
-                all_updates.pop(key)
-                operations_failed.append(f"{key}: {reason}")
+    # decision as well: a comment or worklog entry, an issue link, a sprint,
+    # decided on the resolved Jira field and not on the caller's spelling.
+    denied_fields = await run_fetcher_call(
+        _denied_payload_fields, jira, _denied_field_operations(ctx), all_updates
+    )
+    for key, reason in denied_fields.items():
+        all_updates.pop(key, None)
+        operations_failed.append(f"{key}: {reason}")
     if comment and comment_denied:
         operations_failed.append(f"comment: {comment_denied}")
         comment = None
@@ -3969,6 +4074,17 @@ async def transition_issue(
         comment=bool(comment) or any("comment" in c for c in carried),
         worklog=any("worklog" in c for c in carried),
     )
+    # Issue links, sprints and any other spelling of a comment or worklog
+    # field, in both sections of the transition request.
+    _refuse_denied_payload_fields(
+        await run_fetcher_call(
+            _denied_payload_fields,
+            jira,
+            _denied_field_operations(ctx),
+            update_fields,
+            update_ops,
+        )
+    )
 
     available_transitions = await run_fetcher_call(
         jira.get_available_transitions, issue_key
@@ -4833,6 +4949,14 @@ async def create_customer_request(
     """
     jira = await get_jira_fetcher(ctx)
     parsed_field_values = _parse_request_field_values(request_field_values)
+    _refuse_denied_payload_fields(
+        await run_fetcher_call(
+            _denied_payload_fields,
+            jira,
+            _denied_field_operations(ctx),
+            parsed_field_values,
+        )
+    )
     parsed_request_participants = _parse_request_participants(request_participants)
     parsed_attachments = _parse_attachments(attachments)
 

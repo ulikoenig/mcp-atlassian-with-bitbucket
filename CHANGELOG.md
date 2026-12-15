@@ -32,6 +32,15 @@ All notable changes to this project will be documented in this file.
   show the login of a personal project owner: the `~login` head of
   `source.repo` and `destination.repo` and the `/users/<login>/` segment of
   `links.html` get the pseudonym the same person has elsewhere in the response
+- A Sprint, issue link, comment or worklog field written through
+  `jira_update_issue`, `jira_transition_issue` (`fields` and `update_data`),
+  `jira_create_issue`, `jira_batch_create_issues` or
+  `jira_create_customer_request` follows the toolset and `ENABLED_TOOLS`
+  decision of its own tool for every spelling of the field (`customfield_`
+  id, display name, any casing); the decision uses the resolved Jira field.
+  `jira_update_issue` drops such a field and names it in `operations_failed`,
+  the other tools refuse the call. Without readable (or with empty) field
+  metadata a `customfield_` key counts as a possible Sprint field
 - A tool whose credential check fails under identity privacy names the
   upstream HTTP status of that check (for example 403 or 503 while Jira is in
   maintenance) instead of only "failed while identity privacy was enabled";
