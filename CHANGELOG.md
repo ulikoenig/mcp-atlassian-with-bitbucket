@@ -28,6 +28,10 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Compact Bitbucket Server/DC pull requests under identity privacy no longer
+  show the login of a personal project owner: the `~login` head of
+  `source.repo` and `destination.repo` and the `/users/<login>/` segment of
+  `links.html` get the pseudonym the same person has elsewhere in the response
 - A tool whose credential check fails under identity privacy names the
   upstream HTTP status of that check (for example 403 or 503 while Jira is in
   maintenance) instead of only "failed while identity privacy was enabled";

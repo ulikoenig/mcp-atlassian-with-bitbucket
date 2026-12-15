@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 from fastmcp import FastMCP
 
+from mcp_atlassian_with_bitbucket_and_privacy.bitbucket.client import BitbucketClient
 from mcp_atlassian_with_bitbucket_and_privacy.privacy import (
     BitbucketIdentityAdapter,
     IdentityPolicy,
@@ -22,7 +23,9 @@ from mcp_atlassian_with_bitbucket_and_privacy.privacy import (
     ResponseCategory,
     ToolResponsePolicy,
     ToolService,
+    begin_identity_privacy_runtime,
     install_identity_privacy,
+    reset_identity_privacy_runtime,
 )
 
 _NOW = datetime(2026, 10, 5, 12, tzinfo=timezone.utc)
@@ -436,3 +439,90 @@ def test_cloud_owner_without_workspace_object_hides_workspace_slug() -> None:
 
     _assert_clean(result)
     assert result["full_name"].endswith("/repo")
+
+
+def _dc_pull_request_for_compact(
+    owner_key: str, *, author: dict[str, Any] | None, inside: bool
+) -> dict[str, Any]:
+    """A Server/DC pull request from a personal fork or inside a personal repo."""
+    login = owner_key[1:] if owner_key.startswith("~") else owner_key[3:]
+    personal = {
+        "slug": "fork",
+        "project": {"key": owner_key, "type": "PERSONAL", "name": "CANARY"},
+        "links": {"self": [{"href": f"{_HOST}/users/{login}/repos/fork/browse"}]},
+    }
+    target = personal if inside else _dc_shared_repository()
+    self_href = (
+        f"{_HOST}/users/{login.lower()}/repos/fork/pull-requests/9"
+        if inside
+        else f"{_HOST}/projects/PROJ/repos/upstream/pull-requests/9"
+    )
+    pull_request: dict[str, Any] = {
+        "id": 9,
+        "title": "Change",
+        "state": "OPEN",
+        "fromRef": {"displayId": "feature", "repository": personal},
+        "toRef": {"displayId": "main", "repository": target},
+        "links": {"self": [{"href": self_href}]},
+    }
+    if author is not None:
+        pull_request["author"] = {"user": author, "role": "AUTHOR"}
+    return pull_request
+
+
+def _compact(pull_request: dict[str, Any], *, list_row: bool) -> dict[str, Any]:
+    token = begin_identity_privacy_runtime()
+    try:
+        return BitbucketClient._compact_pull_request(pull_request, list_row=list_row)
+    finally:
+        reset_identity_privacy_runtime(token)
+
+
+_OTHER_AUTHOR = {"id": 5, "name": "dev02", "slug": "dev02", "displayName": "Dev"}
+
+
+@pytest.mark.parametrize("list_row", [True, False])
+@pytest.mark.parametrize("inside", [True, False])
+@pytest.mark.parametrize("owner_key", ["~HUMAN01", "~human01", "%7EHUMAN01"])
+@pytest.mark.parametrize("author", ["owner", "other", "none"])
+def test_dc_compact_pull_request_hides_personal_project_login(
+    *, list_row: bool, inside: bool, owner_key: str, author: str
+) -> None:
+    author_user = {"owner": _dc_owner(), "other": _OTHER_AUTHOR, "none": None}[author]
+    compact = _compact(
+        _dc_pull_request_for_compact(owner_key, author=author_user, inside=inside),
+        list_row=list_row,
+    )
+    # The compact form flattens the personal project to a bare string.
+    assert compact["source"]["repo"] == f"{owner_key}/fork"
+
+    result = _transform(compact, "bitbucket_get_pull_request")
+
+    _assert_clean(result)
+    assert result["source"]["repo"].endswith("/fork")
+    prefix = "~" if owner_key.startswith("~") else owner_key[:3]
+    assert result["source"]["repo"].startswith(prefix)
+    if author == "owner":
+        # The same person gets the same pseudonym as the author.
+        protected = result["author"]["name"]
+        assert result["source"]["repo"] == f"{prefix}{protected}/fork"
+    if inside:
+        assert result["destination"]["repo"] == result["source"]["repo"]
+        assert result["links"]["html"].endswith("/repos/fork/pull-requests/9")
+    else:
+        assert result["destination"]["repo"] == "PROJ/upstream"
+        assert result["links"]["html"] == (
+            f"{_HOST}/projects/PROJ/repos/upstream/pull-requests/9"
+        )
+
+
+def test_dc_compact_pull_request_hides_an_unknown_personal_login() -> None:
+    compact = _compact(
+        _dc_pull_request_for_compact("~JANEDOE", author=None, inside=True),
+        list_row=True,
+    )
+
+    result = _transform(compact, "bitbucket_list_pull_requests")
+
+    _assert_clean(result)
+    assert result["source"]["repo"].startswith("~")
