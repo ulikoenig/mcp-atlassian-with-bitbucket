@@ -54,6 +54,8 @@ MCP_ATLASSIAN_PSEUDONYM_ROTATION_HOURS=24
 MCP_ATLASSIAN_IDENTITY_SELF_IDENTIFICATION_ENABLED=true
 MCP_ATLASSIAN_IDENTITY_ALIAS_ROUNDTRIP_ENABLED=false
 MCP_ATLASSIAN_UNSTRUCTURED_CONTENT_POLICY=allow
+MCP_ATLASSIAN_IDENTITY_UPSTREAM_ERROR_DETAILS_ENABLED=true
+MCP_ATLASSIAN_IDENTITY_ERROR_TEMPLATES_FILE=/run/secrets/error-templates.json
 ```
 
 `anonymize` mode does not require a key or correlation domain.
@@ -77,6 +79,8 @@ MCP_ATLASSIAN_UNSTRUCTURED_CONTENT_POLICY=allow
 | `MCP_ATLASSIAN_IDENTITY_SELF_IDENTIFICATION_ENABLED` | `true` | Marks the caller without restoring raw identity data |
 | `MCP_ATLASSIAN_IDENTITY_ALIAS_ROUNDTRIP_ENABLED` | `false` | Resolve caller- and tenant-bound aliases in supported writes; requires `pseudonymize` |
 | `MCP_ATLASSIAN_UNSTRUCTURED_CONTENT_POLICY` | `allow` | `allow` or `deny` explicitly registered raw outputs |
+| `MCP_ATLASSIAN_IDENTITY_UPSTREAM_ERROR_DETAILS_ENABLED` | `true` | Pass the error texts of a failed upstream answer on, each only through a closed template as described in [Upstream Errors](#upstream-errors); `false` names only the HTTP status |
+| `MCP_ATLASSIAN_IDENTITY_ERROR_TEMPLATES_FILE` | none | JSON file with error templates in addition to the built-in ones; an invalid file stops startup |
 
 Aliases do not include the tool name. At deployment scope, the same exact
 normalized login can therefore receive the same alias across Jira, Confluence,
@@ -393,6 +397,70 @@ owner in the same response; a workspace returned alone is unchanged. Free text
 See [Free-text PII/NER Evaluation](free-text-pii-evaluation.md) for measured
 German/English precision, recall, false positives, resource cost, and the
 decision not to enable general scanning.
+
+## Upstream Errors
+
+When Jira, Bitbucket or Confluence refuses a call, the tool error names
+the HTTP status and the reason the upstream gave, so a caller can fix
+its call: Jira `errorMessages` and field errors (for example a field a
+workflow validator requires on a transition), Bitbucket messages,
+exception names and merge vetoes, Confluence messages. The message ends
+with the same fields as JSON after `upstream_error:`, and the server
+log names them as well.
+
+An upstream text reaches the caller only if it matches a closed
+template: the fixed wording of one product message, with placeholders
+for its variable parts. Its fixed text is shown as it is, and each
+placeholder value is checked:
+
+- `{person}` becomes the alias of an identifier that a caller's alias
+  resolved to in this call; what the caller typed itself stays as typed;
+  anything else becomes `<redacted>`;
+- `{value}` stays only if it names no one new: an alias, a number, an
+  issue key, a field id, punctuation, or something the caller passed;
+  anything else becomes `<redacted>`.
+
+A text without a template becomes `<withheld: no template>`. Field keys
+of Jira field errors and Bitbucket exception names stay, so the caller
+still learns which field or check failed. Bodies that are not JSON or
+carry none of these fields, and any failure on the way, leave only the
+HTTP status. Set `MCP_ATLASSIAN_IDENTITY_UPSTREAM_ERROR_DETAILS_ENABLED=false`
+to name only the HTTP status; the closed Jira query and create messages
+are still shown then, as before.
+
+### Error Templates
+
+The built-in templates cover core messages of the three products in
+English and German, each the wording of an observed message. Messages
+of plugins, workflow validators and merge checks can carry names of a
+company or its fields; they belong in an operator file, set with
+`MCP_ATLASSIAN_IDENTITY_ERROR_TEMPLATES_FILE`:
+
+```json
+{
+  "version": 1,
+  "templates": [
+    {
+      "service": "bitbucket",
+      "template": "Requires {value} approvals from the default reviewers",
+      "hint": "ask a default reviewer for approval"
+    }
+  ]
+}
+```
+
+- `service` is `jira`, `bitbucket` or `confluence`; `hint` is optional
+  and is added to the tool error when the template matches; `target` and
+  `note` are free notes for people.
+- Placeholders are `{person}` and `{value}`; `{{` and `}}` stand for
+  literal braces. Two placeholders in a row are refused, and the fixed
+  text needs a word of three letters.
+- Whitespace runs count as one space and a final period is optional.
+  When several templates match, the one with the most fixed text wins,
+  and on a tie the entry of the file.
+- The fixed text and the hint may not contain an alias, `<redacted>`,
+  `<withheld`, a mail address, an account id or a user key. An invalid
+  file stops startup, like an invalid policy file.
 
 ## Fail-closed Behavior
 

@@ -356,31 +356,31 @@ async def test_tool_error_redacts_detail_in_message_and_log(
         ),
         (
             {
-                "errors": {"CANARY-FIELD": "CANARY-PERSON-123"},
+                "errors": {"customfield_10500": "User 'canary.person' does not exist."},
                 "errorMessages": ["The issue type selected is invalid."],
             },
-            "<redacted>",
+            "customfield_10500: <withheld: no template>",
             "jira_get_project_issue_types",
         ),
         (
-            {"errors": {"assignee": "CANARY-PERSON-123 cannot be assigned"}},
-            "<redacted>",
+            {"errors": {"assignee": "User 'canary.person' cannot be assigned issues."}},
+            "assignee: <withheld: no template>",
             "jira_get_create_fields",
         ),
         (
             {
                 "errorMessages": [
-                    "The issue type selected is invalid. CANARY-PERSON-123",
-                    "Field 'CANARY-PERSON-123' cannot be set. It is not on the "
+                    "The issue type selected is invalid. „canary person“",
+                    "Field 'canary.person' cannot be set. It is not on the "
                     "appropriate screen, or unknown.",
                 ]
             },
-            "<redacted>",
+            "Field '<redacted>' cannot be set.",
             "jira_get_create_fields",
         ),
     ],
 )
-async def test_jira_create_validation_error_preserves_only_safe_details(
+async def test_jira_create_validation_error_shows_protected_details(
     payload: dict[str, Any],
     expected: str,
     hint: str,
@@ -403,18 +403,47 @@ async def test_jira_create_validation_error_preserves_only_safe_details(
     with pytest.raises(ToolError) as exc_info:
         await server.call_tool("jira_create_issue", {})
 
+    # A text with a template is shown, a placeholder value that may name a
+    # person is not, nor a text without template or that of the exception.
     message = str(exc_info.value)
     assert "HTTP 400" in message
     assert expected in message
     assert "Hint:" in message
     assert hint in message
+    assert "upstream_error: {" in message
     assert "CANARY" not in message
+    assert "canary" not in message
+
+
+@pytest.mark.anyio
+async def test_jira_create_error_without_template_is_withheld() -> None:
+    server = _server_with_adapter(ReplacingAdapter())
+    response = Response()
+    response.status_code = 403
+    response._content = json.dumps(
+        {"errorMessages": ["User 'canary.person' may not create issues here."]}
+    ).encode()
+
+    @server.tool(name="jira_create_issue")
+    async def create() -> dict[str, str]:
+        raise HTTPError("CANARY", response=response)
+
+    with pytest.raises(ToolError) as exc_info:
+        await server.call_tool("jira_create_issue", {})
+
+    message = str(exc_info.value)
+    assert message.startswith(
+        "Tool 'jira_create_issue' failed: upstream answered HTTP 403 (Forbidden): "
+        "<withheld: no template>\nupstream_error: "
+    )
+    assert "CANARY" not in message
+    assert "canary" not in message
 
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
     ("status", "content"),
-    [(403, b'{"errorMessages":["CANARY"]}'), (400, b"CANARY"), (400, b"[]")],
+    [(400, b"CANARY"), (400, b"[]"), (403, b'{"unrelated": "CANARY"}')],
 )
 async def test_jira_create_unstructured_errors_remain_redacted(
     status: int, content: bytes
@@ -476,14 +505,25 @@ async def test_other_link_to_epic_errors_remain_redacted() -> None:
 
 
 @pytest.mark.anyio
-async def test_bitbucket_not_found_names_the_status_only() -> None:
+async def test_bitbucket_not_found_names_the_status_and_the_exception() -> None:
     server = _server_with_service_adapter(ToolService.BITBUCKET, ReplacingAdapter())
     request = httpx.Request("GET", "https://bitbucket.example/rest/commits/abc")
 
     @server.tool(name="bitbucket_get_commit")
     async def get_commit() -> dict[str, str]:
         response = httpx.Response(
-            404, request=request, json={"errors": [{"message": "CANARY-PERSON"}]}
+            404,
+            request=request,
+            json={
+                "errors": [
+                    {
+                        "message": "Commit 'canary-person' does not exist.",
+                        "exceptionName": (
+                            "com.atlassian.bitbucket.commit.NoSuchCommitException"
+                        ),
+                    }
+                ]
+            },
         )
         raise httpx.HTTPStatusError("CANARY-PERSON", request=request, response=response)
 
@@ -491,9 +531,10 @@ async def test_bitbucket_not_found_names_the_status_only() -> None:
         await server.call_tool("bitbucket_get_commit", {})
 
     message = str(exc_info.value)
-    assert "upstream answered HTTP 404 (Not Found)" in message
-    assert "withheld while identity privacy is enabled" in message
+    assert "upstream answered HTTP 404 (Not Found): <withheld: no template>" in message
+    assert "NoSuchCommitException" in message
     assert "CANARY" not in message
+    assert "canary" not in message
 
 
 @pytest.mark.anyio

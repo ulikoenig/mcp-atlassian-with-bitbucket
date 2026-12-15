@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import re
 from collections.abc import Callable
 from contextvars import ContextVar, Token
 
@@ -11,21 +10,9 @@ from requests.exceptions import HTTPError
 
 from ..exceptions import IdentityFreeError
 from ..utils.url_redaction import scrub_url_userinfo
+from .error_templates import active_error_template_catalog
+from .upstream_errors import REDACTED, SlotGuard
 
-# Jira error messages that name only a field id or a fixed text, never a
-# person. Any other Jira message can quote names, logins or titles.
-JIRA_INVALID_ISSUE_TYPE_MESSAGES = frozenset(
-    {
-        "Der ausgew\u00e4hlte Vorgangstyp ist ung\u00fcltig.",
-        "The issue type selected is invalid.",
-    }
-)
-JIRA_SCREEN_ERROR = re.compile(
-    r"Field '(?:security|summary|description|issuetype|priority|components|labels|"
-    r"project|assignee|reporter|fixVersions|versions|parent|duedate|environment|"
-    r"resolution|customfield_[0-9]+)' cannot be set\. "
-    r"It is not on the appropriate screen, or unknown\."
-)
 _MAX_JIRA_MESSAGES = 3
 
 _privacy_runtime_active: ContextVar[bool] = ContextVar(
@@ -115,12 +102,17 @@ def privacy_safe_http_error_body(error: BaseException) -> str:
     return scrub_url_userinfo(str(text)).strip()
 
 
-def is_identity_free_jira_message(message: object) -> bool:
-    """Return whether a Jira error message matches a closed, identity-free template."""
-    return isinstance(message, str) and (
-        message in JIRA_INVALID_ISSUE_TYPE_MESSAGES
-        or JIRA_SCREEN_ERROR.fullmatch(message) is not None
-    )
+def safe_jira_message(message: object) -> str:
+    """Return a Jira error message through its closed template, else redacted.
+
+    The fixed text of a matching template is shown; each placeholder value
+    only if it is safe on its own (a number, an issue key, a field id), as no
+    caller arguments are at hand here.
+    """
+    if not isinstance(message, str):
+        return REDACTED
+    match = active_error_template_catalog().match("jira", message)
+    return REDACTED if match is None else match.render(SlotGuard())
 
 
 def privacy_safe_jira_error_reason(error: BaseException) -> str:
@@ -150,8 +142,7 @@ def privacy_safe_jira_error_reason(error: BaseException) -> str:
         if isinstance(current, HTTPError) and current.response is not None:
             messages = _jira_error_messages(current.response)
             shown = [
-                message if is_identity_free_jira_message(message) else "<redacted>"
-                for message in messages[:_MAX_JIRA_MESSAGES]
+                safe_jira_message(message) for message in messages[:_MAX_JIRA_MESSAGES]
             ]
             suffix = f": {'; '.join(dict.fromkeys(shown))}" if shown else ""
             return f"HTTP {current.response.status_code}{suffix}"

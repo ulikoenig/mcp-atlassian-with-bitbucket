@@ -350,12 +350,21 @@ class TestSearchErrorDetail:
         response.json = lambda: {"errorMessages": messages}  # type: ignore[method-assign]
         return requests.HTTPError(response=response)
 
-    def test_field_error_is_shown(self):
+    def test_field_error_shows_the_field_of_the_query(self):
         detail = _jira_query_error_detail(
-            self._http_error(400, ["Feld 'Epic Link' existiert nicht."])
+            self._http_error(400, ["Feld 'Epic Link' existiert nicht."]),
+            caller_values=({"jql": '"Epic Link" = PROJ-1'},),
         )
         assert detail == (
             "Jira rejected the query (HTTP 400): Feld 'Epic Link' existiert nicht."
+        )
+
+    def test_field_error_withholds_a_field_the_query_does_not_hold(self):
+        detail = _jira_query_error_detail(
+            self._http_error(400, ["Feld 'Max Mustermann' existiert nicht."])
+        )
+        assert detail == (
+            "Jira rejected the query (HTTP 400): Feld '<redacted>' existiert nicht."
         )
 
     def test_unknown_message_is_redacted(self):
@@ -379,8 +388,11 @@ class TestSearchErrorDetail:
             "The operator '~' is not supported by the 'labels' field.",
         ],
     )
-    def test_value_and_operator_errors_without_person_are_shown(self, message):
-        detail = _jira_query_error_detail(self._http_error(400, [message]))
+    def test_value_and_operator_errors_of_the_query_are_shown(self, message):
+        detail = _jira_query_error_detail(
+            self._http_error(400, [message]),
+            caller_values=({"jql": "project = NOSUCHPRJ42 AND labels ~ x"},),
+        )
         assert detail == f"Jira rejected the query (HTTP 400): {message}"
 
     @pytest.mark.parametrize(
@@ -396,9 +408,17 @@ class TestSearchErrorDetail:
             ),
         ],
     )
-    def test_value_of_a_possible_person_field_is_withheld(self, message, expected):
+    def test_a_value_the_query_does_not_hold_is_withheld(self, message, expected):
         detail = _jira_query_error_detail(self._http_error(400, [message]))
         assert detail == f"Jira rejected the query (HTTP 400): {expected}"
+
+    def test_a_person_the_caller_typed_is_echoed_as_typed(self):
+        message = "Der Wert 'mmuster' existiert nicht für das Feld 'assignee'."
+        detail = _jira_query_error_detail(
+            self._http_error(400, [message]),
+            caller_values=({"jql": "assignee = mmuster"},),
+        )
+        assert detail == f"Jira rejected the query (HTTP 400): {message}"
 
     @pytest.mark.parametrize(
         ("message", "expected"),

@@ -141,7 +141,8 @@ def test_jira_error_reason_is_the_full_text_outside_identity_privacy() -> None:
                     ]
                 }
             ),
-            "HTTP 400: <redacted>",
+            "HTTP 400: Field '<redacted>' cannot be set. It is not on the "
+            "appropriate screen, or unknown.",
         ),
         (
             _json({"errors": {"a": SCREEN_ERROR, "b": "CANARY-1", "c": "CANARY-2"}}),

@@ -13,6 +13,7 @@ from enum import Enum
 from pathlib import Path
 from typing import TypeVar
 
+from .error_templates import ErrorTemplate, load_template_file
 from .keyring import PseudonymKeyring, PseudonymKeyVersion
 from .policy import IdentityPolicy
 from .types import CorrelationScope, PrivacyMode, UnstructuredContentPolicy
@@ -28,6 +29,8 @@ ROTATION_HOURS_ENV = "MCP_ATLASSIAN_PSEUDONYM_ROTATION_HOURS"
 SELF_IDENTIFICATION_ENV = "MCP_ATLASSIAN_IDENTITY_SELF_IDENTIFICATION_ENABLED"
 UNSTRUCTURED_CONTENT_POLICY_ENV = "MCP_ATLASSIAN_UNSTRUCTURED_CONTENT_POLICY"
 ALIAS_ROUNDTRIP_ENV = "MCP_ATLASSIAN_IDENTITY_ALIAS_ROUNDTRIP_ENABLED"
+UPSTREAM_ERROR_DETAILS_ENV = "MCP_ATLASSIAN_IDENTITY_UPSTREAM_ERROR_DETAILS_ENABLED"
+ERROR_TEMPLATES_FILE_ENV = "MCP_ATLASSIAN_IDENTITY_ERROR_TEMPLATES_FILE"
 
 DEFAULT_ROTATION_HOURS = 24
 MINIMUM_PSEUDONYM_KEY_BYTES = 32
@@ -99,6 +102,15 @@ def _load_policy(raw_path: str | None) -> tuple[Path | None, IdentityPolicy]:
     if not isinstance(parsed, dict):
         raise ValueError("Identity policy file must contain a JSON object")
     return policy_path, IdentityPolicy.from_mapping(parsed)
+
+
+def _load_error_templates(
+    raw_path: str | None,
+) -> tuple[Path | None, tuple[ErrorTemplate, ...]]:
+    if raw_path is None or not raw_path.strip():
+        return None, ()
+    path = Path(raw_path).expanduser()
+    return path, load_template_file(path)
 
 
 def _decode_pseudonym_key(encoded: str, source_name: str) -> bytes:
@@ -248,6 +260,14 @@ class IdentityPrivacyConfig:
     unstructured_content_policy: UnstructuredContentPolicy = (
         UnstructuredContentPolicy.ALLOW
     )
+    #: Pass the error texts of a failed upstream answer on, each only if it
+    #: matches a closed template. Off, a failed call names only the HTTP
+    #: status (the closed Jira query and create messages excepted).
+    upstream_error_details_enabled: bool = True
+    #: The operator's error template file and its templates, in addition to
+    #: the built-in ones.
+    error_templates_file: Path | None = None
+    error_templates: tuple[ErrorTemplate, ...] = field(default=(), repr=False)
 
     @property
     def enabled(self) -> bool:
@@ -314,6 +334,9 @@ class IdentityPrivacyConfig:
             )
 
         pseudonym_key, keyring_file, keyring = _load_pseudonym_keys(source, mode)
+        templates_file, templates = _load_error_templates(
+            source.get(ERROR_TEMPLATES_FILE_ENV)
+        )
 
         return cls(
             mode=mode,
@@ -337,4 +360,11 @@ class IdentityPrivacyConfig:
                 default=UnstructuredContentPolicy.ALLOW,
                 env_name=UNSTRUCTURED_CONTENT_POLICY_ENV,
             ),
+            upstream_error_details_enabled=_parse_bool(
+                source.get(UPSTREAM_ERROR_DETAILS_ENV),
+                default=True,
+                env_name=UPSTREAM_ERROR_DETAILS_ENV,
+            ),
+            error_templates_file=templates_file,
+            error_templates=templates,
         )

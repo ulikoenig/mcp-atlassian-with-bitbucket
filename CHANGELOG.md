@@ -19,6 +19,24 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- Under identity privacy a failed call names the reason the upstream gave,
+  not only the HTTP status: Jira `errorMessages` and field errors (such as
+  a field a workflow validator requires on a transition), Bitbucket
+  messages, exception names and merge vetoes, Confluence messages. A text
+  is shown only if it matches a closed template; its `{person}` values
+  become aliases or `<redacted>`, its `{value}` values stay only if they
+  name no one new, and a text without template becomes
+  `<withheld: no template>` while field keys and exception names stay. The
+  message ends with the fields as JSON (`upstream_error`), and the server
+  log names them. `MCP_ATLASSIAN_IDENTITY_UPSTREAM_ERROR_DETAILS_ENABLED=false`
+  keeps the status only
+- The closed Jira messages for creating issues, for queries and for tool
+  read-backs are one catalog of templates now, extended by an operator file
+  (`MCP_ATLASSIAN_IDENTITY_ERROR_TEMPLATES_FILE`) for plugin, validator and
+  merge-check messages; an invalid file stops startup. A value in a query
+  error is shown when the caller's own query holds it
+- Atlassian Server/DC user keys of 32 hex digits and UUIDs without braces
+  count as identifiers in upstream error texts
 - `jira_create_issue` returns only `key`, `summary` and `status` unless
   `return_fields` asks for more (`'*all'` for the whole issue), so the
   description sent is not echoed back

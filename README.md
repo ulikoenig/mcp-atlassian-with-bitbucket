@@ -288,6 +288,8 @@ unchanged until the feature is explicitly enabled.
 | `MCP_ATLASSIAN_IDENTITY_SELF_IDENTIFICATION_ENABLED` | `true` | Mark the authenticated caller as `is_current_user: true` / `You` without revealing the raw identity |
 | `MCP_ATLASSIAN_IDENTITY_ALIAS_ROUNDTRIP_ENABLED` | `false` | Allow caller- and tenant-bound pseudonym aliases in supported identity write workflows |
 | `MCP_ATLASSIAN_UNSTRUCTURED_CONTENT_POLICY` | `allow` | `allow` registered raw content or `deny` it entirely |
+| `MCP_ATLASSIAN_IDENTITY_UPSTREAM_ERROR_DETAILS_ENABLED` | `true` | Name the reason a failed upstream call gave, each text only through a closed template; `false` names only the HTTP status |
+| `MCP_ATLASSIAN_IDENTITY_ERROR_TEMPLATES_FILE` | — | JSON file with error templates in addition to the built-in ones (plugin, validator and merge-check messages) |
 
 See [Structured Identity Privacy](docs/identity-privacy.md) for policy syntax,
 Docker and Kubernetes/Helm examples, failure behavior, and scope limitations.
