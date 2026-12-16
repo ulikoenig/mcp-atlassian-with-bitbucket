@@ -1,0 +1,223 @@
+"""People named in free commit text: squash ``Author:`` lines and trailers."""
+
+import json
+from datetime import datetime, timezone
+from typing import Any
+
+import pytest
+
+from mcp_atlassian_with_bitbucket_and_privacy.privacy import (
+    BitbucketIdentityAdapter,
+    IdentityPolicy,
+    IdentityPrivacyConfig,
+    JiraIdentityAdapter,
+    PrivacyMode,
+    ResponseCategory,
+    ToolResponsePolicy,
+    ToolService,
+)
+from mcp_atlassian_with_bitbucket_and_privacy.privacy.git_identity_text import (
+    protect_git_identities,
+)
+from mcp_atlassian_with_bitbucket_and_privacy.privacy.mentions import NEUTRAL_EMAIL
+
+_NOW = datetime(2026, 10, 5, 12, tzinfo=timezone.utc)
+_AUTHOR = "Canary Author"
+_SQUASHED = "Canary Squashed"
+_COAUTHOR = "Canary Coauthor"
+_SIGNER = "Canary Signer"
+_CANARIES = (
+    "canary author",
+    "canary squashed",
+    "canary coauthor",
+    "canary signer",
+    "canary-",
+    "example.test",
+)
+_SQUASH_MESSAGE = (
+    "PROJ-1 Adjust the result\n"
+    "\n"
+    "* commit 'abc':\n"
+    "  PROJ-1 First step\n"
+    "\n"
+    f"  Author: {_AUTHOR} <canary-author@example.test>\n"
+    "\n"
+    "* commit 'def':\n"
+    "  PROJ-1 Second step\n"
+    "\n"
+    f"  Author: {_SQUASHED} <canary-squashed@example.test>\n"
+    "\n"
+    f"Co-authored-by: {_COAUTHOR} <canary-coauthor@example.test>\n"
+    f"signed-off-by: {_SIGNER}\n"
+)
+
+
+def _alias(person: str) -> str:
+    return "pid:test:" + person.replace(" ", "_").replace("@", "_at_").casefold()
+
+
+def _assert_no_canary(value: Any) -> None:
+    serialized = json.dumps(value).casefold()
+    for canary in _CANARIES:
+        assert canary not in serialized
+
+
+def _config(mode: PrivacyMode = PrivacyMode.PSEUDONYMIZE) -> IdentityPrivacyConfig:
+    return IdentityPrivacyConfig(
+        mode=mode,
+        policy=IdentityPolicy.from_mapping({"human_username_max_length": 20}),
+        pseudonym_key=b"k" * 32 if mode is PrivacyMode.PSEUDONYMIZE else None,
+        correlation_domain="test-deployment",
+        rotation_hours=24,
+    )
+
+
+def test_squash_author_lines_and_trailers_become_aliases() -> None:
+    result = protect_git_identities(_SQUASH_MESSAGE, _alias)
+
+    _assert_no_canary(result)
+    assert result.startswith("PROJ-1 Adjust the result\n")
+    assert "  Author: pid:test:canary_author\n" in result
+    assert "  Author: pid:test:canary_squashed\n" in result
+    assert "Co-authored-by: pid:test:canary_coauthor\n" in result
+    assert "signed-off-by: pid:test:canary_signer\n" in result
+    assert "  PROJ-1 Second step\n" in result
+
+
+def test_identity_inside_a_sentence_and_a_loose_address_are_replaced() -> None:
+    text = (
+        "Thanks Canary Author <canary-author@example.test>; "
+        "ask canary-signer@example.test."
+    )
+
+    result = protect_git_identities(text, _alias)
+
+    _assert_no_canary(result)
+    assert result.endswith(f"; ask {NEUTRAL_EMAIL}.")
+
+
+def test_address_only_value_is_derived_from_the_address() -> None:
+    result = protect_git_identities("Reviewed-by: <canary-signer@example.test>", _alias)
+
+    assert result == "Reviewed-by: pid:test:canary-signer_at_example.test"
+
+
+def test_text_without_people_is_unchanged() -> None:
+    text = (
+        "PROJ-2 Use List<String> where a < b > c\n"
+        "See https://git.example/projects/P/repos/r and "
+        "ssh://git@git.example:7999/p/r.git\n"
+        "Author information follows below."
+    )
+
+    assert protect_git_identities(text, _alias) == text
+
+
+def test_already_protected_value_drops_its_address() -> None:
+    result = protect_git_identities(
+        "Author: pid:v1:abc <canary-author@example.test>", _alias
+    )
+
+    assert result == "Author: pid:v1:abc"
+
+
+def _dev_info(message: str) -> dict[str, Any]:
+    return {
+        "issue_key": "PROJ-1",
+        "pullRequests": [],
+        "branches": [],
+        "commits": [
+            {
+                "id": "abc",
+                "message": message,
+                "author": _AUTHOR,
+                "url": "https://git.example/projects/P/repos/r/commits/abc",
+                "repository": "r",
+            }
+        ],
+        "repositories": [],
+    }
+
+
+def _jira_transform(value: Any, mode: PrivacyMode) -> Any:
+    adapter = JiraIdentityAdapter(
+        _config(mode), instance="https://jira.example", clock=lambda: _NOW
+    )
+    return adapter.transform(
+        tool_name="jira_get_issue_development_info",
+        policy=ToolResponsePolicy(
+            service=ToolService.JIRA, category=ResponseCategory.STRUCTURED
+        ),
+        value=value,
+        current_identity=None,
+    )
+
+
+@pytest.mark.parametrize("mode", [PrivacyMode.PSEUDONYMIZE, PrivacyMode.ANONYMIZE])
+def test_jira_dev_info_commit_message_names_no_one(mode: PrivacyMode) -> None:
+    result = _jira_transform(_dev_info(_SQUASH_MESSAGE), mode)
+
+    _assert_no_canary(result)
+    commit = result["commits"][0]
+    assert commit["message"].startswith("PROJ-1 Adjust the result\n")
+
+
+def test_jira_dev_info_author_line_gets_the_alias_of_the_author_field() -> None:
+    result = _jira_transform(_dev_info(_SQUASH_MESSAGE), PrivacyMode.PSEUDONYMIZE)
+
+    commit = result["commits"][0]
+    assert commit["author"].startswith("pid:v1:")
+    assert f"  Author: {commit['author']}\n" in commit["message"]
+
+
+def test_jira_dev_info_known_author_is_replaced_in_running_text() -> None:
+    result = _jira_transform(
+        _dev_info(f"PROJ-1 Pair work with {_AUTHOR}"), PrivacyMode.PSEUDONYMIZE
+    )
+
+    commit = result["commits"][0]
+    assert commit["message"] == f"PROJ-1 Pair work with {commit['author']}"
+
+
+def _bitbucket_transform(value: Any) -> Any:
+    return BitbucketIdentityAdapter(
+        _config(), instance="https://bitbucket.example"
+    ).transform(
+        tool_name="bitbucket_list_commits",
+        policy=ToolResponsePolicy(
+            service=ToolService.BITBUCKET, category=ResponseCategory.STRUCTURED
+        ),
+        value=value,
+        current_identity=None,
+    )
+
+
+def test_bitbucket_commit_message_and_pull_request_text_name_no_one() -> None:
+    value = {
+        "values": [
+            {
+                "id": "abc",
+                "displayId": "abc",
+                "author": {
+                    "name": "human01",
+                    "emailAddress": "canary-author@example.test",
+                    "displayName": _AUTHOR,
+                },
+                "message": _SQUASH_MESSAGE,
+            }
+        ],
+        "pullRequest": {
+            "title": "PROJ-1 Adjust the result",
+            "description": (
+                f"Co-authored-by: {_COAUTHOR} <canary-coauthor@example.test>"
+            ),
+            "comments": [{"text": f"Signed-off-by: {_SIGNER}"}],
+        },
+    }
+
+    result = _bitbucket_transform(value)
+
+    _assert_no_canary(result)
+    assert result["values"][0]["message"].startswith("PROJ-1 Adjust the result\n")
+    assert result["pullRequest"]["title"] == "PROJ-1 Adjust the result"
+    assert result["pullRequest"]["description"].startswith("Co-authored-by: pid:v1:")

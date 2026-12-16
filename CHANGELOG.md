@@ -77,6 +77,15 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Commit messages under identity privacy no longer name people in clear text:
+  the `Author:` lines a squash commit lists for each combined commit,
+  trailers such as `Co-authored-by:`, `Signed-off-by:` or `Reviewed-by:`, a
+  `Name <address>` pair anywhere in the text and the remaining mail addresses.
+  A person becomes the alias of their name, the same one an `author` field of
+  that name gets. This covers `message` in the Jira development-info tools
+  (where the known authors and reviewers are replaced in the text as well) and
+  `message`, `description` and `text` in Bitbucket responses. A name in
+  running text without such a shape stays as it is
 - Compact Bitbucket Server/DC pull requests under identity privacy no longer
   show the login of a personal project owner: the `~login` head of
   `source.repo` and `destination.repo` and the `/users/<login>/` segment of

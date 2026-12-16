@@ -20,6 +20,7 @@ from .classifier import IdentityClassifier
 from .config import IdentityPrivacyConfig
 from .current_user import CurrentIdentity
 from .depth import bound_depth
+from .git_identity_text import protect_git_identities
 from .person_index import PersonIndex, known_person_alias
 from .personal_space import (
     is_personal_space_key,
@@ -101,6 +102,9 @@ _IDENTITY_LIST_FIELDS = frozenset(
 )
 _COMMIT_IDENTITY_FIELDS = frozenset({"author", "committer", "tagger"})
 _TEXT_BODY_KEYS = frozenset({"markup", "html"})
+#: Free text that can name people by git identity or trailer (commit message,
+#: pull-request description, comment); see ``git_identity_text``.
+_FREE_TEXT_KEYS = frozenset({"message", "description", "text"})
 # A whole string of the form ``Name <user@host>`` (a git identity).
 _GIT_IDENTITY = re.compile(r"[^<>]*<[^<>@\s]+@[^<>\s]+>\s*")
 _ENTROPY_KEYS = ("uuid", "account_id", "accountId")
@@ -179,9 +183,50 @@ class BitbucketIdentityAdapter:
         self._collect_personal(value, scrub, current_identity=current_identity)
         if scrub:
             result = self._scrub(result, scrub)
+        result = self._protect_free_text(result, current_identity=current_identity)
         # A clone link carries the caller's login as ``<login>@`` whether or
         # not anything was collected, so the userinfo goes in every response.
         return _strip_url_userinfo(result)
+
+    def _protect_free_text(
+        self,
+        value: Any,
+        *,
+        current_identity: CurrentIdentity | None,
+        field_name: str | None = None,
+    ) -> Any:
+        """Replace git identities in commit messages, descriptions and comments.
+
+        A squash commit lists the authors of the commits it combines, trailers
+        name co-authors; neither need appear in a structured field of the
+        response. Each becomes the alias of its name, like a git author string.
+        """
+        if isinstance(value, str):
+            if field_name not in _FREE_TEXT_KEYS:
+                return value
+            return protect_git_identities(
+                value,
+                lambda person: self._transform_scalar_identity(
+                    person,
+                    current_identity=current_identity,
+                    treat_as_login=False,
+                ),
+            )
+        if isinstance(value, list):
+            return [
+                self._protect_free_text(
+                    item, current_identity=current_identity, field_name=field_name
+                )
+                for item in value
+            ]
+        if isinstance(value, dict):
+            return {
+                key: self._protect_free_text(
+                    item, current_identity=current_identity, field_name=key
+                )
+                for key, item in value.items()
+            }
+        return value
 
     def _walk(
         self,
