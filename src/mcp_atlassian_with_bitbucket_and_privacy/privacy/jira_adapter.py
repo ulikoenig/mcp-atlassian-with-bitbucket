@@ -15,6 +15,7 @@ from .classifier import IdentityClassifier
 from .config import IdentityPrivacyConfig
 from .current_user import CurrentIdentity
 from .depth import bound_depth
+from .git_identity_text import protect_git_identities
 from .mentions import (
     begin_known_emails,
     collect_known_emails,
@@ -94,6 +95,8 @@ _DEVELOPMENT_URL_KEYS = (
     "createPullRequestUrl",
     "repository",
 )
+#: Free text of dev-info items that can name people (see ``git_identity_text``).
+_DEVELOPMENT_TEXT_KEYS = ("message",)
 #: Login segment of a personal repository path: ``/users/<login>`` (Server/DC
 #: and Cloud profile paths) or ``~<login>`` / ``%7E<login>`` (personal project
 #: key). The tilde stays, only the login is replaced.
@@ -853,6 +856,11 @@ class JiraIdentityAdapter:
         identity of the response owns it (the owner of a personal repository
         need not be its author). A path such as ``/users/<x>/`` on a host that
         does not mean a person by it is replaced as well (noise accepted).
+
+        A commit message names people too: a squash commit lists each combined
+        commit with an ``Author:`` line, trailers name co-authors. They become
+        the alias of their name, as the ``author`` field of that name does,
+        and the known authors and reviewers are replaced in the message as well.
         """
         scrub = IdentityScrub()
         self._collect_development_identities(value, scrub)
@@ -896,11 +904,7 @@ class JiraIdentityAdapter:
             result[key] = [
                 (
                     {
-                        name: (
-                            self._scrub_url_text(text, pattern, scrub)
-                            if name in _DEVELOPMENT_URL_KEYS and isinstance(text, str)
-                            else text
-                        )
+                        name: self._rewrite_development_text(name, text, pattern, scrub)
                         for name, text in entry.items()
                     }
                     if isinstance(entry, dict)
@@ -909,6 +913,27 @@ class JiraIdentityAdapter:
                 for entry in item
             ]
         return result
+
+    def _rewrite_development_text(
+        self,
+        name: str,
+        text: Any,
+        pattern: re.Pattern[str] | None,
+        scrub: IdentityScrub,
+    ) -> Any:
+        if not isinstance(text, str):
+            return text
+        if name in _DEVELOPMENT_URL_KEYS:
+            return self._scrub_url_text(text, pattern, scrub)
+        if name in _DEVELOPMENT_TEXT_KEYS:
+            # Shapes first: a known name replaced before would leave its
+            # address behind in ``Author: Name <address>``.
+            return scrub.apply(
+                protect_git_identities(
+                    text, lambda person: self._url_alias(person, as_login=False)
+                )
+            )
+        return text
 
     @staticmethod
     def _known_segment_pattern(scrub: IdentityScrub) -> re.Pattern[str] | None:
