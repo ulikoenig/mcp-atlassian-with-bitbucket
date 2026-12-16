@@ -48,6 +48,11 @@ RUN adduser -D -h /home/app -s /bin/sh app
 WORKDIR /app
 USER app
 
+# Mount point for a volume with the store of upstream error texts without
+# template (MCP_ATLASSIAN_IDENTITY_UNMATCHED_ERROR_STORE); a named volume
+# takes over the owner app from here.
+RUN mkdir -p /home/app/data
+
 COPY --from=uv --chown=app:app /app/.venv /app/.venv
 
 # Place executables in the environment at the front of the path

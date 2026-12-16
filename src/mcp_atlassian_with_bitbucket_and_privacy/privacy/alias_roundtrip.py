@@ -290,6 +290,30 @@ def reset_alias_roundtrip_registry_scope(
     _active_registry.reset(token)
 
 
+# The raw identifiers that aliases resolved to in the current tool call, with
+# the alias each came from. An upstream error can echo such an identifier
+# ("User 'login' cannot be assigned"); the privacy guard puts the alias back.
+_resolved_in_call: ContextVar[dict[str, str] | None] = ContextVar(
+    "mcp_atlassian_with_bitbucket_and_privacy_resolved_aliases",
+    default=None,
+)
+
+
+def begin_resolved_alias_scope() -> Token[dict[str, str] | None]:
+    """Start collecting the aliases resolved during one tool invocation."""
+    return _resolved_in_call.set({})
+
+
+def reset_resolved_alias_scope(token: Token[dict[str, str] | None]) -> None:
+    """Forget the aliases resolved during the finished tool invocation."""
+    _resolved_in_call.reset(token)
+
+
+def resolved_aliases_in_call() -> dict[str, str]:
+    """Return raw identifier -> alias for the aliases this invocation resolved."""
+    return dict(_resolved_in_call.get() or {})
+
+
 def resolve_identity_alias(
     value: str,
     *,
@@ -301,9 +325,13 @@ def resolve_identity_alias(
     registry = _active_registry.get()
     if registry is None:
         return value
-    return registry.resolve(
+    resolved = registry.resolve(
         service=service,
         instance=instance,
         alias=value,
         prefer_local_id=prefer_local_id,
     )
+    collected = _resolved_in_call.get()
+    if collected is not None and resolved != value and is_identity_alias(value):
+        collected[resolved] = value
+    return resolved

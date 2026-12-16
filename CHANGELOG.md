@@ -6,6 +6,22 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+**Templates for upstream errors under identity privacy**
+
+- Upstream error texts without template are recorded protected, with a
+  template proposal, in an SQLite file
+  (`MCP_ATLASSIAN_IDENTITY_UNMATCHED_ERROR_STORE`, 90 days, 5,000 rows,
+  owner-only), else logged once a day; the record never reaches a caller
+- `--error-template-report` prints prompts that derive templates from the
+  record (grouped, aligned, in parts) for a processor approved for personal
+  data, and `--check-error-templates` checks the answer, including that
+  each template matches a recorded text
+- The container image has `/home/app/data` as mount point for the store
+- Built-in templates for observed Jira messages (a missing summary, an
+  invalid component, version, priority, resolution, date or issue type, an
+  issue that does not exist) and the Bitbucket message for a project that
+  does not exist
+
 **Jira without a side channel to the REST API**
 
 - `description_format` (`markdown` default, or `wiki`) on `jira_create_issue`,
@@ -19,6 +35,39 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- **Breaking:** in `pseudonymize` mode `MCP_ATLASSIAN_PSEUDONYM_ROTATION_HOURS`
+  above 24 stops startup, so that no alias reaching a caller stays stable for
+  longer than a day; lower the value to 24 or less
+- Under identity privacy a failed call names the reason the upstream gave,
+  not only the HTTP status: Jira `errorMessages` and field errors (such as
+  a field a workflow validator requires on a transition), Bitbucket
+  messages, exception names and merge vetoes, Confluence messages. A text
+  is shown only if it matches a closed template; its `{person}` values
+  become aliases or `<redacted>`, its `{value}` values stay only if they
+  name no one new, and a text without template becomes
+  `<withheld: no template>` while field keys and exception names stay. The
+  message ends with the fields as JSON (`upstream_error`), and the server
+  log names them. `MCP_ATLASSIAN_IDENTITY_UPSTREAM_ERROR_DETAILS_ENABLED=false`
+  keeps the status only
+- The closed Jira messages for creating issues, for queries and for tool
+  read-backs are one catalog of templates now, extended by an operator file
+  (`MCP_ATLASSIAN_IDENTITY_ERROR_TEMPLATES_FILE`) for plugin, validator and
+  merge-check messages; an invalid file stops startup. A value in a query
+  error is shown when the caller's own query holds it
+- Atlassian Server/DC user keys of 32 hex digits and UUIDs without braces
+  count as identifiers in upstream error texts
+- A Jira failure reported inside a result, such as a partial
+  `jira_update_issue`, names the field key of each reason
+  (`HTTP 400: customfield_10100: ...`), and its texts without template are
+  recorded too
+- `jira_transition_issue` and `jira_update_issue` with an unknown transition
+  name the available transitions under identity privacy as well, as
+  `jira_get_transitions` shows them anyway
+- A person the server protected in a response within the last 24 hours is
+  recognized in an upstream error by display name (both orders), login,
+  mail address or local id and shown as the person's current alias; the
+  index lives in memory only, holds at most 10,000 people and no alias, and
+  a name the caller typed stays as typed
 - `jira_create_issue` returns only `key`, `summary` and `status` unless
   `return_fields` asks for more (`'*all'` for the whole issue), so the
   description sent is not echoed back

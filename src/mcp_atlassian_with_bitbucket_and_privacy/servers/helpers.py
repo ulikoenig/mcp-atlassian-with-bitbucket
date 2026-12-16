@@ -4,6 +4,8 @@ import logging
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+from ..exceptions import IdentityFreeError
+
 logger = logging.getLogger(__name__)
 
 
@@ -51,7 +53,9 @@ def resolve_transition(
         The matching transition ID as a string.
 
     Raises:
-        ValueError: If no transition matches, including the available options.
+        IdentityFreeError: If no transition matches, including the available
+            options. The workflow's transition names and ids name no person,
+            and jira_get_transitions shows them as well.
     """
     transition_list = list(transitions)
 
@@ -77,4 +81,4 @@ def resolve_transition(
     ]
     options = ", ".join(available_options) or "none"
     error_message = f"Transition '{name_or_id}' not found. Available options: {options}"
-    raise ValueError(error_message)
+    raise IdentityFreeError(error_message)

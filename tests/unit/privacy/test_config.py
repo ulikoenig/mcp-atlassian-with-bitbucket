@@ -158,6 +158,24 @@ def test_rotation_hours_are_strictly_validated(value: str) -> None:
         IdentityPrivacyConfig.from_env(env)
 
 
+def test_pseudonymize_mode_refuses_a_rotation_over_a_day() -> None:
+    env = _pseudonym_env()
+    env[ROTATION_HOURS_ENV] = "25"
+    with pytest.raises(ValueError, match="at most 24 in pseudonymize mode"):
+        IdentityPrivacyConfig.from_env(env)
+    env[ROTATION_HOURS_ENV] = "24"
+    assert IdentityPrivacyConfig.from_env(env).rotation_hours == 24
+    env[ROTATION_HOURS_ENV] = "6"
+    assert IdentityPrivacyConfig.from_env(env).rotation_hours == 6
+
+
+def test_anonymize_mode_keeps_its_rotation_range() -> None:
+    config = IdentityPrivacyConfig.from_env(
+        {PRIVACY_MODE_ENV: "anonymize", ROTATION_HOURS_ENV: "48"}
+    )
+    assert config.rotation_hours == 48
+
+
 def test_active_mode_rejects_invalid_boolean() -> None:
     with pytest.raises(ValueError, match=SELF_IDENTIFICATION_ENV):
         IdentityPrivacyConfig.from_env(

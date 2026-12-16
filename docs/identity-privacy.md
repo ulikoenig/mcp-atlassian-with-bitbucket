@@ -54,6 +54,9 @@ MCP_ATLASSIAN_PSEUDONYM_ROTATION_HOURS=24
 MCP_ATLASSIAN_IDENTITY_SELF_IDENTIFICATION_ENABLED=true
 MCP_ATLASSIAN_IDENTITY_ALIAS_ROUNDTRIP_ENABLED=false
 MCP_ATLASSIAN_UNSTRUCTURED_CONTENT_POLICY=allow
+MCP_ATLASSIAN_IDENTITY_UPSTREAM_ERROR_DETAILS_ENABLED=true
+MCP_ATLASSIAN_IDENTITY_ERROR_TEMPLATES_FILE=/run/secrets/error-templates.json
+MCP_ATLASSIAN_IDENTITY_UNMATCHED_ERROR_STORE=/home/app/data/unmatched-errors.sqlite
 ```
 
 `anonymize` mode does not require a key or correlation domain.
@@ -73,10 +76,13 @@ MCP_ATLASSIAN_UNSTRUCTURED_CONTENT_POLICY=allow
 | `MCP_ATLASSIAN_PSEUDONYM_KEYRING_FILE` | none | Versioned JSON keyring; mutually exclusive with direct and single-file keys |
 | `MCP_ATLASSIAN_PSEUDONYM_CORRELATION_SCOPE` | `deployment` | `deployment`, `connector`, or `instance` |
 | `MCP_ATLASSIAN_PSEUDONYM_CORRELATION_DOMAIN` | none | Required when pseudonymizing at deployment scope |
-| `MCP_ATLASSIAN_PSEUDONYM_ROTATION_HOURS` | `24` | Unix-aligned UTC periods from 1 to 8,760 hours |
+| `MCP_ATLASSIAN_PSEUDONYM_ROTATION_HOURS` | `24` | Unix-aligned UTC periods from 1 to 24 hours in `pseudonymize` mode, so that no alias reaching a caller stays stable for longer than a day; a longer period stops startup |
 | `MCP_ATLASSIAN_IDENTITY_SELF_IDENTIFICATION_ENABLED` | `true` | Marks the caller without restoring raw identity data |
 | `MCP_ATLASSIAN_IDENTITY_ALIAS_ROUNDTRIP_ENABLED` | `false` | Resolve caller- and tenant-bound aliases in supported writes; requires `pseudonymize` |
 | `MCP_ATLASSIAN_UNSTRUCTURED_CONTENT_POLICY` | `allow` | `allow` or `deny` explicitly registered raw outputs |
+| `MCP_ATLASSIAN_IDENTITY_UPSTREAM_ERROR_DETAILS_ENABLED` | `true` | Pass the error texts of a failed upstream answer on, each only through a closed template as described in [Upstream Errors](#upstream-errors); `false` names only the HTTP status |
+| `MCP_ATLASSIAN_IDENTITY_ERROR_TEMPLATES_FILE` | none | JSON file with error templates in addition to the built-in ones; an invalid file stops startup |
+| `MCP_ATLASSIAN_IDENTITY_UNMATCHED_ERROR_STORE` | none | SQLite file that records upstream error texts without template, protected, for the operator; none logs them |
 
 Aliases do not include the tool name. At deployment scope, the same exact
 normalized login can therefore receive the same alias across Jira, Confluence,
@@ -393,6 +399,132 @@ owner in the same response; a workspace returned alone is unchanged. Free text
 See [Free-text PII/NER Evaluation](free-text-pii-evaluation.md) for measured
 German/English precision, recall, false positives, resource cost, and the
 decision not to enable general scanning.
+
+## Upstream Errors
+
+When Jira, Bitbucket or Confluence refuses a call, the tool error names
+the HTTP status and the reason the upstream gave, so a caller can fix
+its call: Jira `errorMessages` and field errors (for example a field a
+workflow validator requires on a transition), Bitbucket messages,
+exception names and merge vetoes, Confluence messages. The message ends
+with the same fields as JSON after `upstream_error:`, and the server
+log names them as well.
+
+An upstream text reaches the caller only if it matches a closed
+template: the fixed wording of one product message, with placeholders
+for its variable parts. Its fixed text is shown as it is, and each
+placeholder value is checked:
+
+- `{person}` becomes the alias of an identifier that a caller's alias
+  resolved to in this call; what the caller typed itself stays as typed;
+  a known person (below) becomes that person's current alias; anything
+  else becomes `<redacted>`;
+- `{value}` stays only if it names no one new: an alias, a number, an
+  issue key, a field id, punctuation, or something the caller passed; a
+  known person becomes that person's current alias; anything else
+  becomes `<redacted>`.
+
+What the caller typed stays as typed even when it names a known person:
+showing the alias for it would tell the caller which alias belongs to
+that name.
+
+### Known People
+
+Whenever an adapter protects a person in a response, it records the
+person's display name in both orders ("Max Mustermann" and "Mustermann,
+Max"), login, mail addresses and local id in a person index in memory.
+A placeholder value that equals one of them as a whole is replaced by
+that person's alias, derived again in the current rotation epoch; the
+index keeps no alias. Parts of a name are not recorded, as surnames such
+as Koch or Klein are ordinary words. Names and logins shorter than three
+characters and service accounts shown in clear are not recorded either.
+An entry lives 24 hours after the person was last seen, at most 10,000
+people per process (the least recently seen go first), and nothing is
+written to disk. A name that belongs to two people is recognized as a
+person but resolved to no alias, so it becomes `<redacted>`. The index
+exists only in `pseudonymize` mode.
+
+A text without a template becomes `<withheld: no template>`. Field keys
+of Jira field errors and Bitbucket exception names stay, so the caller
+still learns which field or check failed. Bodies that are not JSON or
+carry none of these fields, and any failure on the way, leave only the
+HTTP status. Set `MCP_ATLASSIAN_IDENTITY_UPSTREAM_ERROR_DETAILS_ENABLED=false`
+to name only the HTTP status; the closed Jira query and create messages
+are still shown then, as before.
+
+### Error Templates
+
+The built-in templates cover core messages of Jira and Bitbucket in
+English and German, each the wording of a message observed with made-up
+values; Confluence messages have no built-in template yet. Messages
+of plugins, workflow validators and merge checks can carry names of a
+company or its fields; they belong in an operator file, set with
+`MCP_ATLASSIAN_IDENTITY_ERROR_TEMPLATES_FILE`:
+
+```json
+{
+  "version": 1,
+  "templates": [
+    {
+      "service": "bitbucket",
+      "template": "Requires {value} approvals from the default reviewers",
+      "hint": "ask a default reviewer for approval"
+    }
+  ]
+}
+```
+
+- `service` is `jira`, `bitbucket` or `confluence`; `hint` is optional
+  and is added to the tool error when the template matches; `target` and
+  `note` are free notes for people.
+- Placeholders are `{person}` and `{value}`; `{{` and `}}` stand for
+  literal braces. Two placeholders in a row are refused, and the fixed
+  text needs a word of three letters.
+- Whitespace runs count as one space and a final period is optional.
+  When several templates match, the one with the most fixed text wins,
+  and on a tie the entry of the file.
+- The fixed text and the hint may not contain an alias, `<redacted>`,
+  `<withheld`, a mail address, an account id or a user key. An invalid
+  file stops startup, like an invalid policy file.
+
+### Texts Without Template
+
+So that a template can be written for a withheld text later, the server
+records it, never in its raw form: the text passes the identity adapter,
+the identifier and quoted-part rules (also for what the caller typed, as
+it varies) and the person index. With
+`MCP_ATLASSIAN_IDENTITY_UNMATCHED_ERROR_STORE` set to a file, for example
+on a volume at `/home/app/data/unmatched-errors.sqlite`, each text is a
+row of an SQLite file (readable by its owner only) with a template
+proposal, service, tool, status, kind, field, exception names, a counter,
+the first and the last occurrence. A text keeps its row for 90 days after
+its last occurrence, the file holds at most 5,000 rows (the oldest go
+first), and at startup rows that a template now matches are deleted. The
+log names each new fingerprint once a day without the text. Without the
+setting the log names the protected text and the proposal instead, once a
+day. Nothing is recorded with
+`MCP_ATLASSIAN_IDENTITY_UPSTREAM_ERROR_DETAILS_ENABLED=false`, and the
+record never reaches a caller.
+
+A recorded text can still hold a name that no rule recognized. Evaluate
+the record only with a processor approved for such data:
+
+```bash
+mcp-atlassian-with-bitbucket-and-privacy --error-template-report > prompts.txt
+mcp-atlassian-with-bitbucket-and-privacy --check-error-templates answer.json
+```
+
+`--error-template-report` reads the store without changing it and prints
+prompts, no model involved: texts with the same proposal are grouped,
+texts that differ in one span only are aligned with `{?}` for the span,
+and each part (`--report-part-size`, 12,000 characters by default) holds
+the instructions and as many groups as fit. The answer is a template
+file. `--check-error-templates` checks it like the server does at startup
+and, with a store, that each template matches at least one recorded text,
+so an invented template is an error; a possible name in fixed text is a
+warning. A person reviews the answer before it goes into the operator
+file, or, for a core product message, into the built-in catalog.
+`--error-store` names a store other than the configured one.
 
 ## Fail-closed Behavior
 

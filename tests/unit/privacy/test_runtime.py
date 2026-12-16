@@ -122,7 +122,7 @@ def test_jira_error_reason_is_the_full_text_outside_identity_privacy() -> None:
     [
         (
             _json({"errorMessages": [], "errors": {"customfield_10005": SCREEN_ERROR}}),
-            f"HTTP 400: {SCREEN_ERROR}",
+            f"HTTP 400: customfield_10005: {SCREEN_ERROR}",
         ),
         (
             _json({"errorMessages": ["The issue type selected is invalid."]}),
@@ -141,11 +141,12 @@ def test_jira_error_reason_is_the_full_text_outside_identity_privacy() -> None:
                     ]
                 }
             ),
-            "HTTP 400: <redacted>",
+            "HTTP 400: Field '<redacted>' cannot be set. It is not on the "
+            "appropriate screen, or unknown.",
         ),
         (
             _json({"errors": {"a": SCREEN_ERROR, "b": "CANARY-1", "c": "CANARY-2"}}),
-            f"HTTP 400: {SCREEN_ERROR}; <redacted>",
+            f"HTTP 400: a: {SCREEN_ERROR}; b: <redacted>; c: <redacted>",
         ),
         (b"CANARY", "HTTP 400"),
         (_json({}), "HTTP 400"),
@@ -166,5 +167,8 @@ def test_jira_error_reason_finds_the_http_error_behind_a_wrapper() -> None:
     wrapper = ValueError("Failed to update issue CANARY")
     wrapper.__cause__ = http_error
 
-    assert privacy_safe_jira_error_reason(wrapper) == f"HTTP 400: {SCREEN_ERROR}"
+    assert (
+        privacy_safe_jira_error_reason(wrapper)
+        == f"HTTP 400: customfield_10005: {SCREEN_ERROR}"
+    )
     assert privacy_safe_jira_error_reason(ValueError("CANARY")) == "ValueError"

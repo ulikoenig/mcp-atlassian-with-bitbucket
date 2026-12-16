@@ -18,6 +18,7 @@ from .mentions import (
     mask_response_emails,
     reset_known_emails,
 )
+from .person_index import PersonIndex, known_person_alias
 from .personal_space import (
     PERSONAL_SPACE_KEY_PLACEHOLDER,
     PERSONAL_SPACE_NAME_PLACEHOLDER,
@@ -213,6 +214,7 @@ class ConfluenceIdentityAdapter:
         instance: str | None = None,
         clock: Callable[[], datetime] | None = None,
         alias_roundtrip_registry: AliasRoundtripRegistry | None = None,
+        person_index: PersonIndex | None = None,
     ) -> None:
         self._config = config
         self._instance = (
@@ -221,6 +223,7 @@ class ConfluenceIdentityAdapter:
         self._classifier = IdentityClassifier(config.policy)
         self._resolver = CanonicalIdentityResolver(config.correlation_scope)
         self._alias_roundtrip_registry = alias_roundtrip_registry
+        self._person_index = person_index
         self._pseudonymizer = (
             Pseudonymizer.from_config(config, clock=clock)
             if config.mode is PrivacyMode.PSEUDONYMIZE
@@ -554,6 +557,12 @@ class ConfluenceIdentityAdapter:
             local_id=local_id,
             identity_class=identity_class,
         )
+        self._observe_person(
+            value,
+            login=login,
+            local_id=local_id,
+            protected_identifier=protected_identifier,
+        )
         label = (
             "You"
             if is_current
@@ -648,6 +657,58 @@ class ConfluenceIdentityAdapter:
             identity_class=identity_class,
         )
         return None if alias.startswith("anon:") else alias
+
+    def person_alias(self, text: str) -> str | None:
+        """Return the current alias of a person a whole text names, or None."""
+        return known_person_alias(
+            self._person_index,
+            ToolService.CONFLUENCE.value,
+            self._instance,
+            text,
+            self._alias_of_person,
+        )
+
+    def replace_known_persons(self, text: str, *, unresolved: str) -> str:
+        """Replace each known person a text names by the person's alias."""
+        if self._person_index is None:
+            return text
+        return self._person_index.replace(
+            ToolService.CONFLUENCE.value,
+            self._instance,
+            text,
+            self._alias_of_person,
+            unresolved=unresolved,
+        )
+
+    def _alias_of_person(self, login: str | None, local_id: str | None) -> str | None:
+        alias = self._protected_identifier(
+            login=login,
+            local_id=local_id,
+            identity_class=self._classifier.classify(login),
+        )
+        return alias if alias.startswith("pid:") else None
+
+    def _observe_person(
+        self,
+        value: dict[str, Any],
+        *,
+        login: str | None,
+        local_id: str | None,
+        protected_identifier: str,
+    ) -> None:
+        """Record a protected person for the recognition of names in errors."""
+        if self._person_index is None or not protected_identifier.startswith("pid:"):
+            return
+        self._person_index.observe(
+            ToolService.CONFLUENCE.value,
+            self._instance,
+            login=login,
+            local_id=local_id,
+            display_names=[
+                value.get(key) for key in (*_DISPLAY_KEYS, *_PUBLIC_NAME_KEYS)
+            ],
+            emails=[value.get(key) for key in _EMAIL_KEYS],
+        )
 
     def _protected_identifier(
         self,

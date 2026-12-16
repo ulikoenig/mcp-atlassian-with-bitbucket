@@ -221,3 +221,8 @@ def test_sensitive_master_key_is_not_in_repr() -> None:
     )
 
     assert "sensitive-master-key" not in repr(pseudonymizer)
+
+
+def test_a_rotation_over_a_day_is_refused() -> None:
+    with pytest.raises(ValueError, match="at most 24 in pseudonymize mode"):
+        Pseudonymizer.from_config(_config(rotation_hours=25))

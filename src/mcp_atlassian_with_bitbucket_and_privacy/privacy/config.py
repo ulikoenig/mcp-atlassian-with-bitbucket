@@ -13,6 +13,7 @@ from enum import Enum
 from pathlib import Path
 from typing import TypeVar
 
+from .error_templates import ErrorTemplate, load_template_file
 from .keyring import PseudonymKeyring, PseudonymKeyVersion
 from .policy import IdentityPolicy
 from .types import CorrelationScope, PrivacyMode, UnstructuredContentPolicy
@@ -28,10 +29,15 @@ ROTATION_HOURS_ENV = "MCP_ATLASSIAN_PSEUDONYM_ROTATION_HOURS"
 SELF_IDENTIFICATION_ENV = "MCP_ATLASSIAN_IDENTITY_SELF_IDENTIFICATION_ENABLED"
 UNSTRUCTURED_CONTENT_POLICY_ENV = "MCP_ATLASSIAN_UNSTRUCTURED_CONTENT_POLICY"
 ALIAS_ROUNDTRIP_ENV = "MCP_ATLASSIAN_IDENTITY_ALIAS_ROUNDTRIP_ENABLED"
+UPSTREAM_ERROR_DETAILS_ENV = "MCP_ATLASSIAN_IDENTITY_UPSTREAM_ERROR_DETAILS_ENABLED"
+ERROR_TEMPLATES_FILE_ENV = "MCP_ATLASSIAN_IDENTITY_ERROR_TEMPLATES_FILE"
+UNMATCHED_ERROR_STORE_ENV = "MCP_ATLASSIAN_IDENTITY_UNMATCHED_ERROR_STORE"
 
 DEFAULT_ROTATION_HOURS = 24
 MINIMUM_PSEUDONYM_KEY_BYTES = 32
 MAXIMUM_ROTATION_HOURS = 24 * 365
+#: An alias that reaches a caller must not stay stable for longer than a day.
+MAXIMUM_PSEUDONYM_ROTATION_HOURS = 24
 MAXIMUM_PREVIOUS_PSEUDONYM_KEYS = 4
 _KEY_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,32}$")
 
@@ -80,6 +86,24 @@ def _parse_rotation_hours(raw: str | None) -> int:
     return value
 
 
+def check_pseudonym_rotation(mode: PrivacyMode, rotation_hours: int) -> None:
+    """Refuse a rotation period over a day in pseudonymize mode.
+
+    Raises:
+        ValueError: If an alias would stay stable for longer than a day.
+    """
+    if (
+        mode is PrivacyMode.PSEUDONYMIZE
+        and rotation_hours > MAXIMUM_PSEUDONYM_ROTATION_HOURS
+    ):
+        message = (
+            f"{ROTATION_HOURS_ENV} must be at most "
+            f"{MAXIMUM_PSEUDONYM_ROTATION_HOURS} in pseudonymize mode: no alias "
+            "that reaches a caller may stay stable for longer than a day"
+        )
+        raise ValueError(message)
+
+
 def _load_policy(raw_path: str | None) -> tuple[Path | None, IdentityPolicy]:
     if raw_path is None or not raw_path.strip():
         return None, IdentityPolicy()
@@ -99,6 +123,21 @@ def _load_policy(raw_path: str | None) -> tuple[Path | None, IdentityPolicy]:
     if not isinstance(parsed, dict):
         raise ValueError("Identity policy file must contain a JSON object")
     return policy_path, IdentityPolicy.from_mapping(parsed)
+
+
+def _optional_path(raw_path: str | None) -> Path | None:
+    if raw_path is None or not raw_path.strip():
+        return None
+    return Path(raw_path).expanduser()
+
+
+def _load_error_templates(
+    raw_path: str | None,
+) -> tuple[Path | None, tuple[ErrorTemplate, ...]]:
+    if raw_path is None or not raw_path.strip():
+        return None, ()
+    path = Path(raw_path).expanduser()
+    return path, load_template_file(path)
 
 
 def _decode_pseudonym_key(encoded: str, source_name: str) -> bytes:
@@ -248,6 +287,17 @@ class IdentityPrivacyConfig:
     unstructured_content_policy: UnstructuredContentPolicy = (
         UnstructuredContentPolicy.ALLOW
     )
+    #: Pass the error texts of a failed upstream answer on, each only if it
+    #: matches a closed template. Off, a failed call names only the HTTP
+    #: status (the closed Jira query and create messages excepted).
+    upstream_error_details_enabled: bool = True
+    #: The operator's error template file and its templates, in addition to
+    #: the built-in ones.
+    error_templates_file: Path | None = None
+    error_templates: tuple[ErrorTemplate, ...] = field(default=(), repr=False)
+    #: SQLite file that records upstream error texts without template for the
+    #: operator; none logs them instead.
+    unmatched_error_store: Path | None = None
 
     @property
     def enabled(self) -> bool:
@@ -314,6 +364,11 @@ class IdentityPrivacyConfig:
             )
 
         pseudonym_key, keyring_file, keyring = _load_pseudonym_keys(source, mode)
+        rotation_hours = _parse_rotation_hours(source.get(ROTATION_HOURS_ENV))
+        check_pseudonym_rotation(mode, rotation_hours)
+        templates_file, templates = _load_error_templates(
+            source.get(ERROR_TEMPLATES_FILE_ENV)
+        )
 
         return cls(
             mode=mode,
@@ -324,7 +379,7 @@ class IdentityPrivacyConfig:
             pseudonym_keyring=keyring,
             correlation_scope=correlation_scope,
             correlation_domain=correlation_domain,
-            rotation_hours=_parse_rotation_hours(source.get(ROTATION_HOURS_ENV)),
+            rotation_hours=rotation_hours,
             self_identification_enabled=_parse_bool(
                 source.get(SELF_IDENTIFICATION_ENV),
                 default=True,
@@ -337,4 +392,12 @@ class IdentityPrivacyConfig:
                 default=UnstructuredContentPolicy.ALLOW,
                 env_name=UNSTRUCTURED_CONTENT_POLICY_ENV,
             ),
+            upstream_error_details_enabled=_parse_bool(
+                source.get(UPSTREAM_ERROR_DETAILS_ENV),
+                default=True,
+                env_name=UPSTREAM_ERROR_DETAILS_ENV,
+            ),
+            error_templates_file=templates_file,
+            error_templates=templates,
+            unmatched_error_store=_optional_path(source.get(UNMATCHED_ERROR_STORE_ENV)),
         )

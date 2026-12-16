@@ -26,9 +26,12 @@ from .alias_roundtrip import (
     AliasRoundtripRegistry,
     begin_alias_caller_scope,
     begin_alias_roundtrip_registry_scope,
+    begin_resolved_alias_scope,
     record_alias_caller,
     reset_alias_caller_scope,
     reset_alias_roundtrip_registry_scope,
+    reset_resolved_alias_scope,
+    resolved_aliases_in_call,
 )
 from .config import IdentityPrivacyConfig
 from .current_user import (
@@ -38,6 +41,14 @@ from .current_user import (
     reset_current_identity_scope,
 )
 from .depth import DEPTH_WITHHELD, bound_depth
+from .error_templates import (
+    ErrorTemplateCatalog,
+    active_error_template_catalog,
+    begin_error_template_scope,
+    default_catalog,
+    reset_error_template_scope,
+)
+from .person_index import PersonIndex
 from .registry import (
     ResponseCategory,
     ToolResponsePolicy,
@@ -46,8 +57,6 @@ from .registry import (
     get_tool_response_policy,
 )
 from .runtime import (
-    JIRA_INVALID_ISSUE_TYPE_MESSAGES,
-    JIRA_SCREEN_ERROR,
     begin_identity_privacy_runtime,
     begin_mention_alias_resolver,
     error_details_redacted,
@@ -59,13 +68,52 @@ from .transformer import (
     IdentityResponseTransformer,
     PrivacyTransformationError,
 )
-from .types import UnstructuredContentPolicy
+from .types import PrivacyMode, UnstructuredContentPolicy
+from .unmatched_errors import (
+    UnmatchedErrorRecorder,
+    UnmatchedRecord,
+    open_unmatched_error_store,
+)
+from .upstream_errors import (
+    REDACTED,
+    SlotGuard,
+    UnmatchedText,
+    begin_unmatched_scope,
+    error_fields,
+    protect_error_texts,
+    render_error_fields,
+    reset_unmatched_scope,
+    summary,
+    take_unmatched,
+)
 
 logger = logging.getLogger(
     "mcp-atlassian-with-bitbucket-and-privacy.privacy.middleware"
 )
 
 _StructuredKind = Literal["dict", "wrap", "wrap_json_string"]
+
+
+@dataclass(frozen=True, slots=True)
+class _UpstreamError:
+    """The error fields of a failed upstream answer, as the caller may see them."""
+
+    status: int
+    status_text: str
+    line: str
+    rendered: str
+    hints: tuple[str, ...] = ()
+
+    def text(self, hint: str = "") -> str:
+        """Return the status, the summary, a hint if any, and the fields as JSON."""
+        head = f"{self.status_text}: {self.line}"
+        if hint:
+            head = f"{head} Hint: {hint}"
+        return f"{head}\nupstream_error: {self.rendered}"
+
+    def hint_text(self) -> str:
+        """Return the hints of the matched templates as one text."""
+        return "; ".join(self.hints)
 
 
 def _error_chain(exc: BaseException) -> list[BaseException]:
@@ -126,6 +174,14 @@ def _upstream_status_detail(exc: Exception) -> str | None:
     return f"{text} {stage}" if stage else text
 
 
+def _status_phrase(status: int) -> str:
+    """Return the reason phrase of an HTTP status, or nothing if unknown."""
+    try:
+        return HTTPStatus(status).phrase
+    except ValueError:
+        return ""
+
+
 # Pydantic messages of these types can quote the value a validator rejected.
 _VALUE_ECHOING_ERRORS = frozenset({"value_error", "assertion_error"})
 
@@ -144,26 +200,36 @@ def _validation_detail(exc: Exception) -> str | None:
     return "invalid arguments: " + "; ".join(parts) if parts else None
 
 
-def _failure_message(tool_name: str, exc: Exception) -> str:
+def _failure_message(
+    tool_name: str,
+    exc: Exception,
+    upstream: _UpstreamError | None = None,
+    *,
+    caller_values: tuple[object, ...] = (),
+) -> str:
     """Say why a tool failed while identity privacy is active, naming no person.
 
-    In order: an identity-free error (an allowlist denial included), a closed
-    Jira create template, the invalid tool arguments, a Jira query error, and
-    else the upstream HTTP status. Without any of these only the failure is
-    reported.
+    In order: an identity-free error (an allowlist denial included), a Jira
+    create error, the invalid tool arguments, a Jira query error, the error
+    texts of the upstream answer that match a template, and else the upstream
+    HTTP status. Without any of these only the failure is reported.
     """
     safe_error = _identity_free_error(exc)
     if safe_error is not None:
         return f"Tool '{tool_name}' failed: {safe_error}"
-    detail = (
-        _jira_create_validation_detail(exc)
-        if tool_name == "jira_create_issue"
-        else None
-    )
+    detail = None
+    if tool_name == "jira_create_issue":
+        if upstream is not None:
+            default = "check jira_get_create_fields" if upstream.status == 400 else ""
+            detail = upstream.text(upstream.hint_text() or default)
+        else:
+            detail = _jira_create_validation_detail(exc)
     if detail is None:
         detail = _validation_detail(exc)
     if detail is None and tool_name == "jira_search":
-        detail = _jira_query_error_detail(exc)
+        detail = _jira_query_error_detail(exc, caller_values=caller_values)
+    if detail is None and upstream is not None:
+        detail = upstream.text(upstream.hint_text())
     if detail is None:
         status = _upstream_status_detail(exc)
         if status is not None:
@@ -203,16 +269,19 @@ def _error_hint(exc: Exception) -> str:
     return ""
 
 
-def _jira_create_validation_detail(exc: Exception) -> str | None:
-    """Expose only closed, identity-free Jira 400 templates, never arbitrary text."""
+def _jira_messages(exc: Exception, *, status: int | None = None) -> list[object] | None:
+    """Return the Jira ``errorMessages`` and field errors of the failed answer.
+
+    None if the chain holds no HTTP answer (of ``status``, if given) with a
+    JSON object of the Jira error shape.
+    """
     for error in _error_chain(exc):
-        if not isinstance(error, HTTPError):
+        if not isinstance(error, HTTPError) or error.response is None:
             continue
-        response = error.response
-        if response is None or response.status_code != 400:
+        if status is not None and error.response.status_code != status:
             continue
         try:
-            payload = response.json()
+            payload = error.response.json()
         except ValueError:
             return None
         if not isinstance(payload, dict):
@@ -221,115 +290,91 @@ def _jira_create_validation_detail(exc: Exception) -> str | None:
         fields = payload.get("errors", {})
         if not isinstance(messages, list) or not isinstance(fields, dict):
             return None
-        safe_messages: list[str] = []
-        hints: list[str] = []
-        for message in [*messages, *fields.values()]:
-            if isinstance(message, str) and message in JIRA_INVALID_ISSUE_TYPE_MESSAGES:
-                safe_messages.append(message)
-                hints.append(
-                    "issue type name not accepted; pass the id from "
-                    "jira_get_project_issue_types"
-                )
-            elif isinstance(message, str) and JIRA_SCREEN_ERROR.fullmatch(message):
-                safe_messages.append(message)
-                hints.append("field not on create screen; check jira_get_create_fields")
-            else:
-                safe_messages.append("<redacted>")
-        if not safe_messages:
-            return None
-        detail = "; ".join(dict.fromkeys(safe_messages))
-        hint = "; ".join(dict.fromkeys(hints)) or "check jira_get_create_fields"
-        return f"HTTPError (HTTP 400): {detail} Hint: {hint}"
+        return [*messages, *fields.values()]
     return None
 
 
-# Jira JQL errors that name only a field or function, never a person. Other
-# messages can echo identities from the query and stay redacted.
-_JQL_SAFE_ERRORS = (
-    re.compile(
-        r"Field '[^'\n]{1,80}' does not exist or you do not have permission"
-        r" to view it\.?"
-    ),
-    re.compile(r"Feld '[^'\n]{1,80}' existiert nicht\.?"),
-    re.compile(
-        r"The function '[^'\n]{1,80}' (?:could not be found|does not exist)"
-        r"[^\n]{0,80}"
-    ),
-    re.compile(r"JQL-Funktion '[^'\n]{1,80}' kann nicht gefunden werden\.?"),
-    re.compile(
-        r"The operator '[^'\n]{1,20}' is not supported by the '[^'\n]{1,80}' field\."
-    ),
-    re.compile(
-        r"Der Operator '[^'\n]{1,20}' wird nicht von dem '[^'\n]{1,80}' Feld"
-        r" unterst\u00fctzt\."
-    ),
-)
-# "Value does not exist" echoes a value of the query. In a person field that
-# can be the login an alias was resolved to, so the value is shown only for
-# fields that never hold a person.
-_JQL_VALUE_ERRORS = (
-    re.compile(
-        r"The value '(?P<value>[^'\n]{1,200})' does not exist for the field"
-        r" '(?P<field>[^'\n]{1,80})'\."
-    ),
-    re.compile(
-        r"Der Wert '(?P<value>[^'\n]{1,200})' existiert nicht f\u00fcr das Feld"
-        r" '(?P<field>[^'\n]{1,80})'\."
-    ),
-)
-_JQL_VALUE_FIELDS = frozenset(
-    {
-        "affectedversion",
-        "component",
-        "fixversion",
-        "issuekey",
-        "issuetype",
-        "key",
-        "labels",
-        "parent",
-        "priority",
-        "project",
-        "resolution",
-        "sprint",
-        "status",
-        "statuscategory",
-        "type",
-    }
-)
-# Syntax errors quote pieces of the query, which can hold a resolved login;
-# the quoted pieces are withheld, the fixed text and position are shown.
+def _jira_create_validation_detail(exc: Exception) -> str | None:
+    """Show the Jira create 400 messages that match a template, nothing else.
+
+    Used when the upstream error fields are not passed on: a message without
+    a template is shown as ``<redacted>``.
+    """
+    messages = _jira_messages(exc, status=400)
+    if not messages:
+        return None
+    catalog = active_error_template_catalog()
+    guard = SlotGuard()
+    shown: list[str] = []
+    hints: list[str] = []
+    for message in messages:
+        match = catalog.match("jira", message) if isinstance(message, str) else None
+        if match is None:
+            shown.append(REDACTED)
+            continue
+        shown.append(match.render(guard))
+        if match.template.hint:
+            hints.append(match.template.hint)
+    if all(text == REDACTED for text in shown):
+        return None
+    detail = "; ".join(dict.fromkeys(shown))
+    hint = "; ".join(dict.fromkeys(hints)) or "check jira_get_create_fields"
+    return f"HTTPError (HTTP 400): {detail} Hint: {hint}"
+
+
+# A JQL syntax error and the English "function not found" error end in text of
+# their own, so no closed template fits them: the fixed beginning is shown, and
+# the quoted pieces of a syntax error, which can hold a login, are withheld.
 _JQL_SYNTAX_ERROR = re.compile(
     r"(?P<prefix>Error in the JQL Query|Fehler in der JQL-Abfrage): (?P<rest>[^\n]{1,300})"
+)
+_JQL_FUNCTION_ERROR = re.compile(
+    r"The function '[^'\n]{1,80}' (?:could not be found|does not exist)[^\n]{0,80}"
 )
 _QUOTED = re.compile(r"'[^'\n]*'|\"[^\"\n]*\"")
 
 
-def _safe_jql_message(message: object) -> str:
+def _handled_by_jql_rule(service: ToolService, text: str) -> bool:
+    """Return whether a code rule for JQL errors covers a text already."""
+    stripped = text.strip()
+    return service is ToolService.JIRA and bool(
+        _JQL_SYNTAX_ERROR.fullmatch(stripped) or _JQL_FUNCTION_ERROR.fullmatch(stripped)
+    )
+
+
+def _safe_jql_message(
+    message: object,
+    *,
+    guard: SlotGuard,
+    catalog: ErrorTemplateCatalog,
+) -> str:
     """Return a JQL error message that names no person, else ``<redacted>``."""
     if not isinstance(message, str):
-        return "<redacted>"
+        return REDACTED
     text = message.strip()
-    if any(pattern.fullmatch(text) for pattern in _JQL_SAFE_ERRORS):
+    match = catalog.match("jira", text)
+    if match is not None:
+        return match.render(guard)
+    if _JQL_FUNCTION_ERROR.fullmatch(text):
         return text
-    for pattern in _JQL_VALUE_ERRORS:
-        match = pattern.fullmatch(text)
-        if match:
-            if match.group("field").strip().lower() in _JQL_VALUE_FIELDS:
-                return text
-            start, end = match.span("value")
-            return f"{text[:start]}<redacted>{text[end:]}"
-    match = _JQL_SYNTAX_ERROR.fullmatch(text)
-    if match:
-        rest = _QUOTED.sub("'<redacted>'", match.group("rest"))
-        return f"{match.group('prefix')}: {rest}"
-    return "<redacted>"
+    found = _JQL_SYNTAX_ERROR.fullmatch(text)
+    if found:
+        rest = _QUOTED.sub(f"'{REDACTED}'", found.group("rest"))
+        return f"{found.group('prefix')}: {rest}"
+    return REDACTED
 
 
-def _jira_query_error_detail(exc: Exception) -> str | None:
+def _jira_query_error_detail(
+    exc: Exception,
+    *,
+    caller_values: tuple[object, ...] = (),
+    catalog: ErrorTemplateCatalog | None = None,
+) -> str | None:
     """Say why Jira refused a search, without echoing identity-bearing text.
 
-    Returns the HTTP status and, for closed identity-free JQL error templates,
-    the message; any other message is shown as ``<redacted>``. Without this the
+    Returns the HTTP status and each message that matches a template, its
+    values checked like any placeholder (the caller's own query may be
+    echoed); any other message is shown as ``<redacted>``. Without this the
     caller only sees that "identity privacy was enabled" and cannot tell a bad
     query from a privacy block.
     """
@@ -345,7 +390,14 @@ def _jira_query_error_detail(exc: Exception) -> str | None:
         if isinstance(payload, dict):
             messages = payload.get("errorMessages", [])
             if isinstance(messages, list):
-                shown.extend(_safe_jql_message(message) for message in messages[:3])
+                guard = SlotGuard(
+                    caller_values=caller_values, resolved=resolved_aliases_in_call()
+                )
+                templates = catalog or active_error_template_catalog()
+                shown.extend(
+                    _safe_jql_message(message, guard=guard, catalog=templates)
+                    for message in messages[:3]
+                )
         suffix = f": {'; '.join(dict.fromkeys(shown))}" if shown else ""
         return f"Jira rejected the query (HTTP {status}){suffix}"
     return None
@@ -409,6 +461,8 @@ class PrivacyFilterMiddleware(Middleware):
         transformer: IdentityResponseTransformer,
         current_identity_resolver: CurrentIdentityResolver | None = None,
         alias_roundtrip_registry: AliasRoundtripRegistry | None = None,
+        error_templates: ErrorTemplateCatalog | None = None,
+        unmatched_recorder: UnmatchedErrorRecorder | None = None,
     ) -> None:
         self._config = config
         self._transformer = transformer
@@ -416,6 +470,10 @@ class PrivacyFilterMiddleware(Middleware):
             current_identity_resolver or CurrentIdentityResolver()
         )
         self._alias_roundtrip_registry = alias_roundtrip_registry
+        self._error_templates = error_templates or default_catalog(
+            config.error_templates
+        )
+        self._unmatched = unmatched_recorder or UnmatchedErrorRecorder(None)
 
     async def on_call_tool(
         self,
@@ -431,8 +489,12 @@ class PrivacyFilterMiddleware(Middleware):
         alias_registry_scope = begin_alias_roundtrip_registry_scope(
             self._alias_roundtrip_registry
         )
+        resolved_alias_scope = begin_resolved_alias_scope()
+        unmatched_scope = begin_unmatched_scope()
+        template_scope = begin_error_template_scope(self._error_templates)
         tool_name = context.message.name
         completed = False
+        policy: ToolResponsePolicy | None = None
         try:
             policy = get_tool_response_policy(tool_name)
             _record_request_alias_caller(policy.service)
@@ -447,7 +509,18 @@ class PrivacyFilterMiddleware(Middleware):
                     detail,
                     exc_info=not error_details_redacted(),
                 )
-                message = _failure_message(tool_name, exc)
+                upstream = self._upstream_error(
+                    tool_name,
+                    policy,
+                    exc,
+                    context.message.arguments,
+                )
+                message = _failure_message(
+                    tool_name,
+                    exc,
+                    upstream,
+                    caller_values=(context.message.arguments or {},),
+                )
                 hint = _error_hint(exc)
                 if hint:
                     message = f"{message}. {hint}"
@@ -489,11 +562,156 @@ class PrivacyFilterMiddleware(Middleware):
             )
             raise ToolError(_blocked_message(tool_name, completed)) from exc
         finally:
+            self._record_pending(tool_name, policy)
+            reset_unmatched_scope(unmatched_scope)
+            reset_error_template_scope(template_scope)
+            reset_resolved_alias_scope(resolved_alias_scope)
             reset_alias_roundtrip_registry_scope(alias_registry_scope)
             reset_alias_caller_scope(alias_caller_scope)
             reset_current_identity_scope(identity_scope)
             reset_mention_alias_resolver(mention_resolver)
             reset_identity_privacy_runtime(privacy_runtime)
+
+    def _upstream_error(
+        self,
+        tool_name: str,
+        policy: ToolResponsePolicy,
+        exc: Exception,
+        arguments: dict[str, Any] | None,
+    ) -> _UpstreamError | None:
+        """Return the error fields of the failed upstream answer for the caller.
+
+        Each text is shown only if it matches a closed template, its
+        placeholder values checked by ``SlotGuard``; any other text is
+        withheld. Field keys and exception names stay. Anything that goes
+        wrong on the way leaves only the HTTP status.
+        """
+        if not self._config.upstream_error_details_enabled:
+            return None
+        error = _first_in_chain(exc, (HTTPError, httpx.HTTPStatusError))
+        status_text = _upstream_status_detail(exc)
+        status = getattr(getattr(error, "response", None), "status_code", None)
+        if error is None or status_text is None or not isinstance(status, int):
+            return None
+        fields = error_fields(getattr(error, "response", None))
+        if not fields:
+            return None
+        try:
+            guard = SlotGuard(
+                caller_values=[arguments or {}],
+                resolved=resolved_aliases_in_call(),
+                person_alias=lambda text: self._transformer.person_alias(
+                    policy.service, text
+                ),
+            )
+            shown = render_error_fields(
+                fields,
+                service=policy.service.value,
+                catalog=self._error_templates,
+                guard=guard,
+            )
+            line = summary(shown.fields)
+        except Exception as failure:  # noqa: BLE001 - fall back to the status
+            logger.warning(
+                "Upstream error fields of tool %s withheld after %s",
+                tool_name,
+                type(failure).__name__,
+            )
+            return None
+        if not line:
+            return None
+        rendered = json.dumps(
+            {"status": status, "reason": _status_phrase(status), **shown.fields},
+            ensure_ascii=False,
+            sort_keys=True,
+        )
+        logger.error(
+            "Tool %s failed: %s; error fields: %s", tool_name, status_text, rendered
+        )
+        exception = ", ".join(str(name) for name in fields.get("exceptions", []))
+        self._record_unmatched(
+            tool_name,
+            policy,
+            [
+                (item, status, exception)
+                for item in shown.unmatched
+                if not _handled_by_jql_rule(policy.service, item.text)
+            ],
+        )
+        return _UpstreamError(
+            status=status,
+            status_text=status_text,
+            line=line,
+            rendered=rendered,
+            hints=shown.hints,
+        )
+
+    def _record_pending(
+        self, tool_name: str, policy: ToolResponsePolicy | None
+    ) -> None:
+        """Record the texts without template noted during the tool call.
+
+        Tools that report an upstream failure inside a result, such as a
+        partial Jira update, note their texts while they run.
+        """
+        pending = take_unmatched()
+        if pending and policy is not None:
+            self._record_unmatched(
+                tool_name,
+                policy,
+                [(item, status, "") for item, status in pending],
+            )
+
+    def _record_unmatched(
+        self,
+        tool_name: str,
+        policy: ToolResponsePolicy,
+        unmatched: list[tuple[UnmatchedText, int, str]],
+    ) -> None:
+        """Record each text without template, protected, for the operator.
+
+        The text passes the identity adapter, the identifier and quoted-part
+        rules (the caller's input included, as it varies) and the person
+        index. It never reaches the caller; a failure is only logged.
+        """
+        if not unmatched or not self._config.upstream_error_details_enabled:
+            return
+        resolved = resolved_aliases_in_call()
+        try:
+            for item, status, exception in unmatched:
+                transformed = self._transformer.transform(
+                    tool_name=f"{policy.service.value}_upstream_error",
+                    policy=policy,
+                    value={"messages": [item.text]},
+                    current_identity=None,
+                )
+                protected = protect_error_texts(
+                    transformed, resolved=resolved, caller_values=[]
+                )
+                messages = (
+                    protected.get("messages") if isinstance(protected, dict) else None
+                )
+                text = str(messages[0]) if messages else REDACTED
+                text = self._transformer.replace_known_persons(
+                    policy.service, text, unresolved=REDACTED
+                )
+                self._unmatched.record(
+                    UnmatchedRecord(
+                        service=policy.service.value,
+                        tool=tool_name,
+                        status=status,
+                        kind=item.kind,
+                        field=item.field,
+                        exception=exception[:300],
+                        text=text,
+                    )
+                )
+        except Exception as failure:  # noqa: BLE001 - the record is only an aid
+            logger.warning(
+                "Upstream error texts of tool %s not recorded after %s",
+                tool_name,
+                type(failure).__name__,
+            )
 
     def _handle_raw(self, tool_name: str, result: ToolResult) -> ToolResult:
         if self._config.unstructured_content_policy is UnstructuredContentPolicy.ALLOW:
@@ -561,6 +779,8 @@ def install_identity_privacy(
     config: IdentityPrivacyConfig | None = None,
     transformer: IdentityResponseTransformer | None = None,
     alias_roundtrip_registry: AliasRoundtripRegistry | None = None,
+    error_templates: ErrorTemplateCatalog | None = None,
+    unmatched_recorder: UnmatchedErrorRecorder | None = None,
 ) -> bool:
     """Install the final-response guard when privacy mode is enabled.
 
@@ -568,6 +788,11 @@ def install_identity_privacy(
         server: FastMCP server receiving the middleware.
         config: Optional validated configuration. Defaults to environment.
         transformer: Optional service-adapter dispatcher.
+        alias_roundtrip_registry: Optional registry for alias writes.
+        error_templates: Optional template catalog; defaults to the built-in
+            templates and those of the configured file.
+        unmatched_recorder: Optional recorder of error texts without
+            template; defaults to the configured store, else the log.
 
     Returns:
         True when middleware was installed, otherwise False.
@@ -575,6 +800,12 @@ def install_identity_privacy(
     resolved_config = config or IdentityPrivacyConfig.from_env()
     if not resolved_config.enabled:
         return False
+    catalog = error_templates or default_catalog(resolved_config.error_templates)
+    recorder = unmatched_recorder or UnmatchedErrorRecorder(
+        open_unmatched_error_store(resolved_config.unmatched_error_store, catalog)
+        if resolved_config.upstream_error_details_enabled
+        else None
+    )
     resolved_alias_registry = (
         alias_roundtrip_registry
         if alias_roundtrip_registry is not None
@@ -592,9 +823,16 @@ def install_identity_privacy(
                 or IdentityResponseTransformer.from_config(
                     resolved_config,
                     alias_roundtrip_registry=resolved_alias_registry,
+                    person_index=(
+                        PersonIndex()
+                        if resolved_config.mode is PrivacyMode.PSEUDONYMIZE
+                        else None
+                    ),
                 )
             ),
             alias_roundtrip_registry=resolved_alias_registry,
+            error_templates=catalog,
+            unmatched_recorder=recorder,
         )
     )
     return True

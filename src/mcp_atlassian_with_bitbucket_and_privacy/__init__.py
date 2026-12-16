@@ -244,6 +244,32 @@ def _warn_unrestricted_header_urls() -> None:
     help="Run OAuth 2.0 setup wizard for Atlassian Cloud",
 )
 @click.option(
+    "--error-template-report",
+    is_flag=True,
+    help="Print prompts that derive error templates from the recorded upstream "
+    "error texts without template, for a processor approved for personal data, "
+    "then exit",
+)
+@click.option(
+    "--check-error-templates",
+    type=click.Path(dir_okay=False),
+    help="Check an error template file, and that each template matches a "
+    "recorded text, then exit",
+)
+@click.option(
+    "--error-store",
+    type=click.Path(dir_okay=False),
+    help="Store of recorded upstream error texts for the two options above "
+    "(default: MCP_ATLASSIAN_IDENTITY_UNMATCHED_ERROR_STORE)",
+)
+@click.option(
+    "--report-part-size",
+    type=int,
+    default=12_000,
+    show_default=True,
+    help="Maximum characters of one prompt part of --error-template-report",
+)
+@click.option(
     "--transport",
     type=click.Choice(["stdio", "sse", "streamable-http"]),
     default="stdio",
@@ -379,6 +405,10 @@ def main(
     verbose: int,
     env_file: str | None,
     oauth_setup: bool,
+    error_template_report: bool,
+    check_error_templates: str | None,
+    error_store: str | None,
+    report_part_size: int,
     transport: str,
     stateless: bool,
     port: int,
@@ -456,6 +486,18 @@ def main(
             "Attempting to load environment from default .env file if it exists"
         )
         load_dotenv(override=True)
+
+    if error_template_report or check_error_templates:
+        from .privacy.error_template_tools import run_check, run_report
+
+        store = error_store or os.getenv("MCP_ATLASSIAN_IDENTITY_UNMATCHED_ERROR_STORE")
+        code, output = (
+            run_check(check_error_templates, store)
+            if check_error_templates
+            else run_report(store, report_part_size)
+        )
+        click.echo(output, err=code == 2)
+        sys.exit(code)
 
     if oauth_setup:
         logger.info("Starting OAuth 2.0 setup wizard")
