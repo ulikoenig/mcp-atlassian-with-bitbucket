@@ -86,6 +86,59 @@ def test_squash_author_lines_and_trailers_become_aliases() -> None:
     assert "  PROJ-1 Second step\n" in result
 
 
+@pytest.mark.parametrize(
+    "terminator",
+    ["\r\n", "\r", " \t\r\n", " \r"],
+    ids=["crlf", "cr", "blanks-crlf", "blanks-cr"],
+)
+def test_trailers_are_found_for_every_line_terminator(terminator: str) -> None:
+    text = _SQUASH_MESSAGE.replace("\n", terminator)
+
+    result = protect_git_identities(text, _alias)
+
+    _assert_no_canary(result)
+    # Blanks after a trailer value go with it, as they do before "\n".
+    line_end = terminator.lstrip(" \t")
+    assert f"  Author: pid:test:canary_author{line_end}" in result
+    assert f"signed-off-by: pid:test:canary_signer{line_end}" in result
+    assert result.count(line_end) == text.count(line_end)
+
+
+@pytest.mark.parametrize("separator", ["\x0c", "\x85", "\u2028"])
+def test_a_rare_separator_starts_a_trailer_but_never_cuts_a_name(
+    separator: str,
+) -> None:
+    text = f"Fix{separator}Signed-off-by: Jane{separator}Roe\nReviewed-by: jroe"
+
+    result = protect_git_identities(text, _alias)
+
+    assert result == (
+        f"Fix{separator}Signed-off-by: pid:test:jane{separator}roe\n"
+        "Reviewed-by: pid:test:jroe"
+    )
+
+
+def test_trailers_are_found_with_mixed_terminators_and_kept_as_they_were() -> None:
+    text = (
+        "Fix\r\n\r\n"
+        "Reviewed-by: canaryrev\r"
+        "signed-off-by: Canary Signer   \n"
+        "Co-authored-by: Roe, Canary (Dept X) <canary-x@example.test>\r\n"
+        'Acked-by: "Canary Five Word Long Name" <canary-y@example.test>'
+    )
+
+    result = protect_git_identities(text, _alias)
+
+    _assert_no_canary(result)
+    assert result == (
+        "Fix\r\n\r\n"
+        "Reviewed-by: pid:test:canaryrev\r"
+        "signed-off-by: pid:test:canary_signer\n"
+        "Co-authored-by: pid:test:roe,_canary_(dept_x)\r\n"
+        'Acked-by: pid:test:"canary_five_word_long_name"'
+    )
+
+
 def test_identity_inside_a_sentence_and_a_loose_address_are_replaced() -> None:
     text = (
         "Thanks Canary Author <canary-author@example.test>; "
