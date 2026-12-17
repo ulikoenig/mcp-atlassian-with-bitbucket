@@ -16,6 +16,9 @@ from mcp_atlassian_with_bitbucket_and_privacy.privacy import (
     ToolService,
     install_identity_privacy,
 )
+from mcp_atlassian_with_bitbucket_and_privacy.privacy.bitbucket_adapter import (
+    HTML_WITHHELD,
+)
 
 _RAW = "CANARY Tagger <canary-tagger@example.test>"
 
@@ -135,10 +138,18 @@ def test_plain_raw_text_objects_are_kept() -> None:
     value = {
         "message": {"raw": "fix: thing"},
         "content": {"raw": "def f(): pass"},
-        "note": {"raw": "see <a@b> maybe", "markup": "markdown"},
+        "note": {"raw": "see <b> maybe", "markup": "markdown"},
     }
 
     assert _transform(value) == value
+
+
+def test_a_text_body_is_free_text_and_names_no_address() -> None:
+    result = _transform({"note": {"raw": "see <a@b> maybe", "markup": "markdown"}})
+
+    assert result["note"]["markup"] == "markdown"
+    assert "a@b" not in result["note"]["raw"]
+    assert result["note"]["raw"].endswith(" maybe")
 
 
 def test_wrappers_in_lists_are_protected() -> None:
@@ -189,8 +200,9 @@ def test_comment_and_summary_raw_text_is_not_treated_as_identity() -> None:
         }
     )
 
-    assert result["content"] == content
-    assert result["summary"] == content
+    # The raw text stays; its rendered HTML is withheld, not read as identity.
+    assert result["content"] == {**content, "html": HTML_WITHHELD}
+    assert result["summary"] == {**content, "html": HTML_WITHHELD}
     _assert_clean(result["tagger"])
 
 

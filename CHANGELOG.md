@@ -102,6 +102,10 @@ All notable changes to this project will be documented in this file.
   pull-request descriptions and comments are protected under identity privacy
   for every line ending (`\r\n`, a lone `\r`, the other line separators or a
   mix), not only for `\n`; the line endings stay as they were
+- Bitbucket Cloud text bodies (`summary`, `rendered.*`, comment `content`)
+  under identity privacy get the same protection as `message`,
+  `description` and `text`: their `raw` text names no one in a trailer, a
+  `Name <address>` pair or a mail address, and their `html` is withheld
 - Commit messages under identity privacy no longer name people in clear text:
   the `Author:` lines a squash commit lists for each combined commit,
   trailers such as `Co-authored-by:`, `Signed-off-by:` or `Reviewed-by:`, a
