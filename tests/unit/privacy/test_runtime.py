@@ -16,9 +16,24 @@ from mcp_atlassian_with_bitbucket_and_privacy.privacy import (
     privacy_safe_value,
     reset_identity_privacy_runtime,
 )
+from mcp_atlassian_with_bitbucket_and_privacy.privacy.middleware import (
+    _jira_messages,
+)
 from mcp_atlassian_with_bitbucket_and_privacy.privacy.runtime import (
+    _jira_error_messages,
     error_details_redacted,
     privacy_safe_jira_error_reason,
+)
+from mcp_atlassian_with_bitbucket_and_privacy.privacy.upstream_errors import (
+    MAX_BODY_BYTES,
+    MAX_ITEMS,
+    MAX_TEXT,
+    UnmatchedText,
+    begin_unmatched_scope,
+    bounded_error_text,
+    note_unmatched,
+    reset_unmatched_scope,
+    take_unmatched,
 )
 
 
@@ -172,3 +187,79 @@ def test_jira_error_reason_finds_the_http_error_behind_a_wrapper() -> None:
         == f"HTTP 400: customfield_10005: {SCREEN_ERROR}"
     )
     assert privacy_safe_jira_error_reason(ValueError("CANARY")) == "ValueError"
+
+
+def test_an_oversized_jira_message_is_bounded_on_the_read_back_route(
+    privacy_active: None,
+) -> None:
+    """A long message without template is cut before matching and recording."""
+    token = begin_unmatched_scope()
+    try:
+        long_message = "word " * 2_000
+        error = _jira_http_error(400, _json({"errorMessages": [long_message]}))
+        assert privacy_safe_jira_error_reason(error) == "HTTP 400: <redacted>"
+        pending = take_unmatched()
+    finally:
+        reset_unmatched_scope(token)
+    assert len(pending) == 1
+    assert MAX_TEXT - 6 <= len(pending[0][0].text) <= MAX_TEXT
+    assert pending[0][0].text.endswith("…")
+
+
+def test_an_oversized_jira_error_body_is_not_read(privacy_active: None) -> None:
+    token = begin_unmatched_scope()
+    try:
+        body = _json({"errorMessages": ["x" * MAX_BODY_BYTES]})
+        error = _jira_http_error(400, body)
+        assert privacy_safe_jira_error_reason(error) == "HTTP 400"
+        assert take_unmatched() == []
+    finally:
+        reset_unmatched_scope(token)
+
+
+def test_at_most_the_item_limit_of_jira_messages_is_read() -> None:
+    payload = {
+        "errorMessages": [f"message {n}" for n in range(500)],
+        "errors": {f"f{n}": f"text {n}" for n in range(500)},
+    }
+    response = _jira_http_error(400, _json(payload)).response
+    assert len(_jira_error_messages(response)) == 2 * MAX_ITEMS
+
+
+def test_a_noted_text_is_bounded_on_every_route() -> None:
+    token = begin_unmatched_scope()
+    try:
+        note_unmatched(UnmatchedText(kind="message", text="b" * 10_000), 400)
+        (item, status), *_ = take_unmatched()
+    finally:
+        reset_unmatched_scope(token)
+    assert status == 400
+    assert item.text == "…"
+
+
+def test_a_cut_text_drops_the_word_the_cut_runs_through() -> None:
+    """The rest of a cut mail address would escape the identifier rules."""
+    text = "x " * 240 + "max.mustermann@example.com was rejected"
+    cut = bounded_error_text(text)
+    assert cut == "x " * 240 + "…"
+    assert "max" not in cut
+    whole_word = "y" * (MAX_TEXT - 1) + " rest"
+    assert bounded_error_text(whole_word) == "y" * (MAX_TEXT - 1) + "…"
+    assert bounded_error_text("y" * MAX_TEXT + " rest") == "…"
+    assert bounded_error_text("z" * (MAX_TEXT - 2) + "  rest") == (
+        "z" * (MAX_TEXT - 2) + " …"
+    )
+
+
+def test_the_middleware_jira_message_routes_are_bounded() -> None:
+    """Create validation and JQL details read the answer like the main path."""
+    payload = {
+        "errorMessages": ["word " * 200] * 30,
+        "errors": {f"f{n}": "text" for n in range(500)},
+    }
+    messages = _jira_messages(_jira_http_error(400, _json(payload)))
+    assert messages is not None
+    assert len(messages) == 2 * MAX_ITEMS
+    assert all(len(str(message)) <= MAX_TEXT for message in messages)
+    oversized = _json({"errorMessages": ["x" * MAX_BODY_BYTES]})
+    assert _jira_messages(_jira_http_error(400, oversized)) is None

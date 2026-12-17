@@ -47,9 +47,11 @@ Severity = Literal["error", "warning"]
 #: Shapes that identify a person wherever they stand: mail addresses, Atlassian
 #: Cloud account ids (with and without the numeric prefix), Confluence
 #: Server/DC user keys, Jira Server/DC user keys and UUIDs (Bitbucket Cloud
-#: writes them in braces).
+#: writes them in braces). The local part and the domain of a mail address are
+#: bounded to their maximum lengths (64 and 253 characters), so that a long run
+#: of address characters without ``@`` takes linear, not quadratic, time.
 IDENTIFIER_SHAPES = re.compile(
-    r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"
+    r"[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,}"
     r"|(?<![\w-])\d{6}:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}"
     r"-[0-9a-fA-F]{12}(?![\w-])"
     r"|(?<![\w-])[0-9a-f]{24}(?![\w-])"

@@ -75,10 +75,13 @@ from .unmatched_errors import (
     open_unmatched_error_store,
 )
 from .upstream_errors import (
+    MAX_ITEMS,
     REDACTED,
     SlotGuard,
     UnmatchedText,
     begin_unmatched_scope,
+    bounded_error_text,
+    error_body,
     error_fields,
     protect_error_texts,
     render_error_fields,
@@ -273,24 +276,29 @@ def _jira_messages(exc: Exception, *, status: int | None = None) -> list[object]
     """Return the Jira ``errorMessages`` and field errors of the failed answer.
 
     None if the chain holds no HTTP answer (of ``status``, if given) with a
-    JSON object of the Jira error shape.
+    JSON object of the Jira error shape. Like on the main path, an answer
+    larger than ``MAX_BODY_BYTES`` gives None, at most ``MAX_ITEMS`` messages
+    and field errors each are read and each text is cut to ``MAX_TEXT``.
     """
     for error in _error_chain(exc):
         if not isinstance(error, HTTPError) or error.response is None:
             continue
         if status is not None and error.response.status_code != status:
             continue
-        try:
-            payload = error.response.json()
-        except ValueError:
-            return None
+        payload = error_body(error.response)
         if not isinstance(payload, dict):
             return None
         messages = payload.get("errorMessages", [])
         fields = payload.get("errors", {})
         if not isinstance(messages, list) or not isinstance(fields, dict):
             return None
-        return [*messages, *fields.values()]
+        return [
+            bounded_error_text(message) if isinstance(message, str) else message
+            for message in (
+                *messages[:MAX_ITEMS],
+                *list(fields.values())[:MAX_ITEMS],
+            )
+        ]
     return None
 
 
@@ -383,10 +391,8 @@ def _jira_query_error_detail(
             continue
         status = error.response.status_code
         shown: list[str] = []
-        try:
-            payload = error.response.json()
-        except ValueError:
-            payload = None
+        # Bounded like the main path: at most MAX_BODY_BYTES, texts cut.
+        payload = error_body(error.response)
         if isinstance(payload, dict):
             messages = payload.get("errorMessages", [])
             if isinstance(messages, list):
@@ -395,7 +401,13 @@ def _jira_query_error_detail(
                 )
                 templates = catalog or active_error_template_catalog()
                 shown.extend(
-                    _safe_jql_message(message, guard=guard, catalog=templates)
+                    _safe_jql_message(
+                        bounded_error_text(message)
+                        if isinstance(message, str)
+                        else message,
+                        guard=guard,
+                        catalog=templates,
+                    )
                     for message in messages[:3]
                 )
         suffix = f": {'; '.join(dict.fromkeys(shown))}" if shown else ""

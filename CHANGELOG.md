@@ -84,6 +84,15 @@ All notable changes to this project will be documented in this file.
   error text are looked up word sequence by word sequence instead of compiling
   one pattern from the whole index, and a text that is too long, names too
   many keys or needs too many lookups is withheld from the record
+- Jira error reasons of read-back, epic link and partial-update failures, the
+  create validation detail and the JQL error detail read the error answer
+  within the same bounds as the main path (64 KiB body, 20 items, 500
+  characters per text); a larger answer gives only the HTTP status. Every
+  text noted for the operator's record is cut to 500 characters, and a cut
+  text drops the word the cut runs through, so no rest of a mail address
+  escapes the identifier rules. The mail address shape of these rules bounds
+  local part and domain, so a long run of address characters without `@`
+  takes linear instead of quadratic time
 - Commit messages under identity privacy no longer name people in clear text:
   the `Author:` lines a squash commit lists for each combined commit,
   trailers such as `Co-authored-by:`, `Signed-off-by:` or `Reviewed-by:`, a
