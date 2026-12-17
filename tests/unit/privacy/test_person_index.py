@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from typing import Any
 
 import pytest
@@ -19,7 +20,12 @@ from mcp_atlassian_with_bitbucket_and_privacy.privacy.jira_adapter import (
     JiraIdentityAdapter,
 )
 from mcp_atlassian_with_bitbucket_and_privacy.privacy.person_index import (
+    DEFAULT_MAX_KEYS,
     DEFAULT_TTL_SECONDS,
+    MAX_CANDIDATES,
+    MAX_KEY_LENGTH,
+    MAX_KEYS_PER_PERSON,
+    MAX_REPLACE_TEXT_LENGTH,
     PersonIndex,
     known_person_alias,
     name_variants,
@@ -207,6 +213,128 @@ def test_without_index_nobody_is_known() -> None:
     assert known_person_alias(None, "jira", JIRA, "Max Mustermann", _alias) is None
 
 
+# --- Bounds against upstream content ----------------------------------------------
+
+
+def test_a_key_longer_than_the_limit_is_not_recorded() -> None:
+    index = _index()
+    long_name = "Max " + "x" * MAX_KEY_LENGTH
+    _observe(index, "mmuster", long_name, emails=["m" * MAX_KEY_LENGTH + "@x.de"])
+    assert not index.is_person("jira", JIRA, long_name)
+    assert index.lookup("jira", JIRA, "mmuster") == ("mmuster", None)
+
+
+def test_a_person_with_a_login_or_id_longer_than_the_limit_is_not_recorded() -> None:
+    index = _index()
+    _observe(index, "l" * (MAX_KEY_LENGTH + 1), "Max Mustermann")
+    _observe(index, "mmuster", "Erika Muster", local_id="i" * (MAX_KEY_LENGTH + 1))
+    assert len(index) == 0
+    assert not index.is_person("jira", JIRA, "Max Mustermann")
+
+
+def test_the_key_heads_follow_expiry_eviction_and_ambiguity() -> None:
+    clock = _Clock()
+    index = PersonIndex(clock=clock, max_persons=3)
+    for number in range(10):
+        clock.now += 1000
+        _observe(index, f"login{number}", f"Max{number % 4} Muster")
+    clock.now += DEFAULT_TTL_SECONDS - 2500
+    _observe(index, "other", "Erika Muster")
+    expected: dict[Any, Any] = {}
+    for scope, scoped in index._keys.items():
+        for key in scoped:
+            heads = expected.setdefault(scope, {})
+            heads[key[:3]] = heads.get(key[:3], 0) + 1
+    actual = {scope: dict(heads) for scope, heads in index._heads.items() if heads}
+    assert actual == {scope: heads for scope, heads in expected.items() if heads}
+
+
+def test_new_names_of_one_login_do_not_grow_the_index() -> None:
+    index = _index()
+    for number in range(200):
+        _observe(index, "mmuster", f"Name{number:03d} Person")
+    known = sum(
+        index.is_person("jira", JIRA, f"Name{number:03d} Person")
+        for number in range(200)
+    )
+    # The login and the first names are kept, the later names refused.
+    assert index.lookup("jira", JIRA, "mmuster") == ("mmuster", None)
+    assert 0 < known < MAX_KEYS_PER_PERSON
+    assert not index.is_person("jira", JIRA, "Name199 Person")
+
+
+def test_the_key_limit_of_all_scopes_evicts_the_least_recently_seen() -> None:
+    clock = _Clock()
+    index = PersonIndex(clock=clock, max_persons=1000, max_keys=MAX_KEYS_PER_PERSON)
+    clock.now += 1
+    _observe(index, "aaa", "Anna A")
+    clock.now += 1
+    index.observe(
+        "bitbucket",
+        JIRA,
+        login="bbb",
+        local_id=None,
+        display_names=[f"Bert{number} B" for number in range(20)],
+    )
+    assert index.lookup("jira", JIRA, "aaa") is None
+    assert index.lookup("bitbucket", JIRA, "bbb") == ("bbb", None)
+    with pytest.raises(ValueError):
+        PersonIndex(max_keys=MAX_KEYS_PER_PERSON - 1)
+
+
+def test_a_text_longer_than_the_limit_is_withheld() -> None:
+    index = _index()
+    _observe(index, "mmuster", "Max Mustermann")
+    text = "Max Mustermann " + "a" * MAX_REPLACE_TEXT_LENGTH
+    assert index.replace("jira", JIRA, text, _alias, unresolved="<x>") == "<x>"
+
+
+def test_a_text_naming_too_many_keys_is_withheld() -> None:
+    index = PersonIndex(max_persons=1000)
+    names = [f"Pers{number:03d} Name" for number in range(MAX_CANDIDATES + 1)]
+    for number, name in enumerate(names):
+        _observe(index, f"login{number:03d}", name)
+    fits = ", ".join(names[: MAX_CANDIDATES // 2])
+    assert "pid:v1:login000" in index.replace(
+        "jira", JIRA, fits, _alias, unresolved="<x>"
+    )
+    text = ", ".join(names)
+    assert index.replace("jira", JIRA, text, _alias, unresolved="<x>") == "<x>"
+
+
+def test_replacing_takes_bounded_time_with_a_full_index() -> None:
+    """A full index of maximum-length keys does not slow down a failed call."""
+    index = PersonIndex()
+    names = []
+    for number in range(DEFAULT_MAX_KEYS // MAX_KEYS_PER_PERSON):
+        base = f"n{number:05d} " + "x" * (MAX_KEY_LENGTH - 8)
+        names.append(base)
+        index.observe(
+            "jira",
+            JIRA,
+            login=f"login{number:05d}",
+            local_id=None,
+            display_names=[base, *(f"{base[:-2]}{k:02d}" for k in range(20))],
+        )
+    texts = [" ".join(names[k : k + 4])[:500] for k in range(0, 320, 4)]
+    started = time.perf_counter()
+    for text in texts:
+        index.replace("jira", JIRA, text, _alias, unresolved="<x>")
+    elapsed = time.perf_counter() - started
+    assert elapsed < 2.0, f"80 texts took {elapsed:.2f}s"
+
+
+def test_texts_without_a_known_beginning_cost_little() -> None:
+    index = PersonIndex()
+    for number in range(DEFAULT_MAX_KEYS // MAX_KEYS_PER_PERSON):
+        _observe(index, f"login{number:05d}", f"Max{number:05d} Muster")
+    started = time.perf_counter()
+    for _ in range(80):
+        index.replace("jira", JIRA, "!" * 500, _alias, unresolved="<x>")
+    elapsed = time.perf_counter() - started
+    assert elapsed < 0.5, f"80 texts took {elapsed:.2f}s"
+
+
 # --- The adapters record the people they protect --------------------------------
 
 
@@ -330,3 +458,22 @@ def test_the_confluence_adapter_records_an_author() -> None:
     assert alias.startswith("pid:")
     assert adapter.person_alias("Max Mustermann") == alias
     assert index.lookup(ToolService.CONFLUENCE.value, "x", "Max Mustermann") is None
+
+
+def test_a_text_needing_too_many_lookups_is_withheld_quickly() -> None:
+    index = PersonIndex()
+    for number in range(DEFAULT_MAX_KEYS // MAX_KEYS_PER_PERSON):
+        index.observe(
+            "jira",
+            JIRA,
+            login=f"login{number:05d}",
+            local_id=None,
+            display_names=["!" * length for length in range(3, 129, 9)],
+        )
+    started = time.perf_counter()
+    for _ in range(80):
+        assert index.replace("jira", JIRA, "!" * 500, _alias, unresolved="<x>") == (
+            "<x>"
+        )
+    elapsed = time.perf_counter() - started
+    assert elapsed < 0.5, f"80 texts took {elapsed:.2f}s"
