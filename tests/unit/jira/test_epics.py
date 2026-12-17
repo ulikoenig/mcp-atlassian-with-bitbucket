@@ -1694,3 +1694,147 @@ class TestGetEpicSummary:
         assert result["total_children"] == 59
         page_call = epics_mixin._get_epic_issues_result_by_jql.call_args
         assert page_call.args[2] == 50
+
+
+_SPRINT_TYPE = "com.pyxis.greenhopper.jira:gh-sprint"
+
+
+def _metadata(sprint_id: str, *, real_epic_name: bool = False) -> list[dict]:
+    fields = [
+        {"id": "summary", "name": "Summary", "schema": {"system": "summary"}},
+        {
+            "id": sprint_id,
+            "name": "Sprint",
+            "schema": {"type": "array", "custom": _SPRINT_TYPE},
+        },
+    ]
+    if real_epic_name:
+        # The real Epic Name field listed before the Sprint field.
+        fields.insert(
+            0,
+            {
+                "id": "customfield_20000",
+                "name": "Epic Name",
+                "schema": {"custom": "com.pyxis.greenhopper.jira:gh-epic-label"},
+            },
+        )
+    return fields
+
+
+@pytest.mark.parametrize(
+    "sprint_id",
+    [
+        "customfield_10011",
+        "customfield_10004",
+        "customfield_10005",
+        "customfield_10012",
+        "customfield_10013",
+    ],
+)
+@pytest.mark.parametrize(
+    "alias", ["epic_name", "epicName", "epic_color", "epicColor", "epic_colour"]
+)
+def test_epic_alias_never_writes_the_sprint_field(
+    jira_fetcher: JiraFetcher, sprint_id: str, alias: str
+) -> None:
+    """An id guess never selects the Sprint field for an Epic alias."""
+    jira_fetcher.get_fields = MagicMock(  # type: ignore[method-assign]
+        return_value=_metadata(sprint_id)
+    )
+    fields: dict = {}
+    kwargs: dict = {alias: "42"}
+
+    jira_fetcher.prepare_epic_fields(fields, "Epic", kwargs)
+
+    assert sprint_id not in fields
+    assert sprint_id not in kwargs.values()
+
+
+def test_customfield_10011_after_the_real_epic_name_is_not_taken(
+    jira_fetcher: JiraFetcher,
+) -> None:
+    jira_fetcher.get_fields = MagicMock(  # type: ignore[method-assign]
+        return_value=_metadata("customfield_10011", real_epic_name=True)
+    )
+
+    field_ids = jira_fetcher.get_field_ids_to_epic()
+
+    assert field_ids["epic_name"] == "customfield_20000"
+
+
+def test_a_name_matched_epic_field_of_sprint_type_is_left_out(
+    jira_fetcher: JiraFetcher,
+) -> None:
+    jira_fetcher.get_fields = MagicMock(  # type: ignore[method-assign]
+        return_value=_metadata("customfield_30000")
+    )
+    jira_fetcher.get_field_ids_to_epic = MagicMock(  # type: ignore[method-assign]
+        return_value={"epic_name": "customfield_30000"}
+    )
+    kwargs: dict = {"epic_name": "42"}
+    fields: dict = {}
+
+    jira_fetcher.prepare_epic_fields(fields, "Epic", kwargs)
+
+    assert fields == {}
+    assert "customfield_30000" not in kwargs.values()
+
+
+def test_typed_epic_fields_at_the_well_known_ids_are_still_used(
+    jira_fetcher: JiraFetcher,
+) -> None:
+    jira_fetcher.get_fields = MagicMock(  # type: ignore[method-assign]
+        return_value=[
+            {
+                "id": "customfield_10011",
+                "name": "Epic Name",
+                "schema": {"custom": "com.pyxis.greenhopper.jira:gh-epic-label"},
+            },
+            {
+                "id": "customfield_10012",
+                "name": "Epic Colour",
+                "schema": {"custom": "com.pyxis.greenhopper.jira:gh-epic-color"},
+            },
+        ]
+    )
+    kwargs: dict = {"epic_name": "Roadmap", "epic_colour": "blue"}
+
+    jira_fetcher.prepare_epic_fields({}, "Epic", kwargs)
+
+    assert kwargs["__epic_name_field"] == "customfield_10011"
+    assert kwargs["__epic_name_value"] == "Roadmap"
+    assert kwargs["__epic_color_field"] == "customfield_10012"
+    assert kwargs["__epic_color_value"] == "blue"
+
+
+def test_an_epic_alias_never_writes_a_comment_field(
+    jira_fetcher: JiraFetcher,
+) -> None:
+    jira_fetcher.get_fields = MagicMock(  # type: ignore[method-assign]
+        return_value=[
+            {"id": "comment", "name": "Comment", "schema": {"system": "comment"}}
+        ]
+    )
+    jira_fetcher.get_field_ids_to_epic = MagicMock(  # type: ignore[method-assign]
+        return_value={"epic_name": "comment"}
+    )
+    kwargs: dict = {"epic_name": "text"}
+    fields: dict = {}
+
+    jira_fetcher.prepare_epic_fields(fields, "Epic", kwargs)
+
+    assert fields == {}
+    assert "comment" not in kwargs.values()
+
+
+def test_without_readable_metadata_no_id_is_guessed(
+    jira_fetcher: JiraFetcher,
+) -> None:
+    jira_fetcher.get_fields = MagicMock(return_value=[])  # type: ignore[method-assign]
+    kwargs: dict = {"epic_name": "42", "epic_color": "red"}
+    fields: dict = {}
+
+    jira_fetcher.prepare_epic_fields(fields, "Epic", kwargs)
+
+    assert fields == {}
+    assert not any(key.startswith("__epic_") for key in kwargs)
