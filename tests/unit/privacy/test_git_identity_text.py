@@ -1,6 +1,8 @@
 """People named in free commit text: squash ``Author:`` lines and trailers."""
 
 import json
+import time
+from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Any
 
@@ -20,6 +22,8 @@ from mcp_atlassian_with_bitbucket_and_privacy.privacy.bitbucket_adapter import (
     HTML_WITHHELD,
 )
 from mcp_atlassian_with_bitbucket_and_privacy.privacy.git_identity_text import (
+    MAX_TEXT_LENGTH,
+    WITHHELD_TEXT,
     protect_git_identities,
 )
 from mcp_atlassian_with_bitbucket_and_privacy.privacy.mentions import NEUTRAL_EMAIL
@@ -202,6 +206,67 @@ def test_already_protected_value_drops_its_address() -> None:
     )
 
     assert result == "Author: pid:v1:abc"
+
+
+def test_name_of_up_to_four_words_before_an_address_is_replaced() -> None:
+    text = (
+        "Thanks to one two three four <canary-a@example.test>, "
+        "x:Solo <canary-b@example.test> and\nLine <canary-c@example.test>"
+    )
+
+    result = protect_git_identities(text, _alias)
+
+    assert result == (
+        "Thanks to pid:test:one_two_three_four, x:pid:test:solo and\npid:test:line"
+    )
+
+
+def _seconds(text: str) -> float:
+    started = time.perf_counter()
+    protect_git_identities(text, _alias)
+    return time.perf_counter() - started
+
+
+@pytest.mark.parametrize(
+    "make",
+    [
+        lambda n: "a" * n + " <",
+        lambda n: "a" + " " * n + "b <",
+        lambda n: "a" + "\t" * n + "b <c",
+        lambda n: "Author: a" + " " * n + "b\r\n",
+        lambda n: "Signed-off-by:" + " " * n + "\r\n",
+        lambda n: "Co-authored-by: a" + " " * n + "b <c@d.e>",
+        lambda n: "a" * n + " <a@b.c>",
+        lambda n: "a" + " " * n + "<a@b.c>",
+        lambda n: "x y <a@b.c>" * (n // 11),
+    ],
+    ids=[
+        "token",
+        "spaces",
+        "tabs",
+        "trailer_blank_run",
+        "trailer_blank_after_colon",
+        "trailer_value_blank_run",
+        "token_before_address",
+        "spaces_before_address",
+        "many_pairs",
+    ],
+)
+def test_time_grows_linearly_with_long_runs(make: Callable[[int], str]) -> None:
+    """Long runs with a single ``<`` take linear, not quadratic, time."""
+    _seconds(make(1_000))
+    small = min(_seconds(make(50_000)) for _ in range(3))
+    large = min(_seconds(make(100_000)) for _ in range(3))
+    assert large < 0.5
+    assert large < small * 3 + 0.05
+
+
+def test_a_text_longer_than_the_limit_is_withheld() -> None:
+    text = "Author: Max <canary@example.test>\n" + "a" * MAX_TEXT_LENGTH
+
+    assert protect_git_identities(text, _alias) == WITHHELD_TEXT
+    name = "a" * (MAX_TEXT_LENGTH - 6)
+    assert protect_git_identities(f"{name} <a@b>", _alias) == _alias(name)
 
 
 def _dev_info(message: str) -> dict[str, Any]:
