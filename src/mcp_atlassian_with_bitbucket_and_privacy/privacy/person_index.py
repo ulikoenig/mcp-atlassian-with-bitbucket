@@ -22,6 +22,11 @@ first). ``replace`` looks a text up word sequence by word sequence instead of
 scanning the index, so its work depends on the text alone; a text longer than
 ``MAX_REPLACE_TEXT_LENGTH``, naming more than ``MAX_CANDIDATES`` keys or
 needing more than ``MAX_LOOKUPS`` lookups is withheld as a whole.
+
+Each entry belongs to the caller binding of the tool call that saw it: the
+caller's credentials and the upstream they were sent to. A lookup only finds
+people seen by the same caller binding, so one caller can neither learn nor
+change what the index holds for another.
 """
 
 from __future__ import annotations
@@ -33,6 +38,8 @@ from bisect import bisect_left, bisect_right
 from collections import Counter, OrderedDict
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
+
+from .alias_roundtrip import current_alias_caller_key
 
 DEFAULT_TTL_SECONDS = 24 * 60 * 60
 DEFAULT_MAX_PERSONS = 10_000
@@ -57,7 +64,8 @@ _BEFORE_KEY = re.compile(r"[\w.@-]")
 _AFTER_KEY = re.compile(r"[\w@-]")
 
 _PersonId = tuple[str, str]
-_Scope = tuple[str, str]
+#: Service, instance and the caller binding of the tool call.
+_Scope = tuple[str, str, str]
 #: Result of a lookup: the login and local id the alias derives from.
 Person = tuple[str | None, str | None]
 AliasFor = Callable[[str | None, str | None], str | None]
@@ -139,6 +147,7 @@ class PersonIndex:
         ttl_seconds: float = DEFAULT_TTL_SECONDS,
         max_persons: int = DEFAULT_MAX_PERSONS,
         max_keys: int = DEFAULT_MAX_KEYS,
+        caller_key: Callable[[str, str], str] | None = None,
     ) -> None:
         if max_persons < 1:
             raise ValueError("PersonIndex max_persons must be positive")
@@ -146,6 +155,7 @@ class PersonIndex:
             message = f"PersonIndex max_keys must be at least {MAX_KEYS_PER_PERSON}"
             raise ValueError(message)
         self._clock = clock or time.monotonic
+        self._caller_key = caller_key or current_alias_caller_key
         self._ttl = ttl_seconds
         self._max_persons = max_persons
         self._max_keys = max_keys
@@ -158,6 +168,14 @@ class PersonIndex:
         # characters; ``replace`` only looks further where one does.
         self._heads: dict[_Scope, Counter[str]] = {}
         self._lock = threading.Lock()
+
+    def _scope(self, service: str, instance: str) -> _Scope:
+        """Return the scope of the running tool call's caller binding."""
+        return (
+            service,
+            instance.strip().rstrip("/").casefold(),
+            self._caller_key(service, instance),
+        )
 
     def __len__(self) -> int:
         with self._lock:
@@ -205,7 +223,7 @@ class PersonIndex:
                 keys.update(dict.fromkeys(sorted(name_variants(name))))
         if not keys:
             return
-        scope: _Scope = (service, instance.strip().rstrip("/").casefold())
+        scope = self._scope(service, instance)
         person_id: _PersonId = ((login or "").casefold(), local_id or "")
         now = self._clock()
         with self._lock:
@@ -260,6 +278,7 @@ class PersonIndex:
         alias_for: AliasFor,
         *,
         unresolved: str,
+        all_callers: bool = False,
     ) -> str:
         """Replace each known person named in ``text`` as a whole word sequence.
 
@@ -269,6 +288,9 @@ class PersonIndex:
             text: The text.
             alias_for: Derives the alias from a login and a local id.
             unresolved: Replacement for an ambiguous name or one without alias.
+            all_callers: Also use the people every other caller saw; a name
+                two of them know as different people is ambiguous. Only for
+                text that never reaches a caller.
 
         Returns:
             The text with every known person replaced, or ``unresolved``
@@ -279,14 +301,21 @@ class PersonIndex:
         if len(text) > MAX_REPLACE_TEXT_LENGTH:
             return unresolved
         folded, starts, ends = _key_spans(text)
-        scope: _Scope = (service, instance.strip().rstrip("/").casefold())
+        scope = self._scope(service, instance)
         people: dict[str, _Person | None] = {}
         lookups = 0
         with self._lock:
             self._expire(self._clock())
-            scoped = self._keys.get(scope, {})
-            heads = self._heads.get(scope, Counter())
-            if scoped:
+            scopes = (
+                [other for other in self._keys if other[:2] == scope[:2]]
+                if all_callers
+                else [scope]
+            )
+            for other in scopes:
+                scoped = self._keys.get(other)
+                if not scoped:
+                    continue
+                heads = self._heads.get(other, Counter())
                 for start in starts:
                     if folded[start : start + MIN_KEY_LENGTH] not in heads:
                         continue
@@ -297,14 +326,26 @@ class PersonIndex:
                         return unresolved
                     for end in ends[first:stop]:
                         key = folded[start:end]
-                        if key not in scoped or key in people:
+                        if key not in scoped:
+                            continue
+                        owner = scoped[key]
+                        person = self._persons.get(owner) if owner is not None else None
+                        if key in people:
+                            # A name two callers know as different people
+                            # (or one that is ambiguous) resolves to no one.
+                            known = people[key]
+                            same = (
+                                known is not None
+                                and person is not None
+                                and (known.login, known.local_id)
+                                == (person.login, person.local_id)
+                            )
+                            if not same:
+                                people[key] = None
                             continue
                         if len(people) >= MAX_CANDIDATES:
                             return unresolved
-                        owner = scoped[key]
-                        people[key] = (
-                            self._persons.get(owner) if owner is not None else None
-                        )
+                        people[key] = person
         if not people:
             return text
         # One pass over the text, longest names first, so that an inserted
@@ -329,7 +370,7 @@ class PersonIndex:
         key = normalize_name(text)
         if len(key) < MIN_KEY_LENGTH:
             return False
-        scope: _Scope = (service, instance.strip().rstrip("/").casefold())
+        scope = self._scope(service, instance)
         with self._lock:
             self._expire(self._clock())
             scoped = self._keys.get(scope, {})
@@ -374,6 +415,7 @@ class PersonIndex:
         scoped[key] = owner
 
     def _drop_key(self, scope: _Scope, key: str) -> None:
+        """Remove a key, and the scope with its last key."""
         scoped = self._keys.get(scope)
         if scoped is None or key not in scoped:
             return
@@ -383,6 +425,10 @@ class PersonIndex:
         heads[head] -= 1
         if heads[head] <= 0:
             del heads[head]
+        if not scoped:
+            # Each caller has a scope of its own; an empty one must not stay.
+            del self._keys[scope]
+            self._heads.pop(scope, None)
 
 
 def known_person_alias(

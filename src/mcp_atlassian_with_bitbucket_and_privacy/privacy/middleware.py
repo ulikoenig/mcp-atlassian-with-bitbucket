@@ -21,6 +21,7 @@ from pydantic import ValidationError
 from requests.exceptions import HTTPError
 
 from ..exceptions import IdentityFreeError, ScopeViolationError, UpstreamStatusError
+from ..utils.env import get_header_names, is_env_truthy
 from .alias_roundtrip import (
     AliasResolutionError,
     AliasRoundtripRegistry,
@@ -32,6 +33,8 @@ from .alias_roundtrip import (
     reset_alias_roundtrip_registry_scope,
     reset_resolved_alias_scope,
     resolved_aliases_in_call,
+    resume_alias_registration,
+    suspend_alias_registration,
 )
 from .config import IdentityPrivacyConfig
 from .current_user import (
@@ -684,11 +687,14 @@ class PrivacyFilterMiddleware(Middleware):
 
         The text passes the identity adapter, the identifier and quoted-part
         rules (the caller's input included, as it varies) and the person
-        index. It never reaches the caller; a failure is only logged.
+        index. It never reaches the caller; a failure is only logged. As
+        nothing here is shown to the caller, no alias it derives is registered
+        for alias round-trip, and the person index of every caller is used.
         """
         if not unmatched or not self._config.upstream_error_details_enabled:
             return
         resolved = resolved_aliases_in_call()
+        registration = suspend_alias_registration()
         try:
             for item, status, exception in unmatched:
                 transformed = self._transformer.transform(
@@ -705,7 +711,7 @@ class PrivacyFilterMiddleware(Middleware):
                 )
                 text = str(messages[0]) if messages else REDACTED
                 text = self._transformer.replace_known_persons(
-                    policy.service, text, unresolved=REDACTED
+                    policy.service, text, unresolved=REDACTED, all_callers=True
                 )
                 self._unmatched.record(
                     UnmatchedRecord(
@@ -724,6 +730,8 @@ class PrivacyFilterMiddleware(Middleware):
                 tool_name,
                 type(failure).__name__,
             )
+        finally:
+            resume_alias_registration(registration)
 
     def _handle_raw(self, tool_name: str, result: ToolResult) -> ToolResult:
         if self._config.unstructured_content_policy is UnstructuredContentPolicy.ALLOW:
@@ -907,6 +915,24 @@ def _record_request_alias_caller(service: ToolService) -> None:
             str(tenant or instance or os.getenv(url_env, "")),
             token,
         )
+        return
+
+    passthrough_env = _PASSTHROUGH_HEADER_ENV.get(service)
+    if passthrough_env and is_env_truthy("ATLASSIAN_EXTERNAL_AUTH_ENABLE"):
+        # External auth: the passthrough headers carry each user's
+        # credentials to the upstream, so they tell the callers apart.
+        headers = getattr(request, "headers", None) or {}
+        record_alias_caller(
+            service,
+            str(headers.get(url_header) or os.getenv(url_env, "")),
+            *(headers.get(name) for name in get_header_names(passthrough_env)),
+        )
+
+
+_PASSTHROUGH_HEADER_ENV = {
+    ToolService.JIRA: "JIRA_PASSTHROUGH_HEADERS",
+    ToolService.CONFLUENCE: "CONFLUENCE_PASSTHROUGH_HEADERS",
+}
 
 
 def _canonicalize_content(

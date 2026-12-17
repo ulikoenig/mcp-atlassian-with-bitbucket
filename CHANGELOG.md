@@ -111,6 +111,12 @@ All notable changes to this project will be documented in this file.
   blanks next to a single `<`, or a trailer line with a long blank run, no
   longer stalls the server for seconds or longer. The identities recognized
   are unchanged; a text longer than 256 KiB is withheld instead
+- The people the server recognizes in upstream error texts under identity
+  privacy are kept per caller: a name, login or mail address is only known
+  from responses of the same credentials and upstream URL, so one caller can
+  no longer test for or skew the people seen by another. An alias shown for a
+  person named in an error text is not registered for alias round-trip; it
+  resolves only where the caller got it from a protected response
 - Commit messages under identity privacy no longer name people in clear text:
   the `Author:` lines a squash commit lists for each combined commit,
   trailers such as `Co-authored-by:`, `Signed-off-by:` or `Reviewed-by:`, a

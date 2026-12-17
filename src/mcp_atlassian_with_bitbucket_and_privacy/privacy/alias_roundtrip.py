@@ -47,6 +47,22 @@ _current_alias_callers: ContextVar[_AliasCallerMap | None] = ContextVar(
 )
 
 
+_registration_suspended: ContextVar[bool] = ContextVar(
+    "mcp_atlassian_with_bitbucket_and_privacy_alias_registration_suspended",
+    default=False,
+)
+
+
+def suspend_alias_registration() -> Token[bool]:
+    """Stop alias registration for output that never reaches the caller."""
+    return _registration_suspended.set(True)
+
+
+def resume_alias_registration(token: Token[bool]) -> None:
+    """Restore alias registration as it was before the suspension."""
+    _registration_suspended.reset(token)
+
+
 def begin_alias_caller_scope() -> Token[_AliasCallerMap | None]:
     """Start an empty caller-binding scope for one tool invocation."""
     return _current_alias_callers.set({})
@@ -139,6 +155,31 @@ def _current_caller_binding(
     )
 
 
+def current_alias_caller_key(service: str, instance: str) -> str:
+    """Return an opaque key of the caller and upstream of the current call.
+
+    The key is the hashed caller binding of the running tool call: its
+    credentials and the upstream instance they were sent to. Calls without a
+    binding (no request credentials and no resolved current identity) use the
+    server's own credentials and share the empty key.
+
+    Args:
+        service: ``jira``, ``bitbucket`` or ``confluence``.
+        instance: The adapter's instance, used when no request binding exists.
+
+    Returns:
+        The key, or an empty string without a caller binding.
+    """
+    try:
+        tool_service = ToolService(service)
+    except ValueError:
+        return ""
+    binding = _current_caller_binding(tool_service, instance)
+    if binding is None:
+        return ""
+    return f"{binding.instance}\x00{binding.digest}"
+
+
 def is_identity_alias(value: object) -> bool:
     """Return whether a value uses the pseudonym alias wire format."""
     return isinstance(value, str) and value.startswith(_ALIAS_PREFIXES)
@@ -189,6 +230,8 @@ class AliasRoundtripRegistry:
     ) -> None:
         """Register an alias only within the active caller and tenant scope."""
         if not self._enabled or not is_identity_alias(alias) or not (login or local_id):
+            return
+        if _registration_suspended.get():
             return
         caller = _current_caller_binding(service, instance)
         if caller is None:

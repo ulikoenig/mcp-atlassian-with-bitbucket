@@ -3,10 +3,21 @@
 from __future__ import annotations
 
 import time
+from dataclasses import replace
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from mcp_atlassian_with_bitbucket_and_privacy.privacy.alias_roundtrip import (
+    AliasResolutionError,
+    AliasRoundtripRegistry,
+    begin_alias_caller_scope,
+    record_alias_caller,
+    reset_alias_caller_scope,
+    resume_alias_registration,
+    suspend_alias_registration,
+)
 from mcp_atlassian_with_bitbucket_and_privacy.privacy.bitbucket_adapter import (
     BitbucketIdentityAdapter,
 )
@@ -18,6 +29,9 @@ from mcp_atlassian_with_bitbucket_and_privacy.privacy.confluence_adapter import 
 )
 from mcp_atlassian_with_bitbucket_and_privacy.privacy.jira_adapter import (
     JiraIdentityAdapter,
+)
+from mcp_atlassian_with_bitbucket_and_privacy.privacy.middleware import (
+    _record_request_alias_caller,
 )
 from mcp_atlassian_with_bitbucket_and_privacy.privacy.person_index import (
     DEFAULT_MAX_KEYS,
@@ -127,6 +141,108 @@ def test_services_and_instances_are_kept_apart() -> None:
     assert index.lookup("jira", "HTTPS://JIRA.EXAMPLE/", "Max Mustermann") is not None
     assert index.lookup("jira", "https://other.example", "Max Mustermann") is None
     assert index.lookup("bitbucket", JIRA, "Max Mustermann") is None
+
+
+def test_callers_are_kept_apart() -> None:
+    caller = {"key": "caller-a"}
+    index = PersonIndex(
+        clock=_Clock(), max_persons=10, caller_key=lambda _s, _i: caller["key"]
+    )
+    _observe(index, "mmuster", "Max Mustermann", emails=["max@example.com"])
+    assert index.lookup("jira", JIRA, "Max Mustermann") == ("mmuster", None)
+
+    caller["key"] = "caller-b"
+    for text in ("Max Mustermann", "mmuster", "max@example.com"):
+        assert index.lookup("jira", JIRA, text) is None
+        assert not index.is_person("jira", JIRA, text)
+    assert (
+        index.replace("jira", JIRA, "Max Mustermann", _alias, unresolved="<x>")
+        == "Max Mustermann"
+    )
+    # Caller B's data can neither take over nor blur caller A's entry.
+    _observe(index, "other", "Max Mustermann")
+    assert index.lookup("jira", JIRA, "Max Mustermann") == ("other", None)
+
+    caller["key"] = "caller-a"
+    assert index.lookup("jira", JIRA, "Max Mustermann") == ("mmuster", None)
+
+
+def test_text_for_no_caller_can_use_the_people_of_all_callers() -> None:
+    caller = {"key": "caller-a"}
+    index = PersonIndex(caller_key=lambda _s, _i: caller["key"])
+    _observe(index, "mmuster", "Max Mustermann")
+    _observe(index, "erika01", "Erika Muster")
+    caller["key"] = "caller-b"
+    _observe(index, "other", "Erika Muster")
+    _observe(index, "mmuster", "Max Mustermann")
+    caller["key"] = "caller-c"
+
+    text = "Max Mustermann and Erika Muster"
+    assert index.replace("jira", JIRA, text, _alias, unresolved="<x>") == text
+    assert (
+        index.replace("jira", JIRA, text, _alias, unresolved="<x>", all_callers=True)
+        == "pid:v1:mmuster and <x>"
+    )
+
+
+def test_a_scope_goes_with_its_last_entry() -> None:
+    clock = _Clock()
+    caller = {"key": "caller-a"}
+    index = PersonIndex(clock=clock, caller_key=lambda _s, _i: caller["key"])
+    for number in range(5):
+        caller["key"] = f"caller-{number}"
+        _observe(index, "mmuster", "Max Mustermann")
+    assert len(index._keys) == 5
+    clock.now += DEFAULT_TTL_SECONDS
+    assert len(index) == 0
+    assert index._keys == {}
+
+
+def test_the_default_scope_is_the_caller_binding_of_the_tool_call() -> None:
+    index = _index()
+    scope = begin_alias_caller_scope()
+    try:
+        record_alias_caller(ToolService.JIRA, JIRA, "token-a")
+        _observe(index, "mmuster", "Max Mustermann")
+        assert index.lookup("jira", JIRA, "Max Mustermann") is not None
+        record_alias_caller(ToolService.JIRA, JIRA, "token-b")
+        assert index.lookup("jira", JIRA, "Max Mustermann") is None
+        record_alias_caller(ToolService.JIRA, "https://evil.example", "token-a")
+        assert index.lookup("jira", JIRA, "Max Mustermann") is None
+    finally:
+        reset_alias_caller_scope(scope)
+    assert index.lookup("jira", JIRA, "Max Mustermann") is None
+
+
+def test_an_alias_from_the_index_is_not_registered_for_writes() -> None:
+    config = replace(_config(), alias_roundtrip_enabled=True)
+    registry = AliasRoundtripRegistry(config)
+    index = PersonIndex(caller_key=lambda _s, _i: "")
+    adapter = JiraIdentityAdapter(
+        config,
+        instance=JIRA,
+        alias_roundtrip_registry=registry,
+        person_index=index,
+    )
+    index.observe(
+        "jira", JIRA, login="mmuster", local_id=None, display_names=["Max Mustermann"]
+    )
+    scope = begin_alias_caller_scope()
+    try:
+        record_alias_caller(ToolService.JIRA, JIRA, "token-b")
+        alias = adapter.person_alias("Max Mustermann")
+        assert alias is not None and alias.startswith("pid:")
+        replaced = adapter.replace_known_persons("Max Mustermann", unresolved="<x>")
+        assert replaced == alias
+        with pytest.raises(AliasResolutionError):
+            registry.resolve(
+                service=ToolService.JIRA,
+                instance=JIRA,
+                alias=alias,
+                prefer_local_id=False,
+            )
+    finally:
+        reset_alias_caller_scope(scope)
 
 
 def test_entries_expire_a_day_after_they_were_last_seen() -> None:
@@ -477,3 +593,76 @@ def test_a_text_needing_too_many_lookups_is_withheld_quickly() -> None:
         )
     elapsed = time.perf_counter() - started
     assert elapsed < 0.5, f"80 texts took {elapsed:.2f}s"
+
+
+def test_no_alias_is_registered_while_registration_is_suspended() -> None:
+    config = replace(_config(), alias_roundtrip_enabled=True)
+    registry = AliasRoundtripRegistry(config)
+    adapter = JiraIdentityAdapter(
+        config, instance=JIRA, alias_roundtrip_registry=registry
+    )
+    scope = begin_alias_caller_scope()
+    try:
+        record_alias_caller(ToolService.JIRA, JIRA, "token-a")
+        suspended = suspend_alias_registration()
+        try:
+            issue = _transform(
+                adapter,
+                "jira_get_issue",
+                {"key": "PROJ-1", "assignee": {"name": "mmuster"}},
+            )
+        finally:
+            resume_alias_registration(suspended)
+        alias = issue["assignee"]["name"]
+        assert alias.startswith("pid:")
+        with pytest.raises(AliasResolutionError):
+            registry.resolve(
+                service=ToolService.JIRA,
+                instance=JIRA,
+                alias=alias,
+                prefer_local_id=False,
+            )
+        _transform(
+            adapter,
+            "jira_get_issue",
+            {"key": "PROJ-1", "assignee": {"name": "mmuster"}},
+        )
+        assert (
+            registry.resolve(
+                service=ToolService.JIRA,
+                instance=JIRA,
+                alias=alias,
+                prefer_local_id=False,
+            )
+            == "mmuster"
+        )
+    finally:
+        reset_alias_caller_scope(scope)
+
+
+def test_external_auth_callers_are_told_apart_by_passthrough_headers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("ATLASSIAN_EXTERNAL_AUTH_ENABLE", "true")
+    monkeypatch.setenv("JIRA_PASSTHROUGH_HEADERS", "Authorization")
+    headers = {"Authorization": "Bearer user-a"}
+    monkeypatch.setattr(
+        "mcp_atlassian_with_bitbucket_and_privacy.privacy.middleware.get_http_request",
+        lambda: SimpleNamespace(state=SimpleNamespace(), headers=headers),
+    )
+    index = _index()
+
+    def call(authorization: str) -> str | None:
+        headers["Authorization"] = authorization
+        scope = begin_alias_caller_scope()
+        try:
+            _record_request_alias_caller(ToolService.JIRA)
+            if authorization == "Bearer user-a":
+                _observe(index, "mmuster", "Max Mustermann")
+            found = index.lookup("jira", JIRA, "Max Mustermann")
+        finally:
+            reset_alias_caller_scope(scope)
+        return found[0] if found else None
+
+    assert call("Bearer user-a") == "mmuster"
+    assert call("Bearer user-b") is None

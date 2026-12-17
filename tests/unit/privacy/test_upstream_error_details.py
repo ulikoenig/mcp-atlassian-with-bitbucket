@@ -372,6 +372,70 @@ async def test_a_known_name_the_caller_typed_stays_as_typed() -> None:
 
 
 @pytest.mark.anyio
+async def test_a_person_seen_by_another_caller_is_redacted() -> None:
+    server = _server(
+        templates=_templates(("jira", "User '{person}' cannot be assigned issues.")),
+        person_index=PersonIndex(),
+    )
+
+    @server.tool(name="jira_get_issue")
+    async def get_issue(issue_key: str, caller: str) -> dict[str, Any]:
+        record_current_identity(ToolService.JIRA, caller)
+        return {
+            "key": issue_key,
+            "assignee": {"name": "mmuster", "displayName": "Max Mustermann"},
+        }
+
+    @server.tool(name="jira_update_issue")
+    async def update(issue_key: str, caller: str) -> dict[str, Any]:
+        record_current_identity(ToolService.JIRA, caller)
+        raise _jira_error(
+            400,
+            {
+                "errors": {
+                    "assignee": "User 'Max Mustermann' cannot be assigned issues."
+                }
+            },
+        )
+
+    @server.tool(name="jira_assign_issue")
+    async def assign(issue_key: str, assignee: str, caller: str) -> dict[str, Any]:
+        record_current_identity(ToolService.JIRA, caller)
+        login = resolve_identity_alias(
+            assignee, service=ToolService.JIRA, instance=JIRA, prefer_local_id=False
+        )
+        return {"key": issue_key, "resolved": login == "mmuster"}
+
+    read = await server.call_tool(
+        "jira_get_issue", {"issue_key": "PROJ-1", "caller": "caller01"}
+    )
+    assert read.structured_content is not None
+    alias = read.structured_content["assignee"]["name"]
+    assert alias.startswith("pid:")
+
+    with pytest.raises(ToolError) as exc_info:
+        await server.call_tool(
+            "jira_update_issue", {"issue_key": "PROJ-1", "caller": "caller02"}
+        )
+    message = str(exc_info.value)
+    assert f"assignee: User '{REDACTED}' cannot be assigned issues." in message
+    assert alias not in message
+    assert "Mustermann" not in message
+
+    with pytest.raises(ToolError):
+        await server.call_tool(
+            "jira_assign_issue",
+            {"issue_key": "PROJ-1", "assignee": alias, "caller": "caller02"},
+        )
+
+    with pytest.raises(ToolError) as exc_info:
+        await server.call_tool(
+            "jira_update_issue", {"issue_key": "PROJ-1", "caller": "caller01"}
+        )
+    assert f"assignee: User '{alias}' cannot be assigned issues." in str(exc_info.value)
+
+
+@pytest.mark.anyio
 async def test_placeholder_values_show_only_what_names_no_one_new() -> None:
     server = _server(
         templates=_templates(

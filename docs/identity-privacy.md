@@ -444,6 +444,14 @@ written to disk. A name that belongs to two people is recognized as a
 person but resolved to no alias, so it becomes `<redacted>`. The index
 exists only in `pseudonymize` mode.
 
+Each entry belongs to the caller that saw the person: the credentials of
+the tool call and the upstream URL they were sent to. An error text shown
+to a caller only names people from that caller's own responses; a person
+only another caller saw becomes `<redacted>`, and one caller's responses
+cannot change what the index tells another. An alias shown in an error
+text is not registered for alias round-trip: a write accepts it only if
+the caller got the same alias from a protected response.
+
 A text without a template becomes `<withheld: no template>`. Field keys
 of Jira field errors and Bitbucket exception names stay, so the caller
 still learns which field or check failed. Bodies that are not JSON or
@@ -504,7 +512,9 @@ log names each new fingerprint once a day without the text. Without the
 setting the log names the protected text and the proposal instead, once a
 day. Nothing is recorded with
 `MCP_ATLASSIAN_IDENTITY_UPSTREAM_ERROR_DETAILS_ENABLED=false`, and the
-record never reaches a caller.
+record never reaches a caller. As it never does, the record uses the
+people of every caller from the person index and registers no alias for
+round-trip.
 
 A recorded text can still hold a name that no rule recognized. Evaluate
 the record only with a processor approved for such data:
