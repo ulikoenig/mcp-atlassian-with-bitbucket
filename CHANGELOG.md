@@ -106,6 +106,11 @@ All notable changes to this project will be documented in this file.
   under identity privacy get the same protection as `message`,
   `description` and `text`: their `raw` text names no one in a trailer, a
   `Name <address>` pair or a mail address, and their `html` is withheld
+- The protection of git identities in commit messages, pull-request texts and
+  comments takes time linear in the text: a long token or a long run of
+  blanks next to a single `<`, or a trailer line with a long blank run, no
+  longer stalls the server for seconds or longer. The identities recognized
+  are unchanged; a text longer than 256 KiB is withheld instead
 - Commit messages under identity privacy no longer name people in clear text:
   the `Author:` lines a squash commit lists for each combined commit,
   trailers such as `Co-authored-by:`, `Signed-off-by:` or `Reviewed-by:`, a

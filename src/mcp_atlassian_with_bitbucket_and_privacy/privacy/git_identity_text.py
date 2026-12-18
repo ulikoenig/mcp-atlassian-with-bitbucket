@@ -9,6 +9,13 @@ identities a response knows from its structured fields leaves them in clear.
 :func:`protect_git_identities` finds them by their shape instead: a trailer
 line, a ``Name <address>`` pair anywhere in the text and, as a last pass, any
 remaining mail address.
+
+The text comes from anyone who can write a commit message or a comment, so
+every pass takes time linear in its length: no pattern lets two unbounded
+quantifiers compete for the same characters, and the name before an address
+is found by walking back from the address instead of trying every offset.
+A text longer than ``MAX_TEXT_LENGTH`` is withheld as a whole, so that one
+response cannot hold the shared event loop for long either.
 """
 
 from __future__ import annotations
@@ -46,18 +53,23 @@ _TRAILER = re.compile(
     re.IGNORECASE,
 )
 _ADDRESS = r"[^<>@\s]{1,64}@[^<>\s]{1,255}"
-#: ``Name <address>`` in running text: at most four words of name directly
-#: before the address, none of them crossing a line, a bracket or a colon.
-_INLINE_IDENTITY = re.compile(
-    r"(?P<name>(?:[^\s<>:;()\[\]\"]+[ \t]+){0,3}[^\s<>:;()\[\]\"]+)?[ \t]*"
-    r"<(?P<address>" + _ADDRESS + r")>"
-)
-_IDENTITY_VALUE = re.compile(r"^(?P<name>[^<>]*?)[ \t]*<(?P<address>[^<>]*)>$")
+#: ``<address>`` of a ``Name <address>`` pair in running text.
+_BRACKETED_ADDRESS = re.compile(r"<(?P<address>" + _ADDRESS + r")>")
+#: A character of a name word: no blank, bracket, colon or quote.
+_NAME_CHARACTER = re.compile(r"[^\s<>:;()\[\]\"]")
+#: Words of a name directly before the address, none of them crossing a line,
+#: a bracket or a colon.
+_MAX_NAME_WORDS = 4
+_IDENTITY_VALUE = re.compile(r"^(?P<name>[^<>]*)<(?P<address>[^<>]*)>$")
 #: A bare mail address; ``scheme://user@host`` is the userinfo of a URL.
 _LOOSE_ADDRESS = re.compile(
     r"(?<![\w.%+\-/])(?<!://)[\w.%+\-]{1,64}@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)+"
 )
 _PROTECTED_PREFIXES = ("pid:", "anon:")
+#: Longer texts are withheld instead of protected (fail closed).
+MAX_TEXT_LENGTH = 256 * 1024
+#: Replacement for a text longer than ``MAX_TEXT_LENGTH``.
+WITHHELD_TEXT = "[withheld: text too long for identity protection]"
 
 
 def protect_git_identities(text: str, alias: Callable[[str], str]) -> str:
@@ -74,10 +86,13 @@ def protect_git_identities(text: str, alias: Callable[[str], str]) -> str:
 
     Returns:
         The text with trailer values, ``Name <address>`` pairs and mail
-        addresses replaced; everything else unchanged.
+        addresses replaced; everything else unchanged. A text longer than
+        ``MAX_TEXT_LENGTH`` becomes ``WITHHELD_TEXT``.
     """
     if not text:
         return text
+    if len(text) > MAX_TEXT_LENGTH:
+        return WITHHELD_TEXT
     if "://" in text and "@" in text:
         # URL userinfo first: the address rules below would take the tail of
         # ``user:password@host`` for a mail address, consume its ``@`` and so
@@ -88,12 +103,55 @@ def protect_git_identities(text: str, alias: Callable[[str], str]) -> str:
         text,
     )
     if "<" in text:
-        text = _INLINE_IDENTITY.sub(
-            lambda match: _alias_of_value(match.group(0).strip(), alias), text
-        )
+        text = _replace_inline_identities(text, alias)
     if "@" in text:
         text = _LOOSE_ADDRESS.sub(NEUTRAL_EMAIL, text)
     return text
+
+
+def _replace_inline_identities(text: str, alias: Callable[[str], str]) -> str:
+    """Replace each ``Name <address>`` pair, with up to four words of name."""
+    parts: list[str] = []
+    done = 0
+    for match in _BRACKETED_ADDRESS.finditer(text):
+        start = _name_start(text, match.start(), done)
+        parts.append(text[done:start])
+        parts.append(_alias_of_value(text[start : match.end()], alias))
+        done = match.end()
+    if not parts:
+        return text
+    parts.append(text[done:])
+    return "".join(parts)
+
+
+def _name_start(text: str, bracket: int, lower: int) -> int:
+    """Return where the name before ``text[bracket]`` starts, not before ``lower``.
+
+    The name is up to ``_MAX_NAME_WORDS`` words separated by spaces or tabs;
+    blanks between name and bracket belong to the pair. Without a name the
+    pair starts with those blanks. Each character is looked at once, as
+    ``lower`` is the end of the previous pair.
+    """
+    position = _skip_blanks(text, bracket, lower)
+    start = position
+    for _ in range(_MAX_NAME_WORDS):
+        word = position
+        while word > lower and _NAME_CHARACTER.match(text[word - 1]):
+            word -= 1
+        if word == position:
+            break
+        start = word
+        position = _skip_blanks(text, word, lower)
+        if position == word:
+            break
+    return start
+
+
+def _skip_blanks(text: str, position: int, lower: int) -> int:
+    """Return the start of the run of spaces and tabs ending at ``position``."""
+    while position > lower and text[position - 1] in " \t":
+        position -= 1
+    return position
 
 
 def _alias_of_value(value: str, alias: Callable[[str], str]) -> str:
