@@ -619,6 +619,47 @@ def test_magic_link_pattern_matches_like_stock() -> None:
             ), text
 
 
+# --- Storage post-processing (Confluence writes) -------------------------
+
+
+def test_sibling_task_lists_convert_like_a_single_one() -> None:
+    """Many sibling task lists give the output of each one on its own."""
+    from mcp_atlassian_with_bitbucket_and_privacy.preprocessing.confluence import (
+        ConfluencePreprocessor,
+    )
+
+    one = "<ul><li>[ ] a <b>b</b></li><li>[x] c</li></ul><p>t</p>"
+    converted = ConfluencePreprocessor._apply_task_lists(one)
+    assert "<ac:task-list>" in converted
+    many = ConfluencePreprocessor._apply_task_lists(one * 300)
+    assert many == converted * 300
+
+
+def test_task_lists_inside_or_around_lists_stay_unchanged() -> None:
+    from mcp_atlassian_with_bitbucket_and_privacy.preprocessing.confluence import (
+        ConfluencePreprocessor,
+    )
+
+    nested = "<ul><li>[ ] a<ul><li>[ ] b</li></ul></li></ul>"
+    deep = "<div>" * 50 + "<ul><li>[x] c</li></ul>" + "</div>" * 50
+    result = ConfluencePreprocessor._apply_task_lists(nested + deep)
+    assert result.startswith(nested)
+    assert result.count("<ac:task-list>") == 1
+    assert "<ac:task-status>complete</ac:task-status>" in result
+
+
+def test_sibling_attachment_images_convert_like_a_single_one() -> None:
+    from mcp_atlassian_with_bitbucket_and_privacy.preprocessing.confluence import (
+        ConfluencePreprocessor,
+    )
+
+    one = '<img src="a.png" alt="x" width="10"><img src="https://x.test/b.png">'
+    converted = ConfluencePreprocessor._fix_attachment_images(one)
+    assert converted.count("<ri:attachment") == 1
+    many = ConfluencePreprocessor._fix_attachment_images(one * 300)
+    assert many == converted * 300
+
+
 # --- Growth at twice the size, in a child process -------------------------
 
 #: Inputs whose time grew with the square of their size (or that raised
@@ -653,6 +694,21 @@ _GROWTH_CASES = {
         256,
     ),
     "md_paragraphs": ("conf_write", "'a\\n\\n' * k", 10900),
+    "md_sibling_attachment_images": (
+        "conf_write",
+        "'<div>' + '<img src=\"a.png\">' * k + '</div>'",
+        3500,
+    ),
+    "storage_sibling_task_lists": (
+        "conf_task_lists",
+        "'<i></i>' * (16 * k) + '<ul><li>[ ] a</li></ul>' * k",
+        1000,
+    ),
+    "storage_lists_after_deep_nesting": (
+        "conf_task_lists",
+        "'<div>' * k + '<ul></ul>' * k + '['",
+        8000,
+    ),
     "jira_fence_runs": ("jira_read", "'```' * k", 21000),
     "jira_unclosed_fences": ("jira_read", "'x```\\n' * k", 13000),
     "adf_open_brackets": ("adf_write", "'[' * k", 65536),
@@ -691,6 +747,7 @@ confluence = ConfluencePreprocessor(base_url="https://example.invalid/wiki")
 jira = JiraPreprocessor(base_url="https://jira.example.invalid")
 call = {
     "conf_write": confluence.markdown_to_confluence_storage,
+    "conf_task_lists": confluence._apply_task_lists,
     "jira_read": jira.clean_jira_text,
     "adf_write": lambda text: markdown_to_adf(text, "https://jira.example.invalid"),
     "adf_read": adf_to_text,

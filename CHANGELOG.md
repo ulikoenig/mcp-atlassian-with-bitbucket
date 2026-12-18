@@ -154,6 +154,11 @@ All notable changes to this project will be documented in this file.
   branch (`fromRef`/`toRef`) and count approvals given by reviewers
 - Parallel calls with the same request URL wait for its running address
   check instead of answering "Server busy checking request URLs"
+- Confluence writes in Markdown turn many sibling images with a relative
+  source into attachment images, and many sibling task lists into Confluence
+  task lists, in linear time, with the same output. Before, each replacement
+  searched its siblings, and each list looked up all its ancestors, so a body
+  of a few hundred KB held a worker thread for minutes
 - A Jira attachment path that does not exist on the MCP server says that
   paths are read on the server and points to `attachments_base64`
 - `jira_link_to_epic` on Server/DC sets the Epic Link field and reads it back
