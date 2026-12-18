@@ -406,12 +406,15 @@ any letter case and percent-encoding) is refused before any request, in
 before the request: an answer in which the workspace the caller named (slug or
 uuid) turns out to be a protected person's is withheld. This includes the
 caller's own personal project and workspace. The answer shows this only
-through a repository owner, the workspace object or a nickname equal to the
-slug. Commit and pull-request answers name the repository without owner, so a
-call such as `bitbucket_list_commits` for a personal Cloud workspace named by
-its slug is not withheld and shows the owner's alias as author; closing this
-would need a separate lookup of the workspace owner before each such call. On
-Cloud, the `query` of
+through a repository owner, the workspace object or a user whose nickname
+equals the slug, and only repository answers (`bitbucket_list_repositories`,
+`bitbucket_get_repository`, forks) carry the owner. Every other Cloud read
+tool for a repository (branches, tags, commits and comparisons, file history,
+blame, pull requests and their comments) names the repository without owner,
+so for a personal Cloud workspace named by its slug its answer is not
+withheld and shows the owner's alias, for example as commit author, next to
+the slug the caller typed; closing this would need a separate lookup of the
+workspace owner before each such call. On Cloud, the `query` of
 `bitbucket_list_repositories` matches the repository name only (no BBQL), and
 the `query` of `bitbucket_list_branches` is escaped, so caller text cannot add
 predicates on person fields.

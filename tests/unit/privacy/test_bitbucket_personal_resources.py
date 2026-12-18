@@ -660,6 +660,54 @@ async def test_cloud_personal_workspace_named_by_the_caller_is_withheld(
     assert len(calls) == 1
 
 
+@pytest.mark.security_regression
+@pytest.mark.anyio
+async def test_cloud_answer_without_owner_is_withheld_when_a_nickname_names_it() -> (
+    None
+):
+    # A branch answer carries its repository without owner; the workspace is
+    # recognised as personal only through a user whose nickname is the slug.
+    server = FastMCP("personal-addressing-branches")
+    install_identity_privacy(server, config=_config())
+    branch = {
+        "type": "branch",
+        "name": "main",
+        "target": {
+            "type": "commit",
+            "hash": "abc123",
+            "author": {
+                "type": "author",
+                "raw": "Jane Doe <jane@example.invalid>",
+                "user": {
+                    "type": "user",
+                    "nickname": "jane-ws",
+                    "display_name": "Jane Doe",
+                    "uuid": "{11111111-2222-3333-4444-555555555555}",
+                    "account_id": "557058:canary",
+                },
+            },
+            "repository": {
+                "type": "repository",
+                "name": "repo",
+                "full_name": "jane-ws/repo",
+            },
+        },
+    }
+
+    @server.tool(name="bitbucket_list_branches")
+    async def list_branches(workspace: str, repo_slug: str) -> str:
+        return json.dumps({"values": [branch]})
+
+    from fastmcp.exceptions import ToolError
+
+    with pytest.raises(ToolError, match="personal workspace") as raised:
+        await server.call_tool(
+            "bitbucket_list_branches", {"workspace": "jane-ws", "repo_slug": "repo"}
+        )
+
+    assert "pid:" not in str(raised.value)
+
+
 @pytest.mark.anyio
 async def test_team_and_shared_addressing_is_unchanged() -> None:
     calls: list[dict[str, Any]] = []
