@@ -77,6 +77,13 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- `jira_create_customer_request` checks the issue and sprint references in
+  `request_field_values` (parent, Epic Link, Parent Link, Sprint, linked
+  issues and key- or number-shaped values of unclassified custom fields)
+  against `JIRA_PROJECTS_FILTER` before the request is sent, and fails closed
+  without field metadata, as issue creation does. A test fails when a write
+  path that forwards caller field values to an issue create, edit or
+  transition skips this check
 - The index of recently protected people, used to recognize names in upstream
   error texts, is bounded independently of upstream content: keys longer than
   128 characters (and people with a longer login or id) are not recorded, a

@@ -197,6 +197,9 @@ JIRA_SCOPE_POLICY = ScopePolicy(
             "versions",
             "archived",
             "released",
+            # Issue and sprint references in the values are checked by the
+            # fetcher (ensure_request_field_references_allowed), as for
+            # additional_fields of an issue create.
             "request_field_values",
             "raise_on_behalf_of",
             "request_participants",
