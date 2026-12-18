@@ -4,11 +4,30 @@ import logging
 from typing import Any
 
 from ..models.jira.common import JiraUser
-from ..privacy.runtime import privacy_safe_value
+from ..privacy.runtime import (
+    is_identity_privacy_runtime_active,
+    privacy_safe_value,
+)
 from ..utils.urls import single_segment_ids
 from .client import JiraClient
 
 logger = logging.getLogger("mcp-jira")
+
+
+def _watcher_result(message: str, issue_key: str, user: str) -> dict[str, Any]:
+    """Build the result of a watcher change.
+
+    Under identity privacy the user the caller named is left out: the privacy
+    filter would answer a typed login with that person's alias.
+    """
+    result: dict[str, Any] = {
+        "success": True,
+        "message": message,
+        "issue_key": issue_key,
+    }
+    if not is_identity_privacy_runtime_active():
+        result["user"] = user
+    return result
 
 
 class WatchersMixin(JiraClient):
@@ -64,12 +83,11 @@ class WatchersMixin(JiraClient):
         """
         self.jira.issue_add_watcher(issue_key, user_identifier)
         user_display = privacy_safe_value(user_identifier)
-        return {
-            "success": True,
-            "message": (f"User '{user_display}' added as watcher to {issue_key}"),
-            "issue_key": issue_key,
-            "user": user_identifier,
-        }
+        return _watcher_result(
+            f"User '{user_display}' added as watcher to {issue_key}",
+            issue_key,
+            user_identifier,
+        )
 
     @single_segment_ids("issue_key")
     def remove_watcher(
@@ -97,9 +115,8 @@ class WatchersMixin(JiraClient):
         user_identifier = account_id or username
         user_display = privacy_safe_value(user_identifier)
         self.jira.issue_delete_watcher(issue_key, user=username, account_id=account_id)
-        return {
-            "success": True,
-            "message": (f"User '{user_display}' removed from watching {issue_key}"),
-            "issue_key": issue_key,
-            "user": user_identifier,
-        }
+        return _watcher_result(
+            f"User '{user_display}' removed from watching {issue_key}",
+            issue_key,
+            user_identifier,
+        )
