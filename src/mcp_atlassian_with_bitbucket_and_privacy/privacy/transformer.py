@@ -104,14 +104,18 @@ class IdentityResponseTransformer:
         replaced = method(text, unresolved=unresolved, all_callers=all_callers)
         return replaced if isinstance(replaced, str) else text
 
-    def alias_for_login(self, login: str) -> str | None:
-        """Return the Confluence alias for a login used in page mentions."""
-        from .confluence_adapter import ConfluenceIdentityAdapter
+    def alias_for_login(self, service: ToolService, login: str) -> str | None:
+        """Return the alias a service's adapter gives a login used in mentions.
 
-        adapter = self._adapters.get(ToolService.CONFLUENCE)
-        if not isinstance(adapter, ConfluenceIdentityAdapter):
-            return None
-        return adapter.alias_for_login(login)
+        A mention in a Jira text gets the Jira alias and one in a Confluence
+        page the Confluence alias, so that at ``connector`` and ``instance``
+        correlation scope a mention carries the same alias as the person's
+        user object in that service and none of another service. A service
+        without login aliases gives None (the mention becomes neutral).
+        """
+        method = getattr(self._adapters.get(service), "alias_for_login", None)
+        alias = method(login) if callable(method) else None
+        return alias if isinstance(alias, str) else None
 
     def transform(
         self,

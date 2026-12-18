@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import os
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from http import HTTPStatus
 from typing import Any, Literal, cast
@@ -497,7 +499,7 @@ class PrivacyFilterMiddleware(Middleware):
     ) -> ToolResult:
         privacy_runtime = begin_identity_privacy_runtime()
         mention_resolver = begin_mention_alias_resolver(
-            self._transformer.alias_for_login
+            self._mention_alias_resolver(context.message.name)
         )
         identity_scope = begin_current_identity_scope()
         alias_caller_scope = begin_alias_caller_scope()
@@ -586,6 +588,18 @@ class PrivacyFilterMiddleware(Middleware):
             reset_current_identity_scope(identity_scope)
             reset_mention_alias_resolver(mention_resolver)
             reset_identity_privacy_runtime(privacy_runtime)
+
+    def _mention_alias_resolver(self, tool_name: str) -> Callable[[str], str | None]:
+        """Return the login-to-alias resolver for mentions in one tool's text.
+
+        Mentions take the alias of the tool's own service. A tool without a
+        response policy resolves no alias; the call is refused anyway.
+        """
+        try:
+            service = get_tool_response_policy(tool_name).service
+        except UnknownToolResponsePolicyError:
+            return lambda _login: None
+        return functools.partial(self._transformer.alias_for_login, service)
 
     def _upstream_error(
         self,

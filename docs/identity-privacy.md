@@ -272,7 +272,9 @@ whose JSON (search hits with repository owners, the `save_to_file` metadata with
 server-local path) is parsed and protected; the Server/DC diff is requested without
 embedded comments, and a plain-text diff is returned unchanged. Confluence page
 mentions, profile macros, and Jira `[~login]` mentions are replaced by the alias for
-the login; without a stable alias, or for mentions that carry only an internal key,
+the login that the tool's own service gives it (a Jira text the Jira alias, as for
+a Jira user object; a Confluence page the Confluence alias), so the `connector` and
+`instance` correlation scopes hold for mentions too; without a stable alias, or for mentions that carry only an internal key,
 they become the neutral placeholder `@Nutzer`. Jira mentions are rewritten in every
 string of every Jira tool response (search, board, sprint and queue results, created
 and moved issues, environment, worklog and custom text fields, changelog values), not

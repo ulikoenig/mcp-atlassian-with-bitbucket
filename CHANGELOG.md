@@ -122,6 +122,11 @@ All notable changes to this project will be documented in this file.
   issue link field, and a well-known Epic field id is taken only while that
   field has no other type. Before, an id guess could pick the Sprint field
   and set a sprint although sprint changes were not allowed
+- Login mentions and profile links in Jira texts under identity privacy get
+  the Jira alias, the same one the person's Jira user object gets. They got
+  the Confluence alias, so at `connector` or `instance` correlation scope a
+  Jira mention matched the person's alias in Confluence responses and differed
+  from the person's alias in the same Jira response
 - Commit messages under identity privacy no longer name people in clear text:
   the `Author:` lines a squash commit lists for each combined commit,
   trailers such as `Co-authored-by:`, `Signed-off-by:` or `Reviewed-by:`, a
