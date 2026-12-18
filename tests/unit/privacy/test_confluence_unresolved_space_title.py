@@ -133,3 +133,130 @@ async def test_version_diff_title_follows_the_space_resolution(
 
     expected = _OWNER_TITLE if space == "DOC" else PERSONAL_SPACE_NAME_PLACEHOLDER
     assert result["title"] == expected
+
+
+_PERSONAL_KEY = "~712020:canary-account"
+
+
+@pytest.mark.parametrize("name", ["Unknown", "unknown", "None", "null"])
+def test_adapter_hides_a_personal_title_beside_a_placeholder_space_name(
+    name: str,
+) -> None:
+    text = _page_text({"key": _PERSONAL_KEY, "name": name})
+
+    assert _OWNER_TITLE not in text
+    assert PERSONAL_SPACE_NAME_PLACEHOLDER in text
+
+
+def test_adapter_keeps_a_personal_title_that_does_not_name_the_space() -> None:
+    text = _page_text({"key": _PERSONAL_KEY, "name": "Mona Lisa"})
+
+    assert _OWNER_TITLE in text
+
+
+def _v2_session(space: dict[str, Any] | None) -> Any:
+    from unittest.mock import MagicMock
+
+    page = MagicMock()
+    page.json.return_value = {
+        "id": "1",
+        "status": "current",
+        "title": _OWNER_TITLE,
+        "spaceId": "98304",
+        "version": {"number": 2, "createdAt": "2026-10-05T12:00:00Z"},
+        "body": {"storage": {"value": "<p>x</p>", "representation": "storage"}},
+    }
+    space_response = MagicMock()
+    if space is None:
+        space_response.raise_for_status.side_effect = ValueError("lookup failed")
+    else:
+        space_response.json.return_value = space
+    session = MagicMock()
+    session.get.side_effect = lambda url, **_: (
+        space_response if "/api/v2/spaces/" in url else page
+    )
+    return session
+
+
+def _simplified_v2_page(session: Any) -> dict[str, Any]:
+    from mcp_atlassian_with_bitbucket_and_privacy.confluence.v2_adapter import (
+        ConfluenceV2Adapter,
+    )
+    from mcp_atlassian_with_bitbucket_and_privacy.models.confluence import (
+        ConfluencePage,
+    )
+
+    adapter = ConfluenceV2Adapter(session=session, base_url="https://x.test/wiki")
+    raw = adapter.get_page("1")
+    return ConfluencePage.from_api_response(raw).to_simplified_dict()
+
+
+def _transformed(value: dict[str, Any]) -> str:
+    return json.dumps(
+        _adapter().transform(
+            tool_name="confluence_get_page",
+            policy=ToolResponsePolicy(
+                service=ToolService.CONFLUENCE, category=ResponseCategory.MIXED
+            ),
+            value=value,
+            current_identity=None,
+        )
+    )
+
+
+def test_nameless_v2_personal_page_title_is_hidden() -> None:
+    from mcp_atlassian_with_bitbucket_and_privacy.models.confluence import (
+        ConfluencePage,
+    )
+
+    page = ConfluencePage.from_api_response(
+        {
+            "id": "1",
+            "title": _OWNER_TITLE,
+            "type": "page",
+            "space": {"key": _PERSONAL_KEY, "id": "98304"},
+        }
+    ).to_simplified_dict()
+
+    text = _transformed(page)
+
+    assert page["space"]["name"] == "Unknown"
+    assert _OWNER_TITLE not in text
+    assert json.loads(text)["title"] == PERSONAL_SPACE_NAME_PLACEHOLDER
+
+
+@pytest.mark.parametrize("space_name", [None, ""])
+def test_v2_get_page_without_space_name_hides_the_title(
+    space_name: str | None,
+) -> None:
+    space: dict[str, Any] = {"id": "98304", "key": _PERSONAL_KEY}
+    if space_name is not None:
+        space["name"] = space_name
+    page = _simplified_v2_page(_v2_session(space))
+
+    text = _transformed(page)
+
+    assert _OWNER_TITLE not in text
+
+
+def test_v2_get_page_keeps_the_space_name_it_read() -> None:
+    page = _simplified_v2_page(
+        _v2_session({"id": "98304", "key": _PERSONAL_KEY, "name": _OWNER_TITLE})
+    )
+
+    assert page["space"] == {"key": _PERSONAL_KEY, "name": _OWNER_TITLE}
+    assert _OWNER_TITLE not in _transformed(page)
+
+
+def test_v2_get_page_keeps_a_title_that_does_not_name_the_personal_space() -> None:
+    session = _v2_session({"id": "98304", "key": _PERSONAL_KEY, "name": "Mona Lisa"})
+    page = _simplified_v2_page(session)
+
+    assert page["space"]["name"] == "Mona Lisa"
+    assert _OWNER_TITLE in _transformed(page)
+
+
+def test_v2_get_page_with_failed_space_lookup_hides_the_title() -> None:
+    page = _simplified_v2_page(_v2_session(None))
+
+    assert _OWNER_TITLE not in _transformed(page)

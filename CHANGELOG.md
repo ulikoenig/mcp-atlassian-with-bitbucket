@@ -122,6 +122,13 @@ All notable changes to this project will be documented in this file.
   issue link field, and a well-known Epic field id is taken only while that
   field has no other type. Before, an id guess could pick the Sprint field
   and set a sprint although sprint changes were not allowed
+- A page in a personal space read through the Confluence Cloud v2 API (page,
+  history, write read-back, children with content) no longer shows its title
+  under identity privacy when the space name is unknown: the default name
+  `Unknown` (and `None` or `null`) counts as unknown like `Space <key>`, so
+  the owner's name of a home page stays hidden. The v2 page reads keep the
+  space name they looked up, so other titles in a named personal space stay
+  readable
 - Commit messages under identity privacy no longer name people in clear text:
   the `Author:` lines a squash commit lists for each combined commit,
   trailers such as `Co-authored-by:`, `Signed-off-by:` or `Reviewed-by:`, a
