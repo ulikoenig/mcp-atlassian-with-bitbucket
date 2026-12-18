@@ -139,7 +139,9 @@ class RestrictionsMixin(ConfluenceClient):
 
         Returns:
             Dict with the updated ``read`` and ``update`` restriction lists,
-            in the same format as :meth:`get_page_restrictions`.
+            in the same format as :meth:`get_page_restrictions`. While
+            identity privacy is active, each operation reports
+            ``user_count`` instead of ``users``.
 
         Raises:
             MCPAtlassianAuthenticationError: If authentication fails.
@@ -160,10 +162,16 @@ class RestrictionsMixin(ConfluenceClient):
             def _group_entry(name: str) -> dict[str, str]:
                 return {"type": "group", "name": name}
 
-            def _result_users(users: list[str]) -> list[Any]:
+            def _result_operation(
+                users: list[str], groups: list[str]
+            ) -> dict[str, Any]:
                 if not is_identity_privacy_runtime_active():
-                    return users
-                return [_privacy_user_source(_user_entry(user)) for user in users]
+                    return {"users": users, "groups": groups}
+                # The users are the caller's own input, not read from
+                # Confluence. Returned as user objects, the privacy adapter
+                # would answer each typed login or account ID with that
+                # person's alias, so only their number is reported.
+                return {"user_count": len(users), "groups": groups}
 
             payload = [
                 {
@@ -193,11 +201,8 @@ class RestrictionsMixin(ConfluenceClient):
             response.raise_for_status()
 
             return {
-                "read": {"users": _result_users(read_users), "groups": read_groups},
-                "update": {
-                    "users": _result_users(edit_users),
-                    "groups": edit_groups,
-                },
+                "read": _result_operation(read_users, read_groups),
+                "update": _result_operation(edit_users, edit_groups),
             }
         except HTTPError:
             raise
