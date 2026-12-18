@@ -40,7 +40,7 @@ from ..privacy.runtime import (
     error_details_redacted,
     privacy_safe_exception_detail,
 )
-from .base import BasePreprocessor
+from .base import BasePreprocessor, _keeps_sibling_positions, _replace_with
 
 logger = logging.getLogger("mcp-atlassian-with-bitbucket-and-privacy")
 
@@ -1139,6 +1139,7 @@ class ConfluencePreprocessor(BasePreprocessor):
         return re.sub(r"(<ac:task-body>)[ \t]+", r"\1", storage_html)
 
     @classmethod
+    @_keeps_sibling_positions
     def _apply_task_lists(cls, storage_html: str) -> str:
         """Convert GFM-style task list items to Confluence ac:task-list macros.
 
@@ -1166,10 +1167,25 @@ class ConfluencePreprocessor(BasePreprocessor):
         soup = BeautifulSoup(storage_html, "html.parser")
         rewritten = False
 
-        for unordered_list in soup.find_all("ul"):
+        # Lists that hold or sit inside another list. Looking up the ancestors
+        # of every list made deeply nested markup followed by many lists
+        # quadratic; each outermost list is searched once instead, and lists
+        # come in document order, so an outer list is seen before its inner
+        # ones.
+        unordered_lists = soup.find_all("ul")
+        nested: set[int] = set()
+        for unordered_list in unordered_lists:
+            if id(unordered_list) in nested or not isinstance(unordered_list, Tag):
+                continue
+            inner_lists = unordered_list.find_all("ul")
+            if inner_lists:
+                nested.add(id(unordered_list))
+                nested.update(id(inner) for inner in inner_lists)
+
+        for unordered_list in unordered_lists:
             if not isinstance(unordered_list, Tag):
                 continue
-            if unordered_list.find("ul") or unordered_list.find_parent("ul"):
+            if id(unordered_list) in nested:
                 continue
 
             items = unordered_list.find_all("li", recursive=False)
@@ -1200,7 +1216,7 @@ class ConfluencePreprocessor(BasePreprocessor):
 
             task_list = soup.new_tag("ac:task-list")
             for item, marker_text, match in matches:
-                marker_text.replace_with(match.group("body"))
+                _replace_with(marker_text, match.group("body"))
 
                 task = soup.new_tag("ac:task")
                 status = soup.new_tag("ac:task-status")
@@ -1215,7 +1231,7 @@ class ConfluencePreprocessor(BasePreprocessor):
                 task.extend((status, body))
                 task_list.append(task)
 
-            unordered_list.replace_with(task_list)
+            _replace_with(unordered_list, task_list)
             rewritten = True
 
         return str(soup) if rewritten else storage_html
@@ -1267,6 +1283,7 @@ class ConfluencePreprocessor(BasePreprocessor):
         return not parsed_src.scheme and not src.startswith(("/", "#"))
 
     @staticmethod
+    @_keeps_sibling_positions
     def _fix_attachment_images(storage_html: str) -> str:
         """Replace bare-filename ``<img>`` tags with Confluence attachment macros.
 
@@ -1309,7 +1326,9 @@ class ConfluencePreprocessor(BasePreprocessor):
             attachment = soup.new_tag("ri:attachment")
             attachment["ri:filename"] = attachment_name(src)
             attachment_image.append(attachment)
-            image.replace_with(attachment_image)
+            # replace_with looks the image up among its siblings, which made
+            # many sibling images quadratic.
+            _replace_with(image, attachment_image)
             rewritten = True
 
         return str(soup) if rewritten else storage_html
