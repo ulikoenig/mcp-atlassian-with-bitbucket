@@ -11,11 +11,16 @@ from ..utils import parse_date
 from ..utils.truncation import mark_truncated
 from ..utils.urls import path_segment, single_segment_ids
 from .client import JiraClient
+from .constants import MAX_TIME_SPENT_LENGTH
 
 logger = logging.getLogger("mcp-jira")
 
 # One worklog read stops after this many pages of 100 entries.
 MAX_WORKLOG_PAGES = 50
+
+# A run of digits with an optional unit letter. The digit run is always taken
+# whole, so matching is linear; a run without a unit letter is skipped.
+_TIME_COMPONENT_PATTERN = re.compile(r"(\d+)([wdhm])?")
 
 
 class WorklogMixin(JiraClient):
@@ -30,7 +35,17 @@ class WorklogMixin(JiraClient):
 
         Returns:
             Time spent in seconds
+
+        Raises:
+            ValueError: If the value is longer than MAX_TIME_SPENT_LENGTH.
         """
+        if len(time_spent) > MAX_TIME_SPENT_LENGTH:
+            msg = (
+                f"Time spent must be at most {MAX_TIME_SPENT_LENGTH} characters, "
+                "for example '1h 30m'."
+            )
+            raise ValueError(msg)
+
         # Base case for direct specification in seconds
         if time_spent.endswith("s"):
             try:
@@ -46,11 +61,11 @@ class WorklogMixin(JiraClient):
             "m": 60,  # minutes to seconds
         }
 
-        # Regular expression to find time components like 1w, 2d, 3h, 4m
-        pattern = r"(\d+)([wdhm])"
-        matches = re.findall(pattern, time_spent)
-
-        for value, unit in matches:
+        # Find time components like 1w, 2d, 3h, 4m
+        for match in _TIME_COMPONENT_PATTERN.finditer(time_spent):
+            value, unit = match.groups()
+            if not unit:
+                continue
             # Convert value to int and multiply by the unit in seconds
             seconds = int(value) * time_units[unit]
             total_seconds += seconds
@@ -62,7 +77,8 @@ class WorklogMixin(JiraClient):
             except ValueError:
                 # If all else fails, default to 60 seconds (1 minute)
                 logger.warning(
-                    f"Could not parse time: {time_spent}, defaulting to 60 seconds"
+                    "Could not parse time (%d characters), defaulting to 60 seconds",
+                    len(time_spent),
                 )
                 return 60
 

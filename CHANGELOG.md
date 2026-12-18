@@ -144,6 +144,10 @@ All notable changes to this project will be documented in this file.
   `jira_update_issue` drops such a field and names it in `operations_failed`,
   the other tools refuse the call. Without readable (or with empty) field
   metadata a `customfield_` key counts as a possible Sprint field
+- `time_spent` of `jira_add_worklog` and `worklog` of `jira_update_issue`
+  accept at most 64 characters, and the time is parsed in linear time. Before,
+  a long run of digits without a unit took quadratic time and held the server
+  for minutes. A time that cannot be parsed is logged by its length only
 - A tool whose credential check fails under identity privacy names the
   upstream HTTP status of that check (for example 403 or 503 while Jira is in
   maintenance) instead of only "failed while identity privacy was enabled";
