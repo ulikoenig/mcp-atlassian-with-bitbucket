@@ -93,6 +93,11 @@ All notable changes to this project will be documented in this file.
   escapes the identifier rules. The mail address shape of these rules bounds
   local part and domain, so a long run of address characters without `@`
   takes linear instead of quadratic time
+- A URL with `user:password@` in a Bitbucket `message`, `description` or
+  `text`, or in a Jira development-info commit message, loses its whole
+  userinfo again under identity privacy (`scheme://<redacted>@host`);
+  the mail address rule had taken the tail of the userinfo for an address
+  and left the login and part of the password in clear
 - Commit messages under identity privacy no longer name people in clear text:
   the `Author:` lines a squash commit lists for each combined commit,
   trailers such as `Co-authored-by:`, `Signed-off-by:` or `Reviewed-by:`, a
