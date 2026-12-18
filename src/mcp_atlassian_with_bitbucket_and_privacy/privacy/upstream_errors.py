@@ -22,13 +22,16 @@ result never reaches the caller.
 
 from __future__ import annotations
 
+import html
 import json
 import re
+import unicodedata
 from collections.abc import Callable, Iterable, Mapping
 from contextvars import ContextVar, Token
 from dataclasses import dataclass
 from dataclasses import replace as dataclass_replace
 from typing import Any, Literal
+from urllib.parse import unquote_plus
 
 from .alias_roundtrip import is_identity_alias
 from .error_templates import IDENTIFIER_SHAPES, PERSON, ErrorTemplateCatalog
@@ -204,6 +207,11 @@ class SlotGuard:
     safe value stays (an alias, a number, an issue key, a field id,
     punctuation, or something the caller passed); a known person becomes its
     alias; anything else becomes ``<redacted>``.
+
+    A value the caller may have passed in another spelling never becomes a
+    person's alias, as that would tie a name of the caller's choice to it:
+    the server decodes JSON text and the upstream unescapes query text, and
+    the template match collapses whitespace. Such a value is ``<redacted>``.
     """
 
     def __init__(
@@ -213,7 +221,10 @@ class SlotGuard:
         resolved: Mapping[str, str] | None = None,
         person_alias: Callable[[str], str | None] | None = None,
     ) -> None:
-        self._caller_texts = _caller_texts(caller_values)
+        self._caller_values = tuple(caller_values)
+        self._caller_texts = _caller_texts(self._caller_values)
+        self._caller_skeletons: list[str] | None = None
+        self._skeletons_built = False
         self._resolved = {
             raw.casefold(): alias for raw, alias in (resolved or {}).items() if raw
         }
@@ -235,6 +246,8 @@ class SlotGuard:
             return self._resolved[folded]
         if self._typed_by_caller(folded):
             return value
+        if self._spelled_by_caller(text):
+            return REDACTED
         return self._known_person(text) or REDACTED
 
     def value(self, value: str) -> str:
@@ -245,7 +258,21 @@ class SlotGuard:
             return self._resolved[folded]
         if _is_safe_quote(text, self._caller_texts):
             return value
+        if self._spelled_by_caller(text):
+            return REDACTED
         return self._known_person(text) or REDACTED
+
+    def _spelled_by_caller(self, text: str) -> bool:
+        """Return whether the caller may have passed ``text`` in any spelling."""
+        wanted = _skeleton(text)
+        if not wanted:
+            return False
+        if not self._skeletons_built:
+            self._caller_skeletons = _caller_skeletons(self._caller_values)
+            self._skeletons_built = True
+        if self._caller_skeletons is None:
+            return True
+        return any(wanted in skeleton for skeleton in self._caller_skeletons)
 
     def _typed_by_caller(self, folded: str) -> bool:
         pattern = re.compile(rf"(?<!\w){re.escape(folded)}(?!\w)")
@@ -559,6 +586,114 @@ def _caller_texts(values: Iterable[object]) -> list[str]:
     for value in values:
         collect(value, 0)
     return found
+
+
+_ESCAPE = re.compile(
+    r"\\(?:u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8})|x([0-9a-fA-F]{2})|(.))", re.DOTALL
+)
+_SIMPLE_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "b": "\b", "f": "\f"}
+_MAX_SKELETON_CHARS = 1024 * 1024
+
+
+def _skeleton(text: str) -> str:
+    """Return the letters and digits of ``text`` in compatibility form.
+
+    Whitespace, punctuation, case and Unicode-equivalent spellings do not
+    change the skeleton.
+    """
+    normalized = unicodedata.normalize("NFKC", text).casefold()
+    return "".join(char for char in normalized if char.isalnum())
+
+
+def _unescape(text: str) -> str:
+    """Resolve backslash escapes as JSON, JQL and Python strings write them."""
+
+    def replace(match: re.Match[str]) -> str:
+        code = match.group(1) or match.group(2) or match.group(3)
+        if code is not None:
+            number = int(code, 16)
+            return chr(number) if number <= 0x10FFFF else ""
+        char = match.group(4)
+        return _SIMPLE_ESCAPES.get(char, char)
+
+    return _ESCAPE.sub(replace, text)
+
+
+def _json_texts(text: str) -> list[str]:
+    """Return the keys and strings of ``text`` read as JSON, if it is JSON."""
+    if not text.lstrip().startswith(("{", "[", '"')):
+        return []
+    try:
+        decoded = json.loads(text)
+    except (ValueError, RecursionError):
+        return []
+    found: list[str] = []
+    _collect_strings(decoded, found, 0)
+    return found
+
+
+_MAX_COLLECTED = 2000
+
+
+def _collect_strings(value: object, found: list[str], depth: int) -> None:
+    """Append the keys and strings of ``value``; past the limits add a marker."""
+    if depth > 20 or len(found) > _MAX_COLLECTED:
+        found.extend([""] * (_MAX_COLLECTED + 1 - len(found)))
+        return
+    if isinstance(value, str):
+        found.append(value)
+    elif isinstance(value, Mapping):
+        for key, item in value.items():
+            _collect_strings(key, found, depth + 1)
+            _collect_strings(item, found, depth + 1)
+    elif isinstance(value, list | tuple | set | frozenset):
+        for item in value:
+            _collect_strings(item, found, depth + 1)
+
+
+def _caller_skeletons(values: Iterable[object]) -> list[str] | None:
+    """Return the skeleton of every text the caller passed, in every decoding.
+
+    The server reads JSON text arguments and reviewer lists, the upstream
+    unescapes query text, and a URL or a page may carry percent or HTML
+    escapes. Each text is taken as it is and decoded up to three times.
+    Returns ``None`` when the texts exceed the work budget, so the caller
+    treats every value as one the caller may have passed.
+    """
+    texts: list[str] = []
+    _collect_strings(tuple(values), texts, 0)
+    if len(texts) > _MAX_COLLECTED:
+        return None
+    skeletons: set[str] = set()
+    pending = texts
+    seen: set[str] = set()
+    budget = _MAX_SKELETON_CHARS
+    for _round in range(4):
+        decoded: list[str] = []
+        for text in pending:
+            if text in seen:
+                continue
+            budget -= len(text)
+            if budget < 0 or len(seen) >= 5000:
+                return None
+            seen.add(text)
+            skeletons.add(_skeleton(text))
+            from_json = _json_texts(text)
+            if len(from_json) > _MAX_COLLECTED:
+                return None
+            decoded.extend(from_json)
+            decoded.extend(
+                variant
+                for variant in (
+                    _unescape(text),
+                    unquote_plus(text),
+                    html.unescape(text),
+                )
+                if variant != text
+            )
+        pending = decoded
+    skeletons.discard("")
+    return sorted(skeletons)
 
 
 def _identifier_pattern(raw: str) -> re.Pattern[str]:

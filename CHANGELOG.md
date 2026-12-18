@@ -122,6 +122,11 @@ All notable changes to this project will be documented in this file.
   issue link field, and a well-known Epic field id is taken only while that
   field has no other type. Before, an id guess could pick the Sprint field
   and set a sprint although sprint changes were not allowed
+- An upstream error under identity privacy no longer shows the alias of a
+  known person for a name the caller sent in another spelling: a name the
+  caller's arguments contain after JSON, backslash, URL or HTML escapes are
+  decoded, or with other case, spacing, punctuation or Unicode compatibility
+  forms, reads `<redacted>` or as typed instead of the person's alias
 - Commit messages under identity privacy no longer name people in clear text:
   the `Author:` lines a squash commit lists for each combined commit,
   trailers such as `Co-authored-by:`, `Signed-off-by:` or `Reviewed-by:`, a
