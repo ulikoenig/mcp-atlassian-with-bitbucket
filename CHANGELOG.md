@@ -77,6 +77,11 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- The circuit breaker (`ATLASSIAN_CIRCUIT_BREAKER_THRESHOLD`) tells callers
+  of a site apart by a keyed fingerprint of `Authorization`, the passthrough
+  and custom headers and the client certificate. Before, it used only
+  `Authorization`, so in external-auth mode every user of a site shared one
+  breaker, and one user driving their own rate limit blocked all others
 - The index of recently protected people, used to recognize names in upstream
   error texts, is bounded independently of upstream content: keys longer than
   128 characters (and people with a longer login or id) are not recorded, a
