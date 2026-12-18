@@ -82,7 +82,8 @@ All notable changes to this project will be documented in this file.
   `IGNORE_HEADER_AUTH=true` (as the Helm chart's `authMode: external` sets
   it). Before, such sessions had no owner, and another user who knew the
   session id could post into, cancel in or end it. A request with other
-  passthrough values gets `404 Session not found`
+  passthrough values gets `404 Session not found`. Well-known tracing headers
+  such as `X-Request-ID` are passed through but not bound
 - The index of recently protected people, used to recognize names in upstream
   error texts, is bounded independently of upstream content: keys longer than
   128 characters (and people with a longer login or id) are not recorded, a

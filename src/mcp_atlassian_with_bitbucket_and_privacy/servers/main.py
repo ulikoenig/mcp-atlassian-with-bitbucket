@@ -683,6 +683,26 @@ _PASSTHROUGH_HEADER_ENVS = (
     "CONFLUENCE_PASSTHROUGH_HEADERS",
 )
 
+# Tracing headers carry a new value on every request, so they cannot tell who
+# owns a session. Passed through upstream as configured, never bound to one.
+_PER_REQUEST_HEADERS = frozenset(
+    {
+        "x-request-id",
+        "x-correlation-id",
+        "request-id",
+        "x-amzn-trace-id",
+        "x-cloud-trace-context",
+        "traceparent",
+        "tracestate",
+        "b3",
+        "x-b3-traceid",
+        "x-b3-spanid",
+        "x-b3-parentspanid",
+        "x-b3-sampled",
+        "x-b3-flags",
+    }
+)
+
 
 def _passthrough_identity(scope: Scope) -> list[list[str]]:
     """Return the passthrough headers that identify the caller, with values.
@@ -690,7 +710,8 @@ def _passthrough_identity(scope: Scope) -> list[list[str]]:
     In external-auth mode (``ATLASSIAN_EXTERNAL_AUTH_ENABLE``) a gateway puts
     each user's identity into the configured passthrough headers, which go
     upstream in place of an ``Authorization`` header. Outside that mode they
-    are not the caller's identity and the list is empty.
+    are not the caller's identity and the list is empty. Well-known tracing
+    headers (``_PER_REQUEST_HEADERS``) change per request and are left out.
 
     Args:
         scope: ASGI scope of the request.
@@ -704,7 +725,7 @@ def _passthrough_identity(scope: Scope) -> list[list[str]]:
         name.lower()
         for env in _PASSTHROUGH_HEADER_ENVS
         for name in get_header_names(env)
-    }
+    } - _PER_REQUEST_HEADERS
     values: dict[str, list[str]] = {}
     for raw_name, raw_value in scope.get("headers") or []:
         name = raw_name.decode("latin-1").lower()

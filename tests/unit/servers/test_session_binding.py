@@ -169,6 +169,74 @@ def test_passthrough_identity_needs_external_auth(
     assert _header_principal({}, []) is None
 
 
+def test_passthrough_identity_ignores_tracing_headers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The documented example passes X-Request-ID through with X-SSO-User."""
+    from mcp_atlassian_with_bitbucket_and_privacy.servers.main import (
+        _passthrough_identity,
+    )
+
+    monkeypatch.setenv("ATLASSIAN_EXTERNAL_AUTH_ENABLE", "true")
+    monkeypatch.setenv("JIRA_PASSTHROUGH_HEADERS", "X-SSO-User,X-Request-ID")
+    monkeypatch.setenv("CONFLUENCE_PASSTHROUGH_HEADERS", "traceparent")
+    first = {
+        "headers": [
+            (b"x-sso-user", b"alice"),
+            (b"x-request-id", b"1"),
+            (b"traceparent", b"00-aa-01-01"),
+        ]
+    }
+    second = {
+        "headers": [
+            (b"x-sso-user", b"alice"),
+            (b"x-request-id", b"2"),
+            (b"traceparent", b"00-bb-02-01"),
+        ]
+    }
+    assert _passthrough_identity(first) == [["x-sso-user", "alice"]]
+    assert _passthrough_identity(second) == _passthrough_identity(first)
+    assert _passthrough_identity({"headers": [(b"x-request-id", b"1")]}) == []
+
+
+@pytest.mark.anyio
+async def test_external_auth_session_survives_changing_request_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("ATLASSIAN_EXTERNAL_AUTH_ENABLE", "true")
+    monkeypatch.setenv("IGNORE_HEADER_AUTH", "true")
+    monkeypatch.setenv("JIRA_PASSTHROUGH_HEADERS", "X-SSO-User,X-Request-ID")
+    monkeypatch.setenv("CONFLUENCE_PASSTHROUGH_HEADERS", "X-SSO-User,X-Request-ID")
+    app = main_mcp.http_app(transport="streamable-http")
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:8000"
+        ) as client,
+    ):
+        alice = {"x-sso-user": "alice"}
+        opened = await client.post(
+            "/mcp",
+            headers={**_HEADERS, **alice, "x-request-id": "r1"},
+            json=_INITIALIZE,
+        )
+        assert opened.status_code == 200
+        session = {**alice, "mcp-session-id": opened.headers["mcp-session-id"]}
+        await client.post(
+            "/mcp",
+            headers={**_HEADERS, **session, "x-request-id": "r2"},
+            json=_INITIALIZED,
+        )
+        own = await client.post(
+            "/mcp", headers={**_HEADERS, **session, "x-request-id": "r3"}, json=_ping(2)
+        )
+        assert own.status_code == 200
+        bob = {**session, "x-sso-user": "bob", "x-request-id": "r3"}
+        assert (
+            await client.post("/mcp", headers={**_HEADERS, **bob}, json=_ping(3))
+        ).status_code == 404
+
+
 @pytest.mark.anyio
 @pytest.mark.parametrize("mode", ["IGNORE_HEADER_AUTH", "ALLOW_GLOBAL_CRED_FALLBACK"])
 async def test_external_auth_session_refuses_other_passthrough_identity(
