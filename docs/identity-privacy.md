@@ -396,6 +396,29 @@ Cloud workspace is recognised as personal only through a user or repository
 owner in the same response; a workspace returned alone is unchanged. Free text
 (titles, descriptions, comments) is not scanned.
 
+A caller cannot address a personal project or workspace by its owner's login
+while identity privacy is active, because the owner's alias in the answer would
+tell it which alias belongs to that login. A personal project key (`~LOGIN`, in
+any letter case and percent-encoding) is refused before any request, in
+`project_key`, `target_project_key`, `workspace`, `target_workspace`, a
+`PROJECT/repository` slug and the `project:` and `repo:` modifiers of
+`bitbucket_search_code`. A Cloud workspace cannot be recognised as personal
+before the request: an answer in which the workspace the caller named (slug or
+uuid) turns out to be a protected person's is withheld. This includes the
+caller's own personal project and workspace. The answer shows this only
+through a repository owner, the workspace object or a user whose nickname
+equals the slug, and only repository answers (`bitbucket_list_repositories`,
+`bitbucket_get_repository`, forks) carry the owner. Every other Cloud read
+tool for a repository (branches, tags, commits and comparisons, file history,
+blame, pull requests and their comments) names the repository without owner,
+so for a personal Cloud workspace named by its slug its answer is not
+withheld and shows the owner's alias, for example as commit author, next to
+the slug the caller typed; closing this would need a separate lookup of the
+workspace owner before each such call. On Cloud, the `query` of
+`bitbucket_list_repositories` matches the repository name only (no BBQL), and
+the `query` of `bitbucket_list_branches` is escaped, so caller text cannot add
+predicates on person fields.
+
 See [Free-text PII/NER Evaluation](free-text-pii-evaluation.md) for measured
 German/English precision, recall, false positives, resource cost, and the
 decision not to enable general scanning.

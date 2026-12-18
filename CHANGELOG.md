@@ -106,6 +106,21 @@ All notable changes to this project will be documented in this file.
   under identity privacy get the same protection as `message`,
   `description` and `text`: their `raw` text names no one in a trailer, a
   `Name <address>` pair or a mail address, and their `html` is withheld
+- Under identity privacy a Bitbucket tool no longer answers a login with its
+  alias when the caller names a personal project or workspace by its owner:
+  a personal project key (`~LOGIN`, any letter case or percent-encoding) is
+  refused before the request in project and workspace arguments, a
+  `PROJECT/repository` slug and the `project:` and `repo:` search modifiers,
+  and an answer for a Cloud workspace the caller named is withheld when it
+  shows that the workspace belongs to a protected person (a repository owner,
+  the workspace object or a matching nickname). Only repository answers
+  (`bitbucket_list_repositories`, `bitbucket_get_repository`, forks) carry
+  such an object; every other Cloud read tool for a repository (branches,
+  tags, commits and comparisons, file history, blame, pull requests and their
+  comments) answers without it, so its answer is not recognised and still
+  shows the owner's alias as author. On Cloud, the repository `query` matches
+  the name only and the branch `query` is escaped, so caller text cannot
+  filter on person fields
 - The protection of git identities in commit messages, pull-request texts and
   comments takes time linear in the text: a long token or a long run of
   blanks next to a single `<`, or a trailer line with a long blank run, no

@@ -526,3 +526,204 @@ def test_dc_compact_pull_request_hides_an_unknown_personal_login() -> None:
 
     _assert_clean(result)
     assert result["source"]["repo"].startswith("~")
+
+
+# --- the caller addresses a personal project or workspace by its owner -------
+
+
+def _cloud_personal_repository() -> dict[str, Any]:
+    return {
+        "type": "repository",
+        "name": "repo",
+        "slug": "repo",
+        "full_name": "jane-ws/repo",
+        "owner": _cloud_owner(),
+        "workspace": _cloud_workspace(),
+        "links": {"html": {"href": "https://bitbucket.org/jane-ws/repo"}},
+    }
+
+
+def _cloud_team_repository() -> dict[str, Any]:
+    return {
+        "type": "repository",
+        "name": "repo",
+        "slug": "repo",
+        "full_name": "team-ws/repo",
+        "owner": {
+            "type": "team",
+            "username": "team-ws",
+            "display_name": "Team",
+            "uuid": "{aaaaaaaa-0000-0000-0000-000000000001}",
+        },
+        "workspace": {
+            "type": "workspace",
+            "slug": "team-ws",
+            "uuid": "{aaaaaaaa-0000-0000-0000-000000000002}",
+            "name": "Team",
+        },
+        "links": {"html": {"href": "https://bitbucket.org/team-ws/repo"}},
+    }
+
+
+def _addressing_server(payload: Any, calls: list[dict[str, Any]]) -> FastMCP:
+    server = FastMCP("personal-addressing")
+    install_identity_privacy(server, config=_config())
+
+    @server.tool(name="bitbucket_list_repositories")
+    async def list_repositories(
+        workspace: str | None = None,
+        project_key: str | None = None,
+        query: str | None = None,
+    ) -> str:
+        calls.append({"workspace": workspace, "project_key": project_key})
+        return json.dumps(payload)
+
+    @server.tool(name="bitbucket_search_code")
+    async def search_code(
+        query: str, repo_slug: str | None = None, project_key: str | None = None
+    ) -> str:
+        calls.append({"query": query})
+        return json.dumps(payload)
+
+    @server.tool(name="bitbucket_fork_repository")
+    async def fork_repository(
+        repo_slug: str,
+        project_key: str | None = None,
+        target_project_key: str | None = None,
+    ) -> str:
+        calls.append({"repo_slug": repo_slug})
+        return json.dumps(payload)
+
+    return server
+
+
+@pytest.mark.security_regression
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("tool", "arguments"),
+    [
+        ("bitbucket_list_repositories", {"project_key": "~HUMAN01"}),
+        ("bitbucket_list_repositories", {"project_key": "~human01"}),
+        ("bitbucket_list_repositories", {"project_key": " %7Ehuman01"}),
+        ("bitbucket_list_repositories", {"project_key": "%257ehuman01"}),
+        ("bitbucket_list_repositories", {"workspace": "~human01"}),
+        ("bitbucket_search_code", {"query": "foo project:~human01"}),
+        ("bitbucket_search_code", {"query": 'foo PROJECT: "~human01"'}),
+        ("bitbucket_search_code", {"query": "foo repo:~human01/repo"}),
+        ("bitbucket_search_code", {"query": "foo repo:%7Ehuman01/repo"}),
+        ("bitbucket_search_code", {"query": "x", "repo_slug": "~human01/repo"}),
+        ("bitbucket_fork_repository", {"repo_slug": "r", "project_key": "~a"}),
+        (
+            "bitbucket_fork_repository",
+            {"repo_slug": "r", "target_project_key": "~human01"},
+        ),
+    ],
+)
+async def test_personal_project_key_is_refused_before_the_request(
+    tool: str, arguments: dict[str, Any]
+) -> None:
+    from fastmcp.exceptions import ToolError
+
+    calls: list[dict[str, Any]] = []
+    server = _addressing_server([_dc_repository()], calls)
+
+    with pytest.raises(ToolError, match="personal projects"):
+        await server.call_tool(tool, arguments)
+
+    assert calls == []
+
+
+@pytest.mark.security_regression
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "workspace",
+    [
+        "jane-ws",
+        "JANE-WS",
+        "jane%2Dws",
+        "{99999999-8888-7777-6666-555555555555}",
+        "%7B11111111-2222-3333-4444-555555555555%7D",
+    ],
+)
+async def test_cloud_personal_workspace_named_by_the_caller_is_withheld(
+    workspace: str,
+) -> None:
+    from fastmcp.exceptions import ToolError
+
+    calls: list[dict[str, Any]] = []
+    server = _addressing_server([_cloud_personal_repository()], calls)
+
+    with pytest.raises(ToolError, match="personal workspace") as raised:
+        await server.call_tool("bitbucket_list_repositories", {"workspace": workspace})
+
+    assert "pid:" not in str(raised.value)
+    assert len(calls) == 1
+
+
+@pytest.mark.security_regression
+@pytest.mark.anyio
+async def test_cloud_answer_without_owner_is_withheld_when_a_nickname_names_it() -> (
+    None
+):
+    # A branch answer carries its repository without owner; the workspace is
+    # recognised as personal only through a user whose nickname is the slug.
+    server = FastMCP("personal-addressing-branches")
+    install_identity_privacy(server, config=_config())
+    branch = {
+        "type": "branch",
+        "name": "main",
+        "target": {
+            "type": "commit",
+            "hash": "abc123",
+            "author": {
+                "type": "author",
+                "raw": "Jane Doe <jane@example.invalid>",
+                "user": {
+                    "type": "user",
+                    "nickname": "jane-ws",
+                    "display_name": "Jane Doe",
+                    "uuid": "{11111111-2222-3333-4444-555555555555}",
+                    "account_id": "557058:canary",
+                },
+            },
+            "repository": {
+                "type": "repository",
+                "name": "repo",
+                "full_name": "jane-ws/repo",
+            },
+        },
+    }
+
+    @server.tool(name="bitbucket_list_branches")
+    async def list_branches(workspace: str, repo_slug: str) -> str:
+        return json.dumps({"values": [branch]})
+
+    from fastmcp.exceptions import ToolError
+
+    with pytest.raises(ToolError, match="personal workspace") as raised:
+        await server.call_tool(
+            "bitbucket_list_branches", {"workspace": "jane-ws", "repo_slug": "repo"}
+        )
+
+    assert "pid:" not in str(raised.value)
+
+
+@pytest.mark.anyio
+async def test_team_and_shared_addressing_is_unchanged() -> None:
+    calls: list[dict[str, Any]] = []
+    team = _addressing_server([_cloud_team_repository()], calls)
+    result = await team.call_tool(
+        "bitbucket_list_repositories", {"workspace": "team-ws"}
+    )
+    assert result.structured_content is not None
+
+    shared = _addressing_server([_dc_shared_repository()], calls)
+    result = await shared.call_tool(
+        "bitbucket_list_repositories", {"project_key": "PROJ"}
+    )
+    assert "Shared Project" in result.content[0].text
+
+    # A personal repository found without naming its owner stays protected.
+    found = _addressing_server([_dc_repository()], calls)
+    result = await found.call_tool("bitbucket_search_code", {"query": "code"})
+    _assert_clean(result.content[0].text)
