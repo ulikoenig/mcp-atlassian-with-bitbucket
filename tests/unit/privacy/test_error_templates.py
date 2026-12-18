@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 
 import pytest
@@ -365,3 +366,24 @@ def test_the_configuration_reads_the_file(tmp_path: Path) -> None:
 )
 def test_identifier_shapes(text: str, found: bool) -> None:
     assert bool(IDENTIFIER_SHAPES.search(f"see {text} here")) is found
+
+
+def test_identifier_shapes_take_linear_time_on_a_run_without_at() -> None:
+    """A long run of address characters without ``@`` is no quadratic case."""
+
+    def elapsed(length: int) -> float:
+        text = "a" * length
+        started = time.perf_counter()
+        IDENTIFIER_SHAPES.sub("<redacted>", text)
+        return time.perf_counter() - started
+
+    elapsed(1_000)
+    small = min(elapsed(100_000) for _ in range(3))
+    large = min(elapsed(200_000) for _ in range(3))
+    assert large < 1.0
+    assert large < small * 4
+
+
+def test_a_mail_address_is_still_found_after_a_long_run() -> None:
+    text = "x" * 10_000 + " max.mustermann@example.com and a" * 2
+    assert IDENTIFIER_SHAPES.sub("<r>", text) == "x" * 10_000 + " <r> and a" * 2

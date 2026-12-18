@@ -348,7 +348,7 @@ class TestSearchErrorDetail:
     def _http_error(status: int, messages: list[str]) -> requests.HTTPError:
         response = requests.Response()
         response.status_code = status
-        response.json = lambda: {"errorMessages": messages}  # type: ignore[method-assign]
+        response._content = json.dumps({"errorMessages": messages}).encode()
         return requests.HTTPError(response=response)
 
     def test_field_error_shows_the_field_of_the_query(self):

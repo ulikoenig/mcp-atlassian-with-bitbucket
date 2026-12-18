@@ -27,6 +27,7 @@ import re
 from collections.abc import Callable, Iterable, Mapping
 from contextvars import ContextVar, Token
 from dataclasses import dataclass
+from dataclasses import replace as dataclass_replace
 from typing import Any, Literal
 
 from .alias_roundtrip import is_identity_alias
@@ -283,9 +284,14 @@ def reset_unmatched_scope(token: Token[list[tuple[UnmatchedText, int]] | None]) 
 
 
 def note_unmatched(item: UnmatchedText, status: int) -> None:
-    """Note a text without template, with its HTTP status, for the record."""
+    """Note a text without template, with its HTTP status, for the record.
+
+    The text is cut to ``MAX_TEXT`` characters, as on the main path.
+    """
     pending = _pending_unmatched.get()
     if pending is not None and len(pending) < MAX_ITEMS * 5:
+        if len(item.text) > MAX_TEXT:
+            item = dataclass_replace(item, text=bounded_error_text(item.text))
         pending.append((item, status))
 
 
@@ -375,6 +381,27 @@ def render_error_fields(
     )
 
 
+def bounded_error_text(text: str) -> str:
+    """Return ``text`` cut to ``MAX_TEXT`` characters.
+
+    A cut text also drops its last, incomplete word, so that the rest of a
+    mail address or account id the cut ran through cannot slip past the
+    identifier rules, which no longer recognize it.
+    """
+    if len(text) <= MAX_TEXT:
+        return text
+    cut = MAX_TEXT - 1
+    if not text[cut].isspace():
+        while cut > 0 and not text[cut - 1].isspace():
+            cut -= 1
+    return text[:cut] + "…"
+
+
+def error_body(response: object) -> Any:
+    """Return the decoded JSON of an answer of at most ``MAX_BODY_BYTES``."""
+    return _json_body(response)
+
+
 def _json_body(response: object) -> Any:
     """Return the decoded JSON of a small answer body, else None."""
     if response is None:
@@ -400,9 +427,7 @@ def _text(value: object) -> str | None:
     text = value.strip()
     if not text:
         return None
-    if len(text) > MAX_TEXT:
-        return text[: MAX_TEXT - 1] + "…"
-    return text
+    return bounded_error_text(text)
 
 
 class _Collected:

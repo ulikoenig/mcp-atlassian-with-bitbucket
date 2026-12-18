@@ -11,7 +11,15 @@ from requests.exceptions import HTTPError
 from ..exceptions import IdentityFreeError
 from ..utils.url_redaction import scrub_url_userinfo
 from .error_templates import active_error_template_catalog
-from .upstream_errors import REDACTED, SlotGuard, UnmatchedText, note_unmatched
+from .upstream_errors import (
+    MAX_ITEMS,
+    REDACTED,
+    SlotGuard,
+    UnmatchedText,
+    bounded_error_text,
+    error_body,
+    note_unmatched,
+)
 
 _MAX_JIRA_MESSAGES = 3
 
@@ -108,10 +116,12 @@ def safe_jira_message(message: object, *, field: str = "", status: int = 0) -> s
     The fixed text of a matching template is shown; each placeholder value
     only if it is safe on its own (a number, an issue key, a field id), as no
     caller arguments are at hand here. A message without template is noted
-    for the operator's record of the current tool call.
+    for the operator's record of the current tool call. Like on the main
+    path, only the first ``MAX_TEXT`` characters are matched and noted.
     """
     if not isinstance(message, str):
         return REDACTED
+    message = bounded_error_text(message)
     match = active_error_template_catalog().match("jira", message)
     if match is None:
         note_unmatched(
@@ -166,23 +176,24 @@ def privacy_safe_jira_error_reason(error: BaseException) -> str:
 def _jira_error_messages(response: object) -> list[tuple[str, object]]:
     """Return the ``errorMessages`` and the ``errors`` by field of a Jira answer.
 
-    A field key is a Jira field id, which names no person.
+    A field key is a Jira field id, which names no person. Like on the main
+    path, an answer larger than ``MAX_BODY_BYTES`` gives none, and at most
+    ``MAX_ITEMS`` messages and field errors each are read.
     """
-    try:
-        payload = response.json()  # type: ignore[attr-defined]
-    except Exception:  # noqa: BLE001 - an answer that is not JSON has none
-        return []
+    payload = error_body(response)
     if not isinstance(payload, dict):
         return []
     messages = payload.get("errorMessages")
     errors = payload.get("errors")
     found: list[tuple[str, object]] = (
-        [("", message) for message in messages] if isinstance(messages, list) else []
+        [("", message) for message in messages[:MAX_ITEMS]]
+        if isinstance(messages, list)
+        else []
     )
     if isinstance(errors, dict):
         found.extend(
             (str(field)[:100], message)
-            for field, message in errors.items()
+            for field, message in list(errors.items())[:MAX_ITEMS]
             if isinstance(field, str)
         )
     return found
