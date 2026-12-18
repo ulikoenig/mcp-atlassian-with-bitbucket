@@ -77,6 +77,18 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Under identity privacy a Bitbucket Cloud user's alias derives from the
+  account uuid instead of the `nickname`, which its owner chooses freely and
+  another account can share; a nickname or git author name no longer marks a
+  person as the caller (`You`). An alias that alias round-trip saw for two
+  different accounts is rejected instead of resolving to the last one seen,
+  so a reviewer write can no longer name another account. Cloud aliases no
+  longer equal the Jira or Confluence alias of a login spelled like the
+  nickname. A git identity without an account (`{name, emailAddress}` or a
+  bare author string) is never `You`, not even by its mail address, and its
+  alias is of a kind of its own: a committer can no longer take the alias of
+  an account by setting the account's login as git name. Such an alias is not
+  accepted for writes
 - The index of recently protected people, used to recognize names in upstream
   error texts, is bounded independently of upstream content: keys longer than
   128 characters (and people with a longer login or id) are not recorded, a

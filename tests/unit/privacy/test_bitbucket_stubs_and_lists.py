@@ -147,7 +147,18 @@ def _owned_repository(owner: dict[str, Any], workspace: str) -> dict[str, Any]:
     return {**_stub(workspace), "owner": owner}
 
 
-def test_repository_of_the_current_user_hides_the_workspace() -> None:
+@pytest.mark.parametrize(
+    ("current", "is_you"),
+    [
+        # The account id names the caller; a nickname anyone can choose
+        # does not.
+        ("557058:canary-account", True),
+        ("human01", False),
+    ],
+)
+def test_repository_of_the_current_user_hides_the_workspace(
+    current: str, is_you: bool
+) -> None:
     owner = {
         "type": "user",
         "display_name": "Canary Person",
@@ -157,13 +168,13 @@ def test_repository_of_the_current_user_hides_the_workspace() -> None:
 
     result = _transform(
         {"repository": _owned_repository(owner, "human01")},
-        current=CurrentIdentity.from_values("human01"),
+        current=CurrentIdentity.from_values(current),
     )
 
     text = json.dumps(result).casefold()
     assert "human01" not in text
     assert "canary" not in text
-    assert result["repository"]["owner"]["display_name"] == "You"
+    assert (result["repository"]["owner"]["display_name"] == "You") is is_you
 
 
 def test_repository_of_a_service_account_owner_stays_readable() -> None:

@@ -101,6 +101,9 @@ _IDENTITY_LIST_FIELDS = frozenset(
     }
 )
 _COMMIT_IDENTITY_FIELDS = frozenset({"author", "committer", "tagger"})
+#: Alias kind of a free-text git identity (name and address set by the
+#: committer), so that its alias never equals the alias of an account.
+_GIT_IDENTITY_KIND = "git_identity"
 _TEXT_BODY_KEYS = frozenset({"markup", "html"})
 #: Free text that can name people by git identity or trailer (commit message,
 #: pull-request description, comment); see ``git_identity_text``.
@@ -854,10 +857,23 @@ class BitbucketIdentityAdapter:
             # A free-text name (unmapped git identity, Cloud nickname) is no
             # basis for a service verdict by length: the type stays unknown.
             identity_class = IdentityClass(affiliation=identity_class.affiliation)
-        is_current = current_identity is not None and current_identity.matches(
-            login,
-            local_id,
-            *(value.get(key) for key in _EMAIL_KEYS),
+        # A Cloud nickname is chosen by its owner and not unique: another
+        # account can take the same one. Where the object has a stable id,
+        # that id alone names the person for the alias and the "You" match.
+        subject_login = login if has_login else None
+        # Without an account login or id the object is a git identity
+        # (``{name, emailAddress}``): its name and address are whatever the
+        # committer set. They never name the caller, and their alias is of a
+        # kind of its own, so it cannot equal the alias of an account.
+        free_text = not has_login and local_id is None
+        is_current = (
+            not free_text
+            and current_identity is not None
+            and current_identity.matches(
+                subject_login,
+                *(value.get(key) for key in _LOCAL_ID_KEYS),
+                *(value.get(key) for key in _EMAIL_KEYS),
+            )
         )
         if has_login and self._classifier.may_expose_service_display_name_and_login(
             identity_class
@@ -868,17 +884,28 @@ class BitbucketIdentityAdapter:
                 is_current=is_current,
             )
 
-        protected_identifier = self._protected_identifier(
-            login=login,
-            local_id=local_id,
-            identity_class=identity_class,
+        protected_identifier = (
+            self._protected_identifier(
+                login=None,
+                local_id=login,
+                identity_class=identity_class,
+                entity_kind=_GIT_IDENTITY_KIND,
+                register=False,
+            )
+            if free_text
+            else self._protected_identifier(
+                login=subject_login,
+                local_id=local_id,
+                identity_class=identity_class,
+            )
         )
-        self._observe_person(
-            value,
-            login=login,
-            local_id=local_id,
-            protected_identifier=protected_identifier,
-        )
+        if not free_text:
+            self._observe_person(
+                value,
+                login=subject_login,
+                local_id=local_id,
+                protected_identifier=protected_identifier,
+            )
         label = (
             "You"
             if is_current
@@ -943,12 +970,26 @@ class BitbucketIdentityAdapter:
         identity_class = IdentityClass(
             affiliation=self._classifier.classify(login).affiliation
         )
-        if current_identity is not None and current_identity.matches(value):
+        # A free-text name (git author) can be anyone's: it never names the
+        # caller.
+        if (
+            treat_as_login
+            and current_identity is not None
+            and current_identity.matches(value)
+        ):
             return "You"
+        if treat_as_login:
+            return self._protected_identifier(
+                login=login,
+                local_id=None,
+                identity_class=identity_class,
+            )
         return self._protected_identifier(
-            login=login,
-            local_id=None if treat_as_login else value,
+            login=None,
+            local_id=value,
             identity_class=identity_class,
+            entity_kind=_GIT_IDENTITY_KIND,
+            register=False,
         )
 
     def person_alias(self, text: str) -> str | None:
@@ -1018,6 +1059,7 @@ class BitbucketIdentityAdapter:
         local_id: str | None,
         identity_class: IdentityClass,
         register: bool = True,
+        entity_kind: str = "user",
     ) -> str:
         anonymous = (
             "anon:bitbucket:user:"
@@ -1030,6 +1072,7 @@ class BitbucketIdentityAdapter:
             IdentitySource(
                 connector=ToolService.BITBUCKET.value,
                 instance=self._instance,
+                entity_kind=entity_kind,
                 login=login,
                 local_id=local_id,
             )

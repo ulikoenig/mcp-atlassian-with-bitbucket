@@ -535,3 +535,90 @@ def test_records_expire_after_the_skipped_scans() -> None:
     clock.current = boundary + timedelta(days=1, hours=1)
     with pytest.raises(AliasResolutionError, match="expired"):
         _resolve(registry, alias="pid:v1:late")
+
+
+@pytest.mark.security_regression
+def test_alias_registered_for_two_accounts_resolves_to_neither() -> None:
+    registry = AliasRoundtripRegistry(_config())
+    _register(registry, login="first-user", local_id="first-id")
+    _register(registry, login="second-user", local_id="second-id")
+
+    for prefer_local_id in (False, True):
+        with pytest.raises(AliasResolutionError):
+            _resolve(registry, prefer_local_id=prefer_local_id)
+    # A later sighting of either account does not clear the conflict.
+    _register(registry, login="first-user", local_id="first-id")
+    with pytest.raises(AliasResolutionError):
+        _resolve(registry)
+
+
+def test_alias_registered_again_for_the_same_account_still_resolves() -> None:
+    registry = AliasRoundtripRegistry(_config())
+    _register(registry, login="Target-User", local_id=None)
+    _register(registry, login="target-user", local_id="target-id")
+    _register(registry, login=None, local_id="target-id")
+
+    assert _resolve(registry) == "target-user"
+    assert _resolve(registry, prefer_local_id=True) == "target-id"
+
+
+def _cloud_user(uuid: str, account_id: str) -> dict[str, Any]:
+    return {
+        "type": "user",
+        "nickname": "trusted",
+        "uuid": uuid,
+        "account_id": account_id,
+        "display_name": "Same Nickname",
+    }
+
+
+@pytest.mark.security_regression
+def test_cloud_accounts_with_one_nickname_keep_apart() -> None:
+    from mcp_atlassian_with_bitbucket_and_privacy.privacy import CurrentIdentity
+
+    config = _config()
+    registry = AliasRoundtripRegistry(config)
+    adapter = BitbucketIdentityAdapter(
+        config,
+        instance="https://bitbucket.example",
+        alias_roundtrip_registry=registry,
+    )
+    registry_scope = begin_alias_roundtrip_registry_scope(registry)
+    caller_scope = begin_alias_caller_scope()
+    try:
+        record_alias_caller(
+            ToolService.BITBUCKET, "https://bitbucket.example", "caller-token"
+        )
+        protected = adapter.transform(
+            tool_name="bitbucket_list_pull_requests",
+            policy=ToolResponsePolicy(
+                service=ToolService.BITBUCKET,
+                category=ResponseCategory.STRUCTURED,
+            ),
+            value={
+                "trusted": _cloud_user("{trusted-uuid}", "trusted-account"),
+                "attacker": _cloud_user("{attacker-uuid}", "attacker-account"),
+            },
+            # The caller's own login equals the shared nickname.
+            current_identity=CurrentIdentity.from_values("trusted"),
+        )
+        trusted = protected["trusted"]
+        attacker = protected["attacker"]
+        assert trusted["uuid"] != attacker["uuid"]
+        assert trusted["nickname"] != attacker["nickname"]
+        assert "is_current_user" not in trusted
+        assert "is_current_user" not in attacker
+        assert "You" not in (trusted["display_name"], attacker["display_name"])
+
+        client = SimpleNamespace(
+            config=SimpleNamespace(is_cloud=True, url="https://bitbucket.example")
+        )
+        assert _resolve_bitbucket_reviewers(trusted["uuid"], client) == [
+            "{trusted-uuid}"
+        ]
+        assert _resolve_bitbucket_reviewers(attacker["uuid"], client) == [
+            "{attacker-uuid}"
+        ]
+    finally:
+        reset_alias_caller_scope(caller_scope)
+        reset_alias_roundtrip_registry_scope(registry_scope)
