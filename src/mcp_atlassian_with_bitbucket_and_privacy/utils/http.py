@@ -23,7 +23,7 @@ import threading
 import time
 import zlib
 from collections import OrderedDict
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Generic, Protocol, TypeVar
@@ -568,15 +568,57 @@ def _request_upstream(args: tuple[object, ...], kwargs: dict[str, object]) -> st
     return upstream_key(url) if isinstance(url, str) else ""
 
 
-def _request_principal(args: tuple[object, ...], kwargs: dict[str, object]) -> str:
-    """Return the upstream site plus a keyed fingerprint of the credential."""
+#: Header that carries the caller's identity on every session. Passthrough and
+#: custom headers registered through ``bind_credentials_to_host`` (a ``Cookie``
+#: forwarded from the gateway among them) are added per adapter. A ``Cookie``
+#: the session's own cookie jar adds is left out: upstream and load-balancer
+#: cookies change between responses and would split one caller's breaker.
+_PRINCIPAL_HEADERS = ("Authorization",)
+
+
+def _request_principal(
+    args: tuple[object, ...],
+    kwargs: dict[str, object],
+    credential_headers: Iterable[str] = (),
+) -> str:
+    """Return the upstream site plus a keyed fingerprint of the caller.
+
+    The fingerprint covers whatever identifies the caller on the session: the
+    ``Authorization`` header, the headers registered as credentials
+    (passthrough and custom headers, such as a forwarded ``Cookie`` or an SSO
+    user header in external-auth mode) and the client certificate. Without any of these, the site alone is the key. Raw values
+    never become part of the key.
+
+    Args:
+        args: Positional arguments of the adapter's ``send``.
+        kwargs: Keyword arguments of the adapter's ``send``.
+        credential_headers: Header names registered as credentials.
+
+    Returns:
+        The breaker key.
+    """
     site = _request_upstream(args, kwargs)
     request = args[0] if args else kwargs.get("request")
     headers = getattr(request, "headers", None)
-    credential = headers.get("Authorization") if headers is not None else None
-    if not isinstance(credential, str) or not credential:
+    names: dict[str, str] = {}
+    for name in (*_PRINCIPAL_HEADERS, *credential_headers):
+        names.setdefault(name.lower(), name)
+    parts: list[str] = []
+    if headers is not None:
+        for lower in sorted(names):
+            value = headers.get(names[lower])
+            if isinstance(value, bytes):
+                value = value.decode("latin-1")
+            if isinstance(value, str) and value:
+                parts.append(f"{lower}:{len(value)}:{value}")
+    cert = kwargs.get("cert")
+    if cert:
+        text = repr(cert)
+        parts.append(f"cert:{len(text)}:{text}")
+    if not parts:
         return site
-    digest = hmac.new(_CREDENTIAL_KEY, credential.encode(), hashlib.sha256)
+    material = "\n".join(parts).encode("utf-8", "surrogatepass")
+    digest = hmac.new(_CREDENTIAL_KEY, material, hashlib.sha256)
     return f"{site}#{digest.hexdigest()[:32]}"
 
 
@@ -687,7 +729,9 @@ def _wrap_adapter_circuit_breaker(
 
     def breaker_send(*args: object, **kwargs: object) -> object:
         with _circuit_breakers.use(
-            _request_principal(args, kwargs),
+            _request_principal(
+                args, kwargs, getattr(adapter, "_credential_headers", ())
+            ),
             lambda: _CircuitBreaker(threshold, cooldown),
         ) as breaker:
             probe = breaker.before_send()

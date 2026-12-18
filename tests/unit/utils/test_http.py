@@ -1110,6 +1110,124 @@ def test_circuit_breaker_is_per_credential_on_one_site(
     assert len(sent_b) == 1
 
 
+def _passthrough_session(
+    statuses: dict[str, int], sso_user: str
+) -> tuple[Session, list[str], dict[str, threading.Event]]:
+    """External-auth session: no Authorization, identity in a passthrough header.
+
+    ``statuses`` maps a host to its answer; a host mapped to 0 blocks until its
+    event in the returned dict is set, then answers 200.
+    """
+    from mcp_atlassian_with_bitbucket_and_privacy.utils.ssrf_adapter import (
+        bind_credentials_to_host,
+        mount_ssrf_pinning,
+    )
+
+    session = Session()
+    mount_ssrf_pinning(session)
+    sent: list[str] = []
+    gates: dict[str, threading.Event] = {"entered": threading.Event()}
+    gates["release"] = threading.Event()
+
+    def fake_send(request, **kwargs):
+        sent.append(request.url)
+        code = next(c for host, c in statuses.items() if host in request.url)
+        if code == 0:
+            gates["entered"].set()
+            gates["release"].wait(5)
+            code = 200
+        resp = Response()
+        resp.status_code = code
+        resp.url = request.url
+        resp.request = request
+        resp._content = b"{}"
+        return resp
+
+    for adapter in session.adapters.values():
+        adapter.send = fake_send  # type: ignore[method-assign]
+    session.headers.pop("Authorization", None)
+    session.headers["X-SSO-User"] = sso_user
+    bind_credentials_to_host(session, "https://site.example.net", ["X-SSO-User"])
+    return session, sent, gates
+
+
+def test_circuit_breaker_is_per_passthrough_identity(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Sessions that differ only in a passthrough header do not share a breaker."""
+    from mcp_atlassian_with_bitbucket_and_privacy.utils import http
+
+    monkeypatch.setenv("ATLASSIAN_CIRCUIT_BREAKER_THRESHOLD", "2")
+    monkeypatch.setenv("ATLASSIAN_CIRCUIT_BREAKER_COOLDOWN", "60")
+    monkeypatch.setenv("ATLASSIAN_RETRY_TOTAL", "0")
+    url = "https://site.example.net/rest/api/2/myself"
+    user_a, _, _ = _passthrough_session({"site.example.net": 429}, "alice-secret")
+    user_b, sent_b, _ = _passthrough_session({"site.example.net": 200}, "bob")
+    for session in (user_a, user_b):
+        configure_circuit_breaker(session, service="Jira")
+
+    for _ in range(2):
+        assert user_a.get(url).status_code == 429
+    with pytest.raises(CircuitBreakerOpenError):
+        user_a.get(url)
+
+    assert user_b.get(url).status_code == 200
+    assert len(sent_b) == 1
+    keys = list(http._circuit_breakers._entries)
+    assert len(keys) == 2
+    assert all("alice-secret" not in key and "bob" not in key for key in keys)
+
+
+def test_circuit_breaker_probe_is_per_passthrough_identity(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """A probe in flight for one identity does not block another identity."""
+    monkeypatch.setenv("ATLASSIAN_CIRCUIT_BREAKER_THRESHOLD", "1")
+    monkeypatch.setenv("ATLASSIAN_CIRCUIT_BREAKER_COOLDOWN", "0.05")
+    monkeypatch.setenv("ATLASSIAN_RETRY_TOTAL", "0")
+    statuses = {"site.example.net/first": 429, "site.example.net/probe": 0}
+    user_a, _, gates = _passthrough_session(statuses, "alice")
+    user_b, sent_b, _ = _passthrough_session({"site.example.net": 200}, "bob")
+    for session in (user_a, user_b):
+        configure_circuit_breaker(session, service="Jira")
+
+    assert user_a.get("https://site.example.net/first").status_code == 429
+    time.sleep(0.1)
+    probe = threading.Thread(
+        target=user_a.get, args=("https://site.example.net/probe",)
+    )
+    probe.start()
+    try:
+        assert gates["entered"].wait(5)
+        with pytest.raises(CircuitBreakerOpenError):
+            user_a.get("https://site.example.net/probe")
+        assert user_b.get("https://site.example.net/x").status_code == 200
+        assert len(sent_b) == 1
+    finally:
+        gates["release"].set()
+        probe.join(5)
+
+
+def test_circuit_breaker_shared_identity_keeps_one_breaker(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Sessions with the same passthrough identity still share their breaker."""
+    monkeypatch.setenv("ATLASSIAN_CIRCUIT_BREAKER_THRESHOLD", "2")
+    monkeypatch.setenv("ATLASSIAN_CIRCUIT_BREAKER_COOLDOWN", "60")
+    monkeypatch.setenv("ATLASSIAN_RETRY_TOTAL", "0")
+    url = "https://site.example.net/rest/api/2/myself"
+    first, _, _ = _passthrough_session({"site.example.net": 429}, "alice")
+    second, sent, _ = _passthrough_session({"site.example.net": 200}, "alice")
+    for session in (first, second):
+        configure_circuit_breaker(session, service="Jira")
+
+    for _ in range(2):
+        first.get(url)
+    with pytest.raises(CircuitBreakerOpenError):
+        second.get(url)
+    assert sent == []
+
+
 def test_circuit_breaker_credential_keys_stay_bounded_and_hide_secrets(
     monkeypatch: pytest.MonkeyPatch,
 ):
