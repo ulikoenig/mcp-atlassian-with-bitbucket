@@ -329,6 +329,97 @@ def test_restore_blocks_leaves_unknown_placeholders() -> None:
     )
 
 
+def _back_reference_chain(
+    prefix: str, first: str, depth: int, repeats: int
+) -> list[str]:
+    """Blocks that each repeat the placeholder of the block stored before."""
+    return [first] + [f"\x00{prefix}{i}\x00" * repeats for i in range(depth)]
+
+
+@pytest.mark.parametrize("first", ["x" * 10, ""])
+def test_restore_blocks_bounds_repeated_back_references(first: str) -> None:
+    """Repeated back references no longer expand to repeats ** depth copies."""
+    storage = _back_reference_chain("P", first, depth=40, repeats=10)
+    text = "\x00P40\x00"
+    size = len(text) + sum(map(len, storage))
+    result: list[str] = []
+    _finishes_in_budget(lambda: result.append(_restore_blocks(text, storage, "P")))
+    assert len(result[0]) <= 3 * size
+
+
+def _placeholder_chain_markdown(prefix: str) -> str:
+    """Fenced blocks that each repeat the placeholder of the block before."""
+    blocks = ["```\nAAAAAAAA\n```"]
+    for i in range(30):
+        placeholder = f"\x00{prefix}{i}\x00"
+        blocks.append("```\n" + placeholder * 10 + "\n```")
+    return "\n".join(blocks)
+
+
+def test_markdown_to_jira_ignores_placeholder_shaped_input(
+    jira: JiraPreprocessor,
+) -> None:
+    text = _placeholder_chain_markdown("CODEBLOCK")
+    result: list[str] = []
+    _finishes_in_budget(lambda: result.append(jira.markdown_to_jira(text)))
+    assert "\x00" not in result[0]
+    assert len(result[0]) <= 2 * len(text)
+    assert "CODEBLOCK0CODEBLOCK0" in result[0]
+
+
+def test_markdown_to_jira_ignores_inline_and_url_placeholders(
+    jira: JiraPreprocessor,
+) -> None:
+    text = "`a` \x00INLINECODE0\x00 [b](\x00MARKDOWNURL0\x00) [c](https://x.test)"
+    assert jira.markdown_to_jira(text) == (
+        "{{a}} INLINECODE0 [b|MARKDOWNURL0] [c|https://x.test]"
+    )
+
+
+def test_jira_to_markdown_ignores_placeholder_shaped_input(
+    jira: JiraPreprocessor,
+) -> None:
+    text = "{code}x{code}" + "".join(
+        "{noformat}" + f"\x00CODEBLOCK{i}\x00" * 10 + "{noformat}" for i in range(30)
+    )
+    text += " {{y}} \x00INLINECODE0\x00"
+    result: list[str] = []
+    _finishes_in_budget(lambda: result.append(jira.jira_to_markdown(text)))
+    assert "\x00" not in result[0]
+    assert len(result[0]) <= 2 * len(text)
+
+
+def test_jira_to_markdown_keeps_code_inside_noformat(jira: JiraPreprocessor) -> None:
+    """A code block inside a noformat block is still restored."""
+    assert jira.jira_to_markdown("{noformat}{code}x{code}{noformat}") == (
+        "```\n```\nx\n```\n```"
+    )
+
+
+def test_html_conversion_ignores_placeholder_shaped_input(
+    base: BasePreprocessor,
+) -> None:
+    text = _placeholder_chain_markdown("HTMLCVTBLOCK") + " `\x00HTMLCVTINLINE0\x00`"
+    text += " <b>bold</b>"
+    result: list[str] = []
+    _finishes_in_budget(lambda: result.append(base._convert_html_to_markdown(text)))
+    assert "\x00" not in result[0]
+    assert len(result[0]) <= 2 * len(text)
+
+
+def test_rendered_user_neutralising_ignores_placeholder_shaped_input(
+    base: BasePreprocessor,
+) -> None:
+    text = _placeholder_chain_markdown("HTMLCVTBLOCK")
+    text += ' <a class="user-hover" rel="someone" href="#">Some One</a>'
+    result: list[str] = []
+    _finishes_in_budget(
+        lambda: result.append(base._neutralise_rendered_user_html(text))
+    )
+    assert "\x00" not in result[0]
+    assert len(result[0]) <= 2 * len(text)
+
+
 # --- Confluence storage -> Markdown (process_html_content) ----------------
 
 

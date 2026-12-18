@@ -382,6 +382,22 @@ def md(html: str, **options: Any) -> str:
     return str(_LinearWhitespaceConverter(**options).convert(html))
 
 
+#: Restoring placeholders reads at most this many times as many characters as
+#: the text and the stored blocks hold together (see ``_restore_blocks``).
+_RESTORE_SIZE_FACTOR = 2
+
+
+def _strip_placeholder_sentinels(text: str) -> str:
+    """Remove the NUL character that delimits conversion placeholders.
+
+    The converters mark text they set aside with placeholders of the form
+    NUL, prefix, number, NUL. Caller or upstream text must not carry that
+    shape, or it would be taken for a placeholder the converter made, so a
+    conversion removes NUL from its input before setting anything aside.
+    """
+    return text.replace("\x00", "") if "\x00" in text else text
+
+
 def _extract_blocks(
     text: str,
     pattern: str,
@@ -448,6 +464,11 @@ def _restore_blocks(text: str, storage: list[str], prefix: str) -> str:
     Replaces in reverse order (highest index first) to avoid
     index collisions when placeholder text contains digits.
 
+    The work and the result are bounded linearly by the text and the stored
+    blocks: once the characters read while restoring pass
+    ``_RESTORE_SIZE_FACTOR`` times their total length, further placeholders
+    stay as they are instead of being expanded again.
+
     Args:
         text: Text with placeholders.
         storage: List of stored blocks.
@@ -460,7 +481,7 @@ def _restore_blocks(text: str, storage: list[str], prefix: str) -> str:
         return text
     pattern = re.compile(f"\x00{re.escape(prefix)}([0-9]+)\x00")
     max_digits = len(str(len(storage) - 1))
-    expanded: list[str] = []
+    size_limit = _RESTORE_SIZE_FACTOR * (len(text) + sum(map(len, storage)))
 
     def _index(match: re.Match[str], limit: int) -> int | None:
         digits = match.group(1)
@@ -470,24 +491,33 @@ def _restore_blocks(text: str, storage: list[str], prefix: str) -> str:
         return index if index < limit else None
 
     # Restoring from the highest index down let a block take in the blocks
-    # stored before it; expanding each block once in storage order keeps that,
-    # and the text is then restored in a single pass instead of once per block.
-    for limit, block in enumerate(storage):
-        if "\x00" in block:
-            block = pattern.sub(
-                lambda m, limit=limit: (
-                    m.group(0) if (i := _index(m, limit)) is None else expanded[i]
-                ),
-                block,
-            )
-        expanded.append(block)
-
-    return pattern.sub(
-        lambda m: (
-            m.group(0) if (i := _index(m, len(expanded))) is None else expanded[i]
-        ),
-        text,
-    )
+    # stored before it; a block is therefore restored with the blocks stored
+    # before it. The text and the blocks are written out in one pass, a block
+    # where its placeholder is, with an explicit stack instead of recursion.
+    # Expanding each placeholder anew let text that repeats placeholders of
+    # blocks that repeat placeholders grow exponentially, hence the limit. A
+    # placeholder counts towards it even when expanded, so blocks that expand
+    # to nothing cannot be read over and over either.
+    parts: list[str] = []
+    size = 0
+    stack: list[tuple[str, int, int]] = [(text, 0, len(storage))]
+    while stack:
+        source, pos, limit = stack.pop()
+        while (match := pattern.search(source, pos)) is not None:
+            parts.append(source[pos : match.start()])
+            size += match.end() - pos
+            pos = match.end()
+            index = _index(match, limit) if size <= size_limit else None
+            if index is None:
+                parts.append(match.group(0))
+                continue
+            stack.append((source, pos, limit))
+            stack.append((storage[index], 0, index))
+            break
+        else:
+            parts.append(source[pos:])
+            size += len(source) - pos
+    return "".join(parts)
 
 
 def _rendered_user_href(tag: Tag) -> str:
@@ -1695,7 +1725,9 @@ class BasePreprocessor:
             return text
         code_blocks: list[str] = []
         inline_codes: list[str] = []
-        protected = _extract_fenced_blocks(text, code_blocks, "HTMLCVTBLOCK")
+        # Text shaped like a placeholder would be restored as one.
+        protected = _strip_placeholder_sentinels(text)
+        protected = _extract_fenced_blocks(protected, code_blocks, "HTMLCVTBLOCK")
         protected = _extract_blocks(
             protected,
             r"`[^`]+`",
@@ -1722,6 +1754,8 @@ class BasePreprocessor:
         code_blocks: list[str] = []
         inline_codes: list[str] = []
 
+        # Text shaped like a placeholder would be restored as one.
+        text = _strip_placeholder_sentinels(text)
         text = _extract_fenced_blocks(text, code_blocks, "HTMLCVTBLOCK")
         text = _extract_blocks(
             text,
