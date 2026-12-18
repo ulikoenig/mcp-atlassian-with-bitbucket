@@ -131,6 +131,14 @@ All notable changes to this project will be documented in this file.
   (where the known authors and reviewers are replaced in the text as well) and
   `message`, `description` and `text` in Bitbucket responses. A name in
   running text without such a shape stays as it is
+- A Jira custom field whose display name is `by_assignee`, `assignee_names`
+  or `children` keeps its field id with `use_display_names=true`, and the
+  assignee aggregate under identity privacy copies only plain counts. Before,
+  a field named `by_assignee` made the privacy filter read the whole issue as
+  an epic summary and pass the field's raw value (a user object with name,
+  login and mail address) through. The `assignee` of an unassigned summary row
+  is no longer copied unchecked: it reads `Unassigned` (or the empty name the
+  summary writes)
 - Compact Bitbucket Server/DC pull requests under identity privacy no longer
   show the login of a personal project owner: the `~login` head of
   `source.repo` and `destination.repo` and the `/users/<login>/` segment of
