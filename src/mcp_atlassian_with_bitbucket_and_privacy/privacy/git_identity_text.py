@@ -16,6 +16,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 
+from ..utils.url_redaction import scrub_url_userinfo
 from .mentions import NEUTRAL_EMAIL
 
 #: Trailer keys git and the common forges write before a person.
@@ -70,6 +71,11 @@ def protect_git_identities(text: str, alias: Callable[[str], str]) -> str:
     """
     if not text:
         return text
+    if "://" in text and "@" in text:
+        # URL userinfo first: the address rules below would take the tail of
+        # ``user:password@host`` for a mail address, consume its ``@`` and so
+        # hide the login and the password from the userinfo scrubber.
+        text = scrub_url_userinfo(text)
     text = _TRAILER.sub(
         lambda match: match.group("lead") + _alias_of_value(match["value"], alias),
         text,

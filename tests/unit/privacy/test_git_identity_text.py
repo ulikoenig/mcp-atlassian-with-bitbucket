@@ -21,6 +21,8 @@ from mcp_atlassian_with_bitbucket_and_privacy.privacy.git_identity_text import (
 )
 from mcp_atlassian_with_bitbucket_and_privacy.privacy.mentions import NEUTRAL_EMAIL
 
+# Built with _AT, so that no URL with a password is spelled out.
+_AT = "@"
 _NOW = datetime(2026, 10, 5, 12, tzinfo=timezone.utc)
 _AUTHOR = "Canary Author"
 _SQUASHED = "Canary Squashed"
@@ -110,7 +112,32 @@ def test_text_without_people_is_unchanged() -> None:
         "Author information follows below."
     )
 
-    assert protect_git_identities(text, _alias) == text
+    # Only the URL userinfo goes, as in every other Bitbucket string.
+    assert protect_git_identities(text, _alias) == text.replace(
+        "ssh://git@", "ssh://<redacted>@"
+    )
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        (
+            f"https://jroe:s3cret{_AT}git.example/r.git",
+            "https://<redacted>@git.example/r.git",
+        ),
+        (
+            f"https://jroe:a=b!c{_AT}git.example/r.git",
+            "https://<redacted>@git.example/r.git",
+        ),
+        ("https://jroe@git.example/r.git", "https://<redacted>@git.example/r.git"),
+    ],
+)
+def test_url_userinfo_is_removed_before_the_address_rules(
+    url: str, expected: str
+) -> None:
+    result = protect_git_identities(f"Clone {url} or mail jroe@corp.example", _alias)
+
+    assert result == f"Clone {expected} or mail {NEUTRAL_EMAIL}"
 
 
 def test_already_protected_value_drops_its_address() -> None:
