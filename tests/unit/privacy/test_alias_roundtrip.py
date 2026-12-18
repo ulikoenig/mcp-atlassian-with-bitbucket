@@ -716,6 +716,53 @@ def test_assignment_logs_of_the_http_library_carry_no_mapped_login(
     assert _LOG_ALIAS in text
 
 
+@pytest.mark.parametrize(
+    "login",
+    ["j.gro\u00df-7f3e", "\ufb01le.owner-7f3e"],
+    ids=["sharp-s", "ligature"],
+)
+def test_logins_whose_case_fold_differs_are_put_back_as_the_alias(
+    login: str,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # "ß" folds to "ss" and "ﬁ" to "fi"; a case-insensitive pattern of the
+    # folded form alone misses the raw text. The watcher call of the library
+    # logs the login at INFO and sends it as the JSON body.
+    monkeypatch.setenv("IDENTITY_PRIVACY_REDACT_ERRORS", "false")
+    fetcher = JiraFetcher(
+        config=JiraConfig(
+            url="https://jira.example",
+            auth_type="pat",
+            personal_token="t",
+        )
+    )
+    monkeypatch.setattr(
+        fetcher.jira._session,
+        "request",
+        lambda method, url, **kwargs: _upstream_response(204, ""),
+    )
+    logger = logging.getLogger("mcp-atlassian-with-bitbucket-and-privacy.test")
+    with debug_logs(caplog):
+        with _resolved_in_privacy_call(login=login, local_id=None) as resolved:
+            assert resolved == login
+            fetcher.jira.issue_add_watcher("A-1", resolved)
+            logger.info("user %s failed", resolved.upper())
+            logger.info("body %s", json.dumps({"name": resolved}, ensure_ascii=False))
+            logger.info("folded %s", resolved.casefold())
+            try:
+                raise ValueError(f"Could not find account ID for user: {resolved}")
+            except ValueError:
+                logger.warning("assign failed", exc_info=True)
+
+    text = caplog.text
+    assert "Adding user" in text
+    escaped = json.dumps(login)[1:-1]
+    for spelling in {login, login.upper(), login.casefold(), escaped}:
+        assert spelling.casefold() not in text.casefold(), spelling
+    assert text.count(_LOG_ALIAS) >= 5
+
+
 def test_response_bodies_of_the_http_library_are_kept_without_privacy(
     caplog: pytest.LogCaptureFixture,
 ) -> None:

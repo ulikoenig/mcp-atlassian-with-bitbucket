@@ -125,20 +125,45 @@ def _identifier_spellings(identifier: str) -> set[str]:
 
 
 def _replace_resolved_identifiers(text: str, resolved: dict[str, str]) -> str:
-    """Put back the alias for each raw identifier resolved in this call."""
-    by_spelling: dict[str, str] = {}
+    """Put back the alias for each raw identifier resolved in this call.
+
+    A case-insensitive pattern compares single characters only, so it never
+    matches "ß" against the "ss" of its case-folded form. The pattern therefore
+    holds each spelling as written and case-folded, and only the lookup of the
+    alias folds the matched text.
+    """
+    forms: dict[str, str] = {}
     for identifier, alias in resolved.items():
         for spelling in _identifier_spellings(identifier):
-            by_spelling.setdefault(spelling.casefold(), alias)
-    if not by_spelling:
+            forms.setdefault(spelling, alias)
+            forms.setdefault(spelling.casefold(), alias)
+    if not forms:
         return text
+    by_folded: dict[str, str] = {}
+    for form, alias in forms.items():
+        by_folded.setdefault(form.casefold(), alias)
     alternatives = "|".join(
-        re.escape(spelling) for spelling in sorted(by_spelling, key=len, reverse=True)
+        re.escape(form) for form in sorted(forms, key=len, reverse=True)
     )
     pattern = re.compile(
         rf"(?<![0-9A-Za-z])(?:{alternatives})(?![0-9A-Za-z])", re.IGNORECASE
     )
-    return pattern.sub(lambda match: by_spelling[match.group(0).casefold()], text)
+
+    def alias_of(match: re.Match[str]) -> str:
+        found = match.group(0)
+        alias = by_folded.get(found.casefold())
+        if alias is not None:
+            return alias
+        return next(
+            (
+                candidate
+                for form, candidate in forms.items()
+                if re.fullmatch(re.escape(form), found, re.IGNORECASE)
+            ),
+            REDACTED,
+        )
+
+    return pattern.sub(alias_of, text)
 
 
 # The Jira and Confluence library logs each response body at DEBUG. That body
