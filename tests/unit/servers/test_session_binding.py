@@ -259,7 +259,8 @@ async def test_external_auth_session_refuses_other_passthrough_identity(
             "/mcp", headers={**_HEADERS, **_ALICE, **session}, json=_INITIALIZED
         )
 
-        for other in (_BOB, {"cookie": "sso=dummy-a"}, {}):
+        others: tuple[dict[str, str], ...] = (_BOB, {"cookie": "sso=dummy-a"}, {})
+        for other in others:
             foreign = {**_HEADERS, **other, **session}
             assert (
                 await client.post("/mcp", headers=foreign, json=_ping(2))
