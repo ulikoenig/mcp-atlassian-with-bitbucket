@@ -219,9 +219,8 @@ async def test_write_contract_preserves_arguments_and_protects_response() -> Non
 @pytest.mark.security_regression
 @pytest.mark.anyio
 @pytest.mark.parametrize("mode", [PrivacyMode.PSEUDONYMIZE, PrivacyMode.ANONYMIZE])
-@pytest.mark.parametrize("key", ["by_assignee", "assignee_names"])
 async def test_custom_field_under_an_aggregate_key_stays_protected(
-    mode: PrivacyMode, key: str
+    mode: PrivacyMode,
 ) -> None:
     from dataclasses import replace
 
@@ -230,13 +229,15 @@ async def test_custom_field_under_an_aggregate_key_stays_protected(
     if mode is PrivacyMode.ANONYMIZE:
         config = replace(config, pseudonym_key=None)
     install_identity_privacy(server, config=config)
+    # The user object comes last: in anonymize mode all envelope keys share
+    # one bucket, and the last value is the one that would survive.
     issue = {
         "key": "TEST-1",
         "summary": "Aggregate key",
-        key: {
-            "value": _dc_human(),
-            "_identity_schema": "user",
+        "by_assignee": {
             "field_id": "customfield_10009",
+            "_identity_schema": "user",
+            "value": _dc_human(),
         },
     }
 
@@ -250,6 +251,40 @@ async def test_custom_field_under_an_aggregate_key_stays_protected(
     for canary in ("human01", "CANARY", "canary.dc", "avatar.example"):
         assert canary not in text, canary
     assert "_identity_schema" not in text
+
+
+@pytest.mark.security_regression
+@pytest.mark.anyio
+@pytest.mark.parametrize("enveloped", [False, True])
+async def test_unassigned_summary_row_does_not_pass_a_user_through(
+    enveloped: bool,
+) -> None:
+    server = FastMCP("jira-unassigned-row")
+    install_identity_privacy(server, config=_config())
+    summary = {
+        "by_assignee": {},
+        "children": [{"assignee_key": "unassigned", "assignee": _dc_human()}],
+    }
+    issue: dict[str, Any] = {"key": "TEST-1", "summary": "Unassigned row"}
+    if enveloped:
+        # The JSON value of an app custom field may carry any keys.
+        issue["customfield_10050"] = {
+            "value": summary,
+            "field_id": "customfield_10050",
+        }
+    else:
+        issue.update(summary)
+
+    @server.tool(name="jira_get_issue")
+    async def get_issue() -> str:
+        return json.dumps(issue)
+
+    output = _parse_wrapped_result(await server.call_tool("jira_get_issue", {}))
+
+    text = json.dumps(output)
+    for canary in ("human01", "CANARY", "canary.dc", "avatar.example"):
+        assert canary not in text, canary
+    assert '"Unassigned"' in text
 
 
 @pytest.mark.parametrize("name", ["by_assignee", "assignee_names", "children"])

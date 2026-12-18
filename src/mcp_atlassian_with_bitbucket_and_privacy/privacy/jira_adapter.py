@@ -533,11 +533,24 @@ class JiraIdentityAdapter:
         result = self._walk(rest, current_identity=current_identity)
         if "assignee" in child:
             result["assignee"] = (
-                child["assignee"]
+                self._unassigned_label(child["assignee"])
                 if bucket == _UNASSIGNED_BUCKET
                 else self._summary_bucket(bucket, current_identity=current_identity)
             )
         return result
+
+    @staticmethod
+    def _unassigned_label(value: Any) -> str:
+        """Return the assignee of an unassigned row without passing a value on.
+
+        The producer writes ``Unassigned`` or the empty display name of an
+        empty assignee object. Anything else (a user object or a name in a
+        custom field shaped like the summary) is never walked, so it becomes
+        ``Unassigned``.
+        """
+        if isinstance(value, str) and value.strip().casefold() in {"", "unassigned"}:
+            return value
+        return "Unassigned"
 
     def _summary_bucket(
         self,

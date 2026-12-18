@@ -136,7 +136,9 @@ All notable changes to this project will be documented in this file.
   assignee aggregate under identity privacy copies only plain counts. Before,
   a field named `by_assignee` made the privacy filter read the whole issue as
   an epic summary and pass the field's raw value (a user object with name,
-  login and mail address) through
+  login and mail address) through. The `assignee` of an unassigned summary row
+  is no longer copied unchecked: it reads `Unassigned` (or the empty name the
+  summary writes)
 - Compact Bitbucket Server/DC pull requests under identity privacy no longer
   show the login of a personal project owner: the `~login` head of
   `source.repo` and `destination.repo` and the `/users/<login>/` segment of
