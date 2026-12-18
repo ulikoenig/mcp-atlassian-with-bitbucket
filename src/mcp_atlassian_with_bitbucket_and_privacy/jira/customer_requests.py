@@ -705,6 +705,12 @@ class CustomerRequestsMixin(JiraClient):
                 message = f"{prefix} field_id={field_id}: {privacy_safe_exception_detail(exc)}"
                 raise ValueError(message) from exc
 
+        # The values are fields of the new issue: an issue or sprint they name
+        # must be inside JIRA_PROJECTS_FILTER, as on issue creation.
+        self.ensure_request_field_references_allowed(  # type: ignore[attr-defined]
+            formatted_field_values
+        )
+
         payload: dict[str, Any] = {
             "serviceDeskId": str(service_desk_id),
             "requestTypeId": str(request_type_id),

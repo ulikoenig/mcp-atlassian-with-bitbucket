@@ -81,6 +81,25 @@ def _issue_references(value: object) -> list[object]:
     return [value]
 
 
+def _linked_issue_references(value: object) -> list[object]:
+    """Return every issue a Linked issues field value names.
+
+    A list is read item by item. A link names its issue in ``inwardIssue``,
+    ``outwardIssue`` or ``issue``; an item may also be the issue itself (key,
+    ID or ``{"key"|"id"}``). Any other shape is returned unchanged so the
+    check denies it.
+    """
+    if isinstance(value, list):
+        return [ref for item in value for ref in _linked_issue_references(item)]
+    if isinstance(value, dict):
+        sides = [
+            value[n] for n in ("inwardIssue", "outwardIssue", "issue") if n in value
+        ]
+        if sides:
+            return [ref for side in sides for ref in _issue_references(side)]
+    return _issue_references(value)
+
+
 _REFERENCE_VERBS = ("set", "add", "edit")
 
 # What the field metadata says a custom field holds, for a write payload.
@@ -924,6 +943,34 @@ class ScopeMixin(JiraClient):
                 self.ensure_issue_allowed(ref)
         for sprint in sprints:
             self.ensure_sprint_allowed(sprint)
+
+    def ensure_request_field_references_allowed(
+        self, field_values: dict[str, Any] | None
+    ) -> None:
+        """Check the issues and sprints a service desk request payload names.
+
+        The ``requestFieldValues`` of a customer request are fields of the new
+        issue, so they get the check of an issue create
+        (:meth:`ensure_issue_relations_allowed`): parent, Epic Link, Parent
+        Link, Sprint and the shape check of unclassified custom fields, which
+        fails closed without field metadata. A Linked issues field
+        (``issuelinks``) names further issues, and each must be allowed too.
+
+        Args:
+            field_values: The ``requestFieldValues`` sent to Jira.
+        """
+        if self.allowed_projects() is None:
+            return
+        values = dict(field_values or {})
+        links = [
+            values.pop(name)
+            for name in list(values)
+            if normalize_field_name(str(name)) == "issuelinks"
+        ]
+        self.ensure_issue_relations_allowed(values)
+        for link in links:
+            for ref in _linked_issue_references(link):
+                self.ensure_issue_allowed(ref)
 
     def _write_field_kinds(self) -> dict[str, str] | None:
         """Classify the custom fields of the instance from its field metadata.
