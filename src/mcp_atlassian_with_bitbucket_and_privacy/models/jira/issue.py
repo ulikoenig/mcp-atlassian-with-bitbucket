@@ -489,7 +489,7 @@ def _restrict_rendered_value(
     """
     if isinstance(value, str):
         return _restrict_rendered_html(value, allowed, jira_origin)
-    if value is None or isinstance(value, (bool, int, float)):
+    if value is None or isinstance(value, bool | int | float):
         return value
     if isinstance(value, list | tuple):
         items = (_restrict_rendered_value(v, allowed, jira_origin) for v in value)
