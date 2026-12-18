@@ -1,8 +1,11 @@
 """Tests for Jira Service Management customer request operations."""
 
+import json
+from collections.abc import Iterator
 from unittest.mock import MagicMock
 
 import pytest
+from requests import Response
 from requests.exceptions import HTTPError
 
 import mcp_atlassian_with_bitbucket_and_privacy.jira.customer_requests as customer_requests_module
@@ -12,6 +15,11 @@ from mcp_atlassian_with_bitbucket_and_privacy.models.jira import (
     JiraRequestTypeFieldsResult,
     JiraRequestTypesResult,
 )
+from mcp_atlassian_with_bitbucket_and_privacy.privacy.runtime import (
+    begin_identity_privacy_runtime,
+    reset_identity_privacy_runtime,
+)
+from tests.utils.log_capture import debug_logs
 
 
 def _make_customer_requests_fetcher(jira_fetcher: JiraFetcher) -> JiraFetcher:
@@ -627,3 +635,126 @@ def test_create_customer_request_attachment_failure_adds_warning(
     assert "JSM_CUSTOMER_REQUEST_ATTACH_ERROR" in result.warnings[0]
     assert "issue_key=SUP-101" in result.warnings[0]
     assert fetcher.jira.post.call_count == 1
+
+
+_PERSON = "Erika Kanarienvogel-Musterfrau"
+
+
+def _jsm_error(status_code: int, payload: dict) -> HTTPError:
+    """Create an HTTPError carrying a real JSON answer that names a person."""
+    response = Response()
+    response.status_code = status_code
+    response._content = json.dumps(payload).encode()
+    return HTTPError(f"{status_code} Client Error: {_PERSON}", response=response)
+
+
+@pytest.fixture
+def privacy_runtime(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    monkeypatch.delenv("IDENTITY_PRIVACY_REDACT_ERRORS", raising=False)
+    token = begin_identity_privacy_runtime()
+    try:
+        yield
+    finally:
+        reset_identity_privacy_runtime(token)
+
+
+def test_on_behalf_fallback_warning_withholds_jira_text_under_privacy(
+    jira_fetcher: JiraFetcher,
+    privacy_runtime: None,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    fetcher = _make_customer_requests_fetcher(jira_fetcher)
+    fetcher.jira.get = MagicMock(return_value={"requestTypeFields": []})
+    fetcher.jira.post = MagicMock(
+        side_effect=[
+            _jsm_error(
+                400,
+                {
+                    "errorMessage": f"Unknown user {_PERSON}",
+                    "errors": {"raiseOnBehalfOf": f"Unknown user {_PERSON}"},
+                },
+            ),
+            {"issueId": "10011", "issueKey": "SUP-102"},
+        ]
+    )
+
+    with debug_logs(caplog):
+        result = fetcher.create_customer_request(
+            service_desk_id="4",
+            request_type_id="23",
+            request_field_values={"summary": "Fallback test"},
+            raise_on_behalf_of="typed.by.caller",
+        )
+
+    # The retry still decides on Jira's own text.
+    assert result.created_mode == "created_as_agent_fallback"
+    warning = result.warnings[0]
+    assert "JSM_CUSTOMER_REQUEST_ON_BEHALF_FALLBACK" in warning
+    assert "status=400" in warning
+    assert "raise_on_behalf_of='typed.by.caller'" in warning
+    assert "Kanarienvogel" not in str(result.to_simplified_dict())
+    assert caplog.records
+    assert "Kanarienvogel" not in caplog.text
+
+
+def test_attachment_warning_withholds_jira_text_under_privacy(
+    jira_fetcher: JiraFetcher,
+    privacy_runtime: None,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    fetcher = _make_customer_requests_fetcher(jira_fetcher)
+    fetcher.jira.get = MagicMock(return_value={"requestTypeFields": []})
+    fetcher.jira._session = MagicMock()
+    fetcher.jira._session.post = MagicMock(
+        side_effect=_jsm_error(
+            403, {"errorMessages": [f"{_PERSON} may not attach files"]}
+        )
+    )
+    fetcher.jira.post = MagicMock(
+        return_value={"issueId": "10010", "issueKey": "SUP-101"}
+    )
+
+    with debug_logs(caplog):
+        result = fetcher.create_customer_request(
+            service_desk_id="4",
+            request_type_id="23",
+            request_field_values={"summary": "With attachment"},
+            attachments=[
+                {"filename": "a.txt", "mime_type": "text/plain", "base64": "aGVsbG8="}
+            ],
+        )
+
+    assert result.request_key == "SUP-101"
+    assert "JSM_CUSTOMER_REQUEST_ATTACH_ERROR" in result.warnings[0]
+    assert "Kanarienvogel" not in str(result.to_simplified_dict())
+    assert caplog.records
+    assert "Kanarienvogel" not in caplog.text
+
+
+def test_request_error_log_keeps_jira_text_when_redaction_is_off(
+    jira_fetcher: JiraFetcher,
+    privacy_runtime: None,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("IDENTITY_PRIVACY_REDACT_ERRORS", "false")
+    fetcher = _make_customer_requests_fetcher(jira_fetcher)
+    fetcher.jira.get = MagicMock(return_value={"requestTypeFields": []})
+    fetcher.jira.post = MagicMock(
+        side_effect=[
+            _jsm_error(400, {"errorMessage": f"Unknown user {_PERSON}"}),
+            {"issueId": "10011", "issueKey": "SUP-102"},
+        ]
+    )
+
+    with debug_logs(caplog):
+        result = fetcher.create_customer_request(
+            service_desk_id="4",
+            request_type_id="23",
+            request_field_values={"summary": "Fallback test"},
+            raise_on_behalf_of="typed.by.caller",
+        )
+
+    # The caller's view never widens; only the operator's log does.
+    assert "Kanarienvogel" not in str(result.to_simplified_dict())
+    assert "Kanarienvogel" in caplog.text

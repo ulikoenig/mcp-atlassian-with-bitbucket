@@ -20,7 +20,10 @@ from requests.auth import HTTPBasicAuth
 from requests.exceptions import HTTPError
 
 from ..models.jira import ProFormaForm
-from ..privacy.runtime import privacy_safe_exception_detail
+from ..privacy.runtime import (
+    privacy_safe_exception_detail,
+    privacy_safe_http_error_body,
+)
 from ..utils.ssrf_adapter import bind_credentials_to_host, mount_ssrf_pinning
 from ..utils.urls import make_ssrf_redirect_hook, path_segment
 from .client import JiraClient
@@ -158,7 +161,7 @@ class FormsApiMixin(JiraClient):
                     return json_response
                 except HTTPError as e:
                     logger.error(
-                        f"HTTP error in Forms API (OAuth): {privacy_safe_exception_detail(e)} - Response: {e.response.text[:500]}"
+                        f"HTTP error in Forms API (OAuth): {privacy_safe_exception_detail(e)} - Response: {privacy_safe_http_error_body(e)[:500]}"
                     )
                     raise handle_forms_http_error(
                         e, "Forms API request", endpoint
@@ -205,7 +208,7 @@ class FormsApiMixin(JiraClient):
 
             except HTTPError as e:
                 logger.error(
-                    f"HTTP error in Forms API ({self.config.auth_type}): {privacy_safe_exception_detail(e)} - Response: {e.response.text[:500]}"
+                    f"HTTP error in Forms API ({self.config.auth_type}): {privacy_safe_exception_detail(e)} - Response: {privacy_safe_http_error_body(e)[:500]}"
                 )
                 raise handle_forms_http_error(e, "Forms API request", endpoint) from e
             except requests.RequestException as e:

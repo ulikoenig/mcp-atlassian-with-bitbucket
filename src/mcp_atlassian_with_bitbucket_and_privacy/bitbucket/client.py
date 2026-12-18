@@ -22,6 +22,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from mcp_atlassian_with_bitbucket_and_privacy.privacy.runtime import (
+    error_details_redacted,
     is_identity_privacy_runtime_active,
 )
 from mcp_atlassian_with_bitbucket_and_privacy.utils.env import get_int_env
@@ -421,7 +422,10 @@ class BitbucketClient:
                 self._request("GET", "/application-properties")
             logger.debug("Bitbucket connection validated successfully")
         except Exception as e:
-            logger.warning(f"Bitbucket connection validation failed: {e}")
+            logger.warning(
+                "Bitbucket connection validation failed: %s",
+                type(e).__name__ if error_details_redacted() else e,
+            )
 
     def _build_url(self, path: str, base_url: str | None = None) -> str:
         """Build full URL from relative path.
@@ -518,8 +522,12 @@ class BitbucketClient:
                 if attempt < _MAX_RETRIES - 1:
                     delay = _RETRY_BASE_DELAY * (2**attempt)
                     logger.warning(
-                        f"Bitbucket API connection error: {e}, "
-                        f"retrying in {delay:.1f}s (attempt {attempt + 1}/{_MAX_RETRIES})"
+                        "Bitbucket API connection error: %s, retrying in %.1fs "
+                        "(attempt %d/%d)",
+                        type(e).__name__ if error_details_redacted() else e,
+                        delay,
+                        attempt + 1,
+                        _MAX_RETRIES,
                     )
                     _pause(delay)
                     continue

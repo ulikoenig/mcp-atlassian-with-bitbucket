@@ -428,7 +428,7 @@ class DevelopmentMixin(JiraClient):
                 "Could not discover application types for %s: %s; falling back "
                 "to common application types",
                 issue_key,
-                e,
+                privacy_safe_exception_detail(e),
             )
             return fallback_types
 

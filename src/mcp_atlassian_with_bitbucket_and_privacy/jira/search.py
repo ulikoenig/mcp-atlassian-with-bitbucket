@@ -7,7 +7,10 @@ import requests
 from requests.exceptions import HTTPError
 
 from ..models.jira import JiraSearchResult
-from ..privacy.runtime import privacy_safe_exception_detail
+from ..privacy.runtime import (
+    privacy_safe_exception_detail,
+    privacy_safe_http_error_body,
+)
 from ..utils.decorators import handle_auth_errors
 from ..utils.pagination import clamp_limit
 from ..utils.query_scope import and_scope_clause
@@ -305,7 +308,8 @@ class SearchMixin(JiraClient, IssueOperationsProto):
             return search_result
         except requests.HTTPError as e:
             logger.error(
-                f"Error searching issues for board with JQL '{board_id}': {str(e.response.content)}"
+                f"Error searching issues for board with JQL '{board_id}': "
+                f"{privacy_safe_http_error_body(e)}"
             )
             raise Exception(
                 f"Error searching issues for board with JQL: {str(e.response.content)}"

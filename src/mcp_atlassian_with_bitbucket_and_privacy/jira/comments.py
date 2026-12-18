@@ -658,7 +658,7 @@ class CommentsMixin(JiraClient):
                 "Failed to preserve existing media on comment %s of %s: %s",
                 comment_id,
                 issue_key,
-                exc,
+                privacy_safe_exception_detail(exc),
             )
             return comment_adf
 

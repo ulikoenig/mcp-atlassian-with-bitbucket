@@ -6,6 +6,8 @@ import mimetypes
 from collections.abc import Callable
 from typing import Any
 
+from .logging import error_details_redacted
+
 logger = logging.getLogger(__name__)
 
 # Maximum attachment size for inline download (50 MB).
@@ -191,7 +193,7 @@ def fetch_and_encode_attachment(
             "Failed to fetch attachment '%s' from %s",
             filename,
             url,
-            exc_info=True,
+            exc_info=not error_details_redacted(),
         )
         return None, None, 0
 

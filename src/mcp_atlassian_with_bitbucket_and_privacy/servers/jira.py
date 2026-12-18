@@ -32,9 +32,11 @@ from mcp_atlassian_with_bitbucket_and_privacy.privacy.alias_roundtrip import (
 )
 from mcp_atlassian_with_bitbucket_and_privacy.privacy.registry import ToolService
 from mcp_atlassian_with_bitbucket_and_privacy.privacy.runtime import (
+    error_details_redacted,
     is_identity_privacy_runtime_active,
     privacy_safe_exception_detail,
     privacy_safe_jira_error_reason,
+    privacy_safe_value,
 )
 from mcp_atlassian_with_bitbucket_and_privacy.servers.async_utils import (
     run_fetcher_call,
@@ -821,8 +823,10 @@ async def get_user_profile(
             error_message = (
                 "An unexpected error occurred while fetching the user profile."
             )
-            logger.exception(
-                f"Unexpected error in get_user_profile for '{user_identifier}':"
+            logger.error(
+                "Unexpected error in get_user_profile for '%s':",
+                privacy_safe_value(user_identifier),
+                exc_info=not error_details_redacted(),
             )
         error_result = {
             "success": False,
@@ -831,7 +835,9 @@ async def get_user_profile(
         }
         logger.log(
             log_level,
-            f"get_user_profile failed for '{user_identifier}': {error_message}",
+            "get_user_profile failed for '%s': %s",
+            privacy_safe_value(user_identifier),
+            error_message,
         )
         response_data = error_result
     return json.dumps(response_data, indent=2, ensure_ascii=False)
@@ -963,11 +969,16 @@ async def search_assignable_users(
             error_message = f"Network or API Error: {privacy_safe_exception_detail(e)}"
         else:
             error_message = "An unexpected error occurred while searching users."
-            logger.exception(
-                f"Unexpected error in search_assignable_users for {query!r}:"
+            logger.error(
+                "Unexpected error in search_assignable_users for %s:",
+                privacy_safe_value(repr(query)),
+                exc_info=not error_details_redacted(),
             )
         logger.log(
-            log_level, f"search_assignable_users failed for {query!r}: {error_message}"
+            log_level,
+            "search_assignable_users failed for %s: %s",
+            privacy_safe_value(repr(query)),
+            error_message,
         )
         response_data = {
             "success": False,
@@ -3145,7 +3156,7 @@ async def update_issue(
                 "Error updating fields for issue %s: %s",
                 issue_key,
                 detail,
-                exc_info=True,
+                exc_info=not error_details_redacted(),
             )
             operations_failed.append(f"fields_updated: {detail}")
 
@@ -3168,7 +3179,7 @@ async def update_issue(
                 "Error transitioning issue %s: %s",
                 issue_key,
                 detail,
-                exc_info=True,
+                exc_info=not error_details_redacted(),
             )
             operations_failed.append(f"transition: {detail}")
 
@@ -3188,7 +3199,7 @@ async def update_issue(
                 "Error adding comment to issue %s: %s",
                 issue_key,
                 detail,
-                exc_info=True,
+                exc_info=not error_details_redacted(),
             )
             operations_failed.append(f"comment: {detail}")
 
@@ -3207,7 +3218,7 @@ async def update_issue(
                 "Error adding worklog to issue %s: %s",
                 issue_key,
                 detail,
-                exc_info=True,
+                exc_info=not error_details_redacted(),
             )
             operations_failed.append(f"worklog: {detail}")
 
@@ -3224,7 +3235,7 @@ async def update_issue(
             "Error re-fetching issue %s: %s",
             issue_key,
             detail,
-            exc_info=True,
+            exc_info=not error_details_redacted(),
         )
         operations_failed.append(f"refetch: {detail}")
 
@@ -3337,7 +3348,7 @@ async def assign_issue(
     except Exception as e:
         logger.error(
             f"Error assigning issue {issue_key}: {privacy_safe_exception_detail(e)}",
-            exc_info=True,
+            exc_info=not error_details_redacted(),
         )
         raise ValueError(
             f"Failed to assign issue {issue_key}: {privacy_safe_exception_detail(e)}"
@@ -3446,7 +3457,7 @@ async def move_issue(
     except Exception as e:
         logger.error(
             f"Error moving issue {issue_key} to project {target_project_key}: {privacy_safe_exception_detail(e)}",
-            exc_info=True,
+            exc_info=not error_details_redacted(),
         )
         raise ValueError(
             f"Failed to move issue {issue_key}: {privacy_safe_exception_detail(e)}"
@@ -5025,7 +5036,7 @@ async def create_version(
     except Exception as e:
         logger.error(
             f"Error creating version in project {project_key}: {privacy_safe_exception_detail(e)}",
-            exc_info=True,
+            exc_info=not error_details_redacted(),
         )
         return json.dumps(
             {"success": False, "error": privacy_safe_exception_detail(e)},
@@ -5113,7 +5124,7 @@ async def batch_create_versions(
         except Exception as e:
             logger.error(
                 f"Error creating version in batch for project {project_key}: {privacy_safe_exception_detail(e)}",
-                exc_info=True,
+                exc_info=not error_details_redacted(),
             )
             results.append(
                 {
@@ -5198,7 +5209,7 @@ async def update_version(
     except Exception as e:
         logger.error(
             f"Error updating version {version_id}: {privacy_safe_exception_detail(e)}",
-            exc_info=True,
+            exc_info=not error_details_redacted(),
         )
         return json.dumps(
             {"success": False, "error": privacy_safe_exception_detail(e)},
@@ -5253,8 +5264,9 @@ async def get_issue_proforma_forms(
             error_message = (
                 "An unexpected error occurred while fetching ProForma forms."
             )
-            logger.exception(
-                f"Unexpected error in get_issue_proforma_forms for '{issue_key}':"
+            logger.error(
+                f"Unexpected error in get_issue_proforma_forms for '{issue_key}':",
+                exc_info=not error_details_redacted(),
             )
         error_result = {
             "success": False,
@@ -5330,8 +5342,9 @@ async def get_proforma_form_details(
             error_message = (
                 "An unexpected error occurred while fetching ProForma form details."
             )
-            logger.exception(
-                f"Unexpected error in get_proforma_form_details for '{issue_key}/{form_id}':"
+            logger.error(
+                f"Unexpected error in get_proforma_form_details for '{issue_key}/{form_id}':",
+                exc_info=not error_details_redacted(),
             )
         error_result = {
             "success": False,
@@ -5470,8 +5483,9 @@ async def update_proforma_form_answers(
             error_message = (
                 "An unexpected error occurred while updating ProForma form answers."
             )
-            logger.exception(
-                f"Unexpected error in update_proforma_form_answers for '{issue_key}/{form_id}':"
+            logger.error(
+                f"Unexpected error in update_proforma_form_answers for '{issue_key}/{form_id}':",
+                exc_info=not error_details_redacted(),
             )
         error_result = {
             "success": False,

@@ -22,9 +22,11 @@ from ..models.jira.changelog_identity import mark_identity_changelogs
 from ..models.jira.common import JiraChangelog
 from ..models.jira.issue import restrict_changelogs
 from ..privacy.runtime import (
+    error_details_redacted,
     is_identity_privacy_runtime_active,
     privacy_safe_exception_detail,
     privacy_safe_jira_error_reason,
+    privacy_safe_value,
 )
 from ..utils import parse_date
 from ..utils.truncation import merge_truncation
@@ -63,6 +65,22 @@ def _privacy_issue_expand(expand: str | None) -> str | None:
 def _privacy_issue_metadata_kwargs() -> dict[str, str]:
     expand = _privacy_issue_expand(None)
     return {"expand": expand} if expand is not None else {}
+
+
+def _bulk_error_summary(error: object) -> str:
+    """Name the status, element and fields of a bulk error, not its texts."""
+    if not isinstance(error, dict):
+        return type(error).__name__
+    details = error.get("elementErrors")
+    fields = (
+        sorted(str(field) for field in details.get("errors") or {})
+        if isinstance(details, dict) and isinstance(details.get("errors"), dict)
+        else []
+    )
+    return (
+        f"status={error.get('status')} "
+        f"element={error.get('failedElementNumber')} fields={fields}"
+    )
 
 
 class IssuesMixin(
@@ -107,7 +125,7 @@ class IssuesMixin(
             logger.warning(
                 "Failed to preserve existing Jira media nodes for %s: %s",
                 issue_key,
-                exc,
+                privacy_safe_exception_detail(exc),
             )
             return description_adf
 
@@ -909,7 +927,9 @@ class IssuesMixin(
                     self.jira.assign_issue(issue_key, assignee_identifier)
                 except Exception as e:
                     logger.warning(
-                        f"Could not assign issue {issue_key} to {assignee}: {privacy_safe_exception_detail(e)}"
+                        f"Could not assign issue {issue_key} to "
+                        f"{privacy_safe_value(assignee)}: "
+                        f"{privacy_safe_exception_detail(e)}"
                     )
 
             if deferred_epic:
@@ -1392,21 +1412,24 @@ class IssuesMixin(
             exception: The exception that occurred
             issue_type: The type of issue being created
         """
-        error_msg = str(exception)
+        error_msg = str(exception).lower()
+        # Jira quotes names and logins in its errors; only the reduced text is
+        # logged while error redaction is active.
+        detail = privacy_safe_exception_detail(exception)
 
         # Check for specific error types
-        if "epic name" in error_msg.lower() or "epicname" in error_msg.lower():
+        if "epic name" in error_msg or "epicname" in error_msg:
             logger.error(
-                f"Error creating {issue_type}: {error_msg}. "
+                f"Error creating {issue_type}: {detail}. "
                 "Try specifying an epic_name in the additional fields"
             )
-        elif "customfield" in error_msg.lower():
+        elif "customfield" in error_msg:
             logger.error(
-                f"Error creating {issue_type}: {error_msg}. "
+                f"Error creating {issue_type}: {detail}. "
                 "This may be due to a required custom field"
             )
         else:
-            logger.error(f"Error creating {issue_type}: {error_msg}")
+            logger.error(f"Error creating {issue_type}: {detail}")
 
     @staticmethod
     def _contains_adf_document(fields: dict[str, Any]) -> bool:
@@ -2444,7 +2467,13 @@ class IssuesMixin(
             errors = response.get("errors", [])
             if errors:
                 for error in errors:
-                    logger.error(f"Bulk creation error: {error}")
+                    # Jira's element errors quote names and logins.
+                    logger.error(
+                        "Bulk creation error: %s",
+                        _bulk_error_summary(error)
+                        if error_details_redacted()
+                        else error,
+                    )
 
             return created_issues
 

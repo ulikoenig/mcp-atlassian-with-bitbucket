@@ -122,6 +122,25 @@ All notable changes to this project will be documented in this file.
   issue link field, and a well-known Epic field id is taken only while that
   field has no other type. Before, an id guess could pick the Sprint field
   and set a sprint although sprint changes were not allowed
+- Under identity privacy the server log no longer carries what the privacy
+  layer hides from callers. The failure paths of the Jira mixins and tools,
+  the credential check, one Confluence branch, the Bitbucket client and the
+  shared date, attachment and host lookup helpers log the exception type
+  instead of its text, withhold upstream answers and attach no traceback while
+  error redaction is active; with `IDENTITY_PRIVACY_REDACT_ERRORS=false` the
+  detail is still logged. A traceback written during a tool call by any
+  logger is reduced to the exception types in that mode. A real login, key,
+  account id or UUID an alias resolved to in the call, and the login or
+  account id Jira maps it to, is written as that alias in every log record of
+  the call, the request lines of the Bitbucket client and the HTTP libraries
+  included, also in the doubly escaped request body the Jira library logs.
+  The response bodies that library logs at DEBUG are withheld under identity
+  privacy, and the user lookup of Jira logs identifiers and the logins they
+  map to as `<redacted>`
+- `jira_create_customer_request` under identity privacy no longer copies
+  Jira's error text into the `warnings` of a request created as the agent or
+  with a failed attachment: each message passes the closed error templates
+  that apply to tool failures, else it reads `<redacted>`
 - Commit messages under identity privacy no longer name people in clear text:
   the `Author:` lines a squash commit lists for each combined commit,
   trailers such as `Co-authored-by:`, `Signed-off-by:` or `Reviewed-by:`, a

@@ -496,7 +496,7 @@ class PagesMixin(ConfluenceClient):
                         return True
                     logger.warning(
                         f"Could not delete property '{property_key}' for page "
-                        f"{page_id}: {http_err}"
+                        f"{page_id}: {privacy_safe_exception_detail(http_err)}"
                     )
                     return False
                 except Exception as e:  # noqa: BLE001

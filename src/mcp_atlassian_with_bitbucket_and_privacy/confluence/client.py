@@ -10,6 +10,7 @@ from requests.exceptions import ConnectionError as RequestsConnectionError
 
 from ..exceptions import MCPAtlassianAuthenticationError
 from ..preprocessing.base import user_lookup_scope
+from ..privacy.runtime import privacy_safe_exception_detail
 from ..utils.http import (
     configure_circuit_breaker,
     configure_concurrency,
@@ -339,7 +340,10 @@ class ConfluenceClient:
             raise MCPAtlassianAuthenticationError(error_msg) from e
         except Exception as e:
             error_msg = f"Confluence authentication validation failed: {e}"
-            logger.error(error_msg)
+            logger.error(
+                "Confluence authentication validation failed: %s",
+                privacy_safe_exception_detail(e),
+            )
             logger.debug(
                 f"Authentication headers during failure: "
                 f"{get_masked_session_headers(dict(self.confluence._session.headers))}"
