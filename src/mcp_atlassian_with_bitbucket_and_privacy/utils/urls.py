@@ -309,6 +309,30 @@ def is_atlassian_cloud_url(url: str) -> bool:
     )
 
 
+def base_url_refusal(url: str) -> str | None:
+    """Check that a request-supplied service URL is a plain base URL.
+
+    A client appends REST paths to the service URL. A query or fragment would
+    take in those paths, and user info would carry credentials of the caller's
+    choosing, so such a URL is refused before any client is built from it.
+
+    Args:
+        url: The service URL from a request header.
+
+    Returns:
+        None for a base URL, otherwise the reason it is refused.
+    """
+    if "?" in url or "#" in url:
+        return "Service URL has a query or fragment"
+    try:
+        netloc = urlparse(url).netloc
+    except ValueError:
+        return "Invalid service URL"
+    if "@" in netloc:
+        return "Service URL has user info"
+    return None
+
+
 def validate_url_for_ssrf(url: str) -> str | None:
     """Validate a URL to prevent SSRF attacks.
 

@@ -77,6 +77,14 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- A service URL from the `X-Atlassian-Bitbucket-Url`, `X-Atlassian-Jira-Url`
+  or `X-Atlassian-Confluence-Url` header with a query, fragment or user info
+  is refused with the generic refusal before any client is built. The
+  Bitbucket Server/DC API base URLs are built from scheme, host, port and
+  path only, and the API base path check refuses a base with a query or
+  fragment and needs a path below the base. Before, a header URL ending in
+  `/?` or `/#` took in the REST prefix and the tool path, so a request went
+  to the path and query the caller wrote on any host the URL rules admit
 - The index of recently protected people, used to recognize names in upstream
   error texts, is bounded independently of upstream content: keys longer than
   128 characters (and people with a longer login or id) are not recorded, a

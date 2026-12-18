@@ -41,6 +41,7 @@ from mcp_atlassian_with_bitbucket_and_privacy.utils.ssrf_adapter import (
 from mcp_atlassian_with_bitbucket_and_privacy.utils.urls import (
     _get_domain_allowlist,
     _hostname_matches_allowlist,
+    base_url_refusal,
     is_atlassian_cloud_url,
     upstream_key,
     validate_url_for_ssrf,
@@ -442,6 +443,9 @@ async def run_url_check(url: str, *, connect_time_pinning: bool = True) -> str |
     refused, except for an ``MCP_ALLOWED_URL_DOMAINS`` host when the client's
     connect-time pinning adapter will check it again.
 
+    A request-supplied URL is a service base URL: one with a query, fragment
+    or user info is refused before any lookup.
+
     Returns:
         None if the URL is safe, otherwise the reason it is refused.
 
@@ -449,6 +453,9 @@ async def run_url_check(url: str, *, connect_time_pinning: bool = True) -> str |
         UrlCheckBusy: Every check thread of this trust class is in use; this
             is a server capacity limit, not a problem with the URL.
     """
+    refusal = base_url_refusal(url)
+    if refusal:
+        return refusal
     if connect_time_pinning and _url_check_cached(url):
         return None
     if connect_time_pinning and await _running_check_passed(url):

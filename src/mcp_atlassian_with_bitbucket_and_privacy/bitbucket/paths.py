@@ -118,25 +118,40 @@ def ensure_relative_path(path: str) -> None:
         raise ValueError(message)
 
 
-def ensure_within_base(url: str, base_url: str) -> None:
+def ensure_within_base(url: str, base_url: str, *, allow_query: bool = False) -> None:
     """Refuse a request URL that is not below the configured API base path.
 
     Args:
         url: Full URL about to be requested.
         base_url: API base URL the request must stay below.
+        allow_query: Whether the URL may carry a query, as a pagination link
+            does. A URL built from the base and a relative path has none.
 
     Raises:
-        ValueError: If the URL has another origin, does not start with the base
-            path, or its path contains a dot segment at any decoding stage.
+        ValueError: If the base URL has a query, fragment or user info, the URL
+            has a fragment or an unexpected query, another origin, no path
+            below the base path, or a dot segment at any decoding stage.
     """
     target = urlsplit(url)
     base = urlsplit(base_url)
     base_path = base.path.rstrip("/")
+    # A query or fragment in the base would take in the REST prefix and the
+    # tool path, so the path compared below would be the attacker's own.
+    clean_base = "?" not in base_url and "#" not in base_url and "@" not in base.netloc
+    clean_target = "#" not in url and (allow_query or "?" not in url)
     same_origin = (target.scheme.lower(), target.netloc.lower()) == (
         base.scheme.lower(),
         base.netloc.lower(),
     )
-    below_base = target.path.startswith(f"{base_path}/")
-    if not same_origin or not below_base or has_dot_segment(target.path):
+    below_base = target.path.startswith(f"{base_path}/") and bool(
+        target.path[len(base_path) + 1 :]
+    )
+    if (
+        not clean_base
+        or not clean_target
+        or not same_origin
+        or not below_base
+        or has_dot_segment(target.path)
+    ):
         message = "Refusing Bitbucket request outside the API base path"
         raise ValueError(message)

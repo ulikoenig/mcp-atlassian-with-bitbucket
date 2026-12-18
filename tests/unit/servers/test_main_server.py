@@ -1480,6 +1480,51 @@ class TestUserTokenMiddlewareUrlHeaderDns:
 
     @pytest.mark.anyio
     @pytest.mark.parametrize(
+        ("service", "name"),
+        [(b"bitbucket", "Bitbucket"), (b"jira", "Jira"), (b"confluence", "Confluence")],
+    )
+    @pytest.mark.parametrize(
+        "url",
+        [
+            b"https://site.example.test/admin/?x=1",
+            b"https://site.example.test/admin/?",
+            b"https://site.example.test/admin/#",
+            b"https://user:pw@site.example.test/",
+        ],
+    )
+    async def test_service_url_must_be_a_base_url(
+        self, middleware, monkeypatch, service, name, url
+    ):
+        """A query, fragment or user info is refused before any lookup."""
+        from mcp_atlassian_with_bitbucket_and_privacy.utils import urls
+
+        monkeypatch.setenv("MCP_ALLOWED_URL_DOMAINS", "example.test")
+        lookups: list[str] = []
+        monkeypatch.setattr(
+            urls.socket,
+            "getaddrinfo",
+            lambda host, *a, **k: lookups.append(host) or [],
+        )
+        send = AsyncMock()
+        scope = self._scope(
+            [
+                (b"x-atlassian-" + service + b"-personal-token", b"test-pat"),
+                (b"x-atlassian-" + service + b"-url", url),
+            ]
+        )
+
+        await middleware(scope, AsyncMock(), send)
+
+        middleware.app.assert_not_called()
+        assert lookups == []
+        assert send.call_args_list[0].args[0]["status"] == 401
+        body = json.loads(send.call_args_list[1].args[0]["body"])
+        assert (
+            body["error"] == f"Forbidden: Invalid {name} URL - the URL is not allowed"
+        )
+
+    @pytest.mark.anyio
+    @pytest.mark.parametrize(
         ("header", "service"),
         [
             (b"x-atlassian-jira-url", "Jira"),
