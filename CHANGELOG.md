@@ -111,8 +111,12 @@ All notable changes to this project will be documented in this file.
   a personal project key (`~LOGIN`, any letter case or percent-encoding) is
   refused before the request in project and workspace arguments, a
   `PROJECT/repository` slug and the `project:` and `repo:` search modifiers,
-  and an answer for a Cloud workspace the caller named that belongs to a
-  protected person is withheld. On Cloud, the repository `query` matches the
+  and an answer for a Cloud workspace the caller named is withheld when it
+  shows that the workspace belongs to a protected person (a repository owner,
+  the workspace object or a matching nickname). An answer without such an
+  object (commit or pull-request lists, whose repository carries no owner) is
+  not recognised and still shows the owner's alias as author. On Cloud, the
+  repository `query` matches the
   name only and the branch `query` is escaped, so caller text cannot filter
   on person fields
 - The protection of git identities in commit messages, pull-request texts and
