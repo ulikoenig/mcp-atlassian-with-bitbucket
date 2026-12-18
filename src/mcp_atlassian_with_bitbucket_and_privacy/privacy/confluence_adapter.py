@@ -6,6 +6,7 @@ import os
 from collections.abc import Callable
 from datetime import datetime
 from typing import Any
+from urllib.parse import unquote
 
 from .alias_roundtrip import AliasRoundtripRegistry
 from .classifier import IdentityClassifier
@@ -204,6 +205,30 @@ def _is_fallback_space_name(space: dict[str, Any]) -> bool:
     )
 
 
+#: Content types whose title a personal space can name after its owner.
+_PAGE_CONTENT_TYPES = frozenset({"page", "blogpost"})
+
+
+def _unexpanded_space_key(value: dict[str, Any]) -> str | None:
+    """Return the space key of a content object whose space is not expanded.
+
+    A v1 content object names its space as a key string or only by the path
+    ``_expandable.space`` (``/rest/api/space/<key>``); a space object without
+    a key counts as not expanded.
+    """
+    space = value.get("space")
+    if isinstance(space, str):
+        return space.strip() or None
+    expandable = value.get("_expandable")
+    if not isinstance(expandable, dict):
+        return None
+    path = expandable.get("space")
+    if not isinstance(path, str):
+        return None
+    segment = path.split("?", 1)[0].split("#", 1)[0].rstrip("/").rsplit("/", 1)[-1]
+    return unquote(segment).strip() or None
+
+
 class ConfluenceIdentityAdapter:
     """Protect Confluence identities without scanning content bodies."""
 
@@ -277,6 +302,7 @@ class ConfluenceIdentityAdapter:
                 )
             return self._protect_space_titles(
                 original,
+                field_name,
                 {
                     key: self._walk_field(
                         key,
@@ -405,6 +431,7 @@ class ConfluenceIdentityAdapter:
     @staticmethod
     def _protect_space_titles(
         original: dict[str, Any],
+        field_name: str | None,
         result: dict[str, Any],
     ) -> dict[str, Any]:
         """Mask titles that a personal space names after its owner.
@@ -442,6 +469,25 @@ class ConfluenceIdentityAdapter:
                         **first,
                         "title": PERSONAL_SPACE_NAME_PLACEHOLDER,
                     }
+        if (
+            not (isinstance(space, dict) and "key" in space)
+            and original.get("type") in _PAGE_CONTENT_TYPES
+            and isinstance(original.get("title"), str)
+            and "title" in result
+        ):
+            # A raw v1 page without an expanded space (the ``container`` of an
+            # attachment, for example) names its space only by key: the space
+            # name is unknown, so the title is shown only when the space is
+            # known and not personal. A container that names no space at all
+            # is masked too.
+            unexpanded_key = _unexpanded_space_key(original)
+            if (
+                field_name == "container"
+                if unexpanded_key is None
+                else is_personal_space_key(unexpanded_key)
+                or not is_resolved_space_key(unexpanded_key)
+            ):
+                result["title"] = PERSONAL_SPACE_NAME_PLACEHOLDER
         pages = result.get("pages")
         if is_personal_space_key(original.get("space_key")) and isinstance(pages, list):
             result["pages"] = [
