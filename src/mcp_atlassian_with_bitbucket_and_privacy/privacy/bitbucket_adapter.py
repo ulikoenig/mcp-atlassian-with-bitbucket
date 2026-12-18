@@ -15,6 +15,9 @@ from .bitbucket_scrub import (
     PERSONAL_PROJECT_NAME_PLACEHOLDER,
     PERSONAL_WORKSPACE_NAME_PLACEHOLDER,
     IdentityScrub,
+    PersonalAddressingError,
+    addressed_heads,
+    normalize_owner_head,
 )
 from .classifier import IdentityClassifier
 from .config import IdentityPrivacyConfig
@@ -187,6 +190,13 @@ class BitbucketIdentityAdapter:
         result = self._walk(value, current_identity=current_identity)
         scrub = IdentityScrub()
         self._collect_personal(value, scrub, current_identity=current_identity)
+        if addressed_heads() & scrub.personal_heads:
+            # The caller named a personal workspace or project by its owner's
+            # login, slug or uuid; the alias in its place would pair the two.
+            raise PersonalAddressingError(
+                "a personal workspace or project cannot be addressed by its "
+                "owner's login, slug or uuid while identity privacy is enabled"
+            )
         if scrub:
             result = self._scrub(result, scrub)
         result = self._protect_free_text(result, current_identity=current_identity)
@@ -498,6 +508,11 @@ class BitbucketIdentityAdapter:
             protected = scrub.logins.get(slug)
             if protected is not None:
                 self._add_workspace(scrub, workspace, protected)
+                uuid = workspace.get("uuid")
+                if normalize_owner_head(slug) in scrub.personal_heads and isinstance(
+                    uuid, str
+                ):
+                    scrub.personal_heads.add(normalize_owner_head(uuid))
         for head in scrub.stub_heads:
             self._protect_stub_workspace(head, scrub)
 
@@ -526,6 +541,7 @@ class BitbucketIdentityAdapter:
                 self._collect_ownerless_project({"key": head}, scrub)
             else:
                 self._add_token(scrub, login, protected)
+                scrub.personal_heads.add(normalize_owner_head(login))
             return
         key = head.strip().casefold()
         protected = scrub.logins.get(key)
@@ -542,6 +558,8 @@ class BitbucketIdentityAdapter:
             )
             scrub.logins.setdefault(key, protected)
         self._add_token(scrub, head, protected)
+        if normalize_owner_head(head) not in scrub.team_heads:
+            scrub.personal_heads.add(normalize_owner_head(head))
 
     def _collect(
         self,
@@ -619,6 +637,10 @@ class BitbucketIdentityAdapter:
         protected = self._safe_user_identifier(transformed)
         if not raw_login or protected.casefold() == raw_login.casefold():
             return  # a service account stays readable
+        # The workspace, key or full name of a resource owned by a person
+        # names that person; a Cloud team is no person.
+        is_team = str(owner.get("type") or "").casefold() in {"team", "workspace"}
+        heads = scrub.team_heads if is_team else scrub.personal_heads
         for name_key in _FULL_NAME_KEYS:
             full_name = resource.get(name_key)
             if isinstance(full_name, str) and "/" in full_name:
@@ -627,12 +649,20 @@ class BitbucketIdentityAdapter:
                 head = full_name.partition("/")[0]
                 self._add_token(scrub, head, protected)
                 scrub.logins.setdefault(head.strip().casefold(), protected)
+                heads.add(normalize_owner_head(head))
         raw_key = resource.get("key")
         if is_personal_space_key(raw_key):
             self._add_token(scrub, _strip_tilde(raw_key), protected)
+            heads.add(normalize_owner_head(raw_key))
+        owner_uuid = owner.get("uuid")
+        if isinstance(owner_uuid, str) and owner_uuid.strip():
+            heads.add(normalize_owner_head(owner_uuid))
         workspace = resource.get("workspace")
         if isinstance(workspace, dict):
             self._add_workspace(scrub, workspace, protected)
+            for key in ("slug", "uuid"):
+                if isinstance(workspace.get(key), str) and workspace[key].strip():
+                    heads.add(normalize_owner_head(workspace[key]))
 
     def _collect_ownerless_project(
         self,
@@ -652,6 +682,7 @@ class BitbucketIdentityAdapter:
         )
         scrub.add(login, protected)
         scrub.logins.setdefault(login.casefold(), protected)
+        scrub.personal_heads.add(normalize_owner_head(login))
 
     @staticmethod
     def _add_token(scrub: IdentityScrub, raw: Any, replacement: Any) -> None:

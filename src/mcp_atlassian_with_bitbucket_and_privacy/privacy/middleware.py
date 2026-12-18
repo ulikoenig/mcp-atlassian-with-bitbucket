@@ -36,6 +36,12 @@ from .alias_roundtrip import (
     resume_alias_registration,
     suspend_alias_registration,
 )
+from .bitbucket_scrub import (
+    PersonalAddressingError,
+    begin_addressed_scope,
+    refuse_personal_addressing,
+    reset_addressed_scope,
+)
 from .config import IdentityPrivacyConfig
 from .current_user import (
     CurrentIdentity,
@@ -507,6 +513,7 @@ class PrivacyFilterMiddleware(Middleware):
         resolved_alias_scope = begin_resolved_alias_scope()
         unmatched_scope = begin_unmatched_scope()
         template_scope = begin_error_template_scope(self._error_templates)
+        addressed_scope = begin_addressed_scope(None)
         tool_name = context.message.name
         completed = False
         policy: ToolResponsePolicy | None = None
@@ -514,6 +521,10 @@ class PrivacyFilterMiddleware(Middleware):
             policy = get_tool_response_policy(tool_name)
             _record_request_alias_caller(policy.service)
             try:
+                if policy.service is ToolService.BITBUCKET:
+                    refuse_personal_addressing(context.message.arguments)
+                    reset_addressed_scope(addressed_scope)
+                    addressed_scope = begin_addressed_scope(context.message.arguments)
                 result = await call_next(context)
             except Exception as exc:  # noqa: BLE001 - outward boundary must redact
                 detail = privacy_safe_exception_detail(exc)
@@ -557,6 +568,13 @@ class PrivacyFilterMiddleware(Middleware):
             )
         except ToolError:
             raise
+        except PersonalAddressingError as exc:
+            logger.error(
+                "Identity privacy blocked tool %s after %s",
+                tool_name,
+                type(exc).__name__,
+            )
+            raise ToolError(f"{_blocked_message(tool_name, completed)}: {exc}") from exc
         except (
             PrivacyTransformationError,
             UnknownToolResponsePolicyError,
@@ -578,6 +596,7 @@ class PrivacyFilterMiddleware(Middleware):
             raise ToolError(_blocked_message(tool_name, completed)) from exc
         finally:
             self._record_pending(tool_name, policy)
+            reset_addressed_scope(addressed_scope)
             reset_unmatched_scope(unmatched_scope)
             reset_error_template_scope(template_scope)
             reset_resolved_alias_scope(resolved_alias_scope)

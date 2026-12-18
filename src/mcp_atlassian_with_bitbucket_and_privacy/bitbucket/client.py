@@ -71,6 +71,16 @@ _SERVER_SEARCH_PAGE_SIZE = 25
 logger = logging.getLogger("mcp-atlassian-with-bitbucket-and-privacy.bitbucket.client")
 
 
+def _bbql_name_filter(text: str) -> str:
+    """Return a Cloud BBQL filter that matches ``text`` in the name only.
+
+    Backslash and double quote are escaped, so the text cannot close the
+    string literal and add predicates of its own.
+    """
+    escaped = text.replace("\\", "\\\\").replace('"', '\\"')
+    return f'name ~ "{escaped}"'
+
+
 def _retry_after_seconds(value: str | None) -> float | None:
     """Parse a ``Retry-After`` delay in seconds, or None if unusable.
 
@@ -685,7 +695,14 @@ class BitbucketClient:
                 raise ValueError("Workspace is required for Bitbucket Cloud")
             path = f"/repositories/{_seg(workspace)}"
             if query:
-                params["q"] = query
+                # Raw BBQL could filter on person fields (owner, ...) and
+                # return the matches as aliases; under identity privacy the
+                # query is a repository name.
+                params["q"] = (
+                    _bbql_name_filter(query)
+                    if is_identity_privacy_runtime_active()
+                    else query
+                )
         else:
             project = project_key or self.config.project_key
             if project:
@@ -2099,7 +2116,7 @@ class BitbucketClient:
                 raise ValueError("Workspace is required for Bitbucket Cloud")
             path = f"/repositories/{_seg(workspace)}/{_seg(repo_slug)}/refs/branches"
             if query:
-                params["q"] = f'name ~ "{query}"'
+                params["q"] = _bbql_name_filter(query)
         else:
             project = project_key or self.config.project_key
             if not project:

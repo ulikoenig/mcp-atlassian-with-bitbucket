@@ -1206,3 +1206,53 @@ class TestCompactPullRequests:
 
         assert len(rows) == 100
         assert len(json.dumps(rows)) < 60_000  # was over 500,000 with descriptions
+
+
+class TestCloudQueryFilters:
+    """Caller text in a BBQL filter cannot add predicates of its own."""
+
+    @pytest.mark.security_regression
+    @patch.object(BitbucketClient, "_validate_connection")
+    @patch.object(BitbucketClient, "_paginate")
+    def test_branch_filter_escapes_quotes(
+        self, mock_paginate, mock_validate, cloud_config
+    ):
+        mock_paginate.return_value = []
+        client = BitbucketClient(config=cloud_config)
+        client.list_branches(
+            repo_slug="my-repo", query='x" OR target.author.raw ~ "jane\\'
+        )
+        params = mock_paginate.call_args.kwargs["params"]
+        assert params["q"] == ('name ~ "x\\" OR target.author.raw ~ \\"jane\\\\"')
+
+    @pytest.mark.security_regression
+    @patch.object(BitbucketClient, "_validate_connection")
+    @patch.object(BitbucketClient, "_paginate")
+    def test_repository_query_is_a_name_under_identity_privacy(
+        self, mock_paginate, mock_validate, cloud_config
+    ):
+        from mcp_atlassian_with_bitbucket_and_privacy.privacy import (
+            begin_identity_privacy_runtime,
+            reset_identity_privacy_runtime,
+        )
+
+        mock_paginate.return_value = []
+        client = BitbucketClient(config=cloud_config)
+        token = begin_identity_privacy_runtime()
+        try:
+            client.list_repositories(query='owner.nickname = "jane"')
+        finally:
+            reset_identity_privacy_runtime(token)
+        params = mock_paginate.call_args.kwargs["params"]
+        assert params["q"] == 'name ~ "owner.nickname = \\"jane\\""'
+
+    @patch.object(BitbucketClient, "_validate_connection")
+    @patch.object(BitbucketClient, "_paginate")
+    def test_repository_query_is_bbql_without_identity_privacy(
+        self, mock_paginate, mock_validate, cloud_config
+    ):
+        mock_paginate.return_value = []
+        client = BitbucketClient(config=cloud_config)
+        client.list_repositories(query='project.key = "P"')
+        params = mock_paginate.call_args.kwargs["params"]
+        assert params["q"] == 'project.key = "P"'
