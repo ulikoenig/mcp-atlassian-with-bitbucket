@@ -473,6 +473,41 @@ def _restrict_rendered_html(
     return "".join(pieces)
 
 
+_DROP = object()
+
+
+def _restrict_rendered_value(
+    value: Any, allowed: Collection[str], jira_origin: Any = None
+) -> Any:
+    """Apply :func:`_restrict_rendered_html` to every string inside ``value``.
+
+    Rendered values are HTML strings, but some fields (the comment list, the
+    ``worklog`` object with its rendered comments, app fields) nest them in
+    lists and objects. Every string at any depth, object keys included, is
+    filtered; numbers, booleans and None are kept. A value of any other type
+    returns ``_DROP`` and is left out rather than passed through.
+    """
+    if isinstance(value, str):
+        return _restrict_rendered_html(value, allowed, jira_origin)
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    if isinstance(value, list | tuple):
+        items = (_restrict_rendered_value(v, allowed, jira_origin) for v in value)
+        return [item for item in items if item is not _DROP]
+    if isinstance(value, dict):
+        restricted: dict[Any, Any] = {}
+        for key, item in value.items():
+            if not isinstance(key, str):
+                continue
+            new_item = _restrict_rendered_value(item, allowed, jira_origin)
+            if new_item is not _DROP:
+                restricted[_restrict_rendered_html(key, allowed, jira_origin)] = (
+                    new_item
+                )
+        return restricted
+    return _DROP
+
+
 def _is_custom_field_item(item: Any) -> bool:
     field_id = (item.field_id or "").strip().lower()
     return field_id.startswith("customfield_") or item.fieldtype == "custom"
@@ -1179,20 +1214,11 @@ class JiraIssue(ApiModel, TimestampMixin):
     def _restrict_rendered_references(self, allowed: set[str]) -> None:
         origin = url_origin(self.browse_url) if self.browse_url else None
         for field_id, value in list(self.rendered_fields.items()):
-            if isinstance(value, str):
-                self.rendered_fields[field_id] = _restrict_rendered_html(
-                    value, allowed, origin
-                )
-            elif field_id == "comment" and isinstance(value, list):
-                self.rendered_fields[field_id] = [
-                    {
-                        **c,
-                        "body": _restrict_rendered_html(
-                            str(c["body"]), allowed, origin
-                        ),
-                    }
-                    for c in value
-                ]
+            restricted = _restrict_rendered_value(value, allowed, origin)
+            if restricted is _DROP:
+                del self.rendered_fields[field_id]
+            else:
+                self.rendered_fields[field_id] = restricted
 
     def _restrict_epic_references(
         self,
