@@ -962,3 +962,130 @@ def test_summary_joins_messages_fields_and_vetoes() -> None:
         == "SomethingFailedException"
     )
     assert summary({}) == ""
+
+
+def _spelling_server(error_text: str) -> FastMCP:
+    server = _server(
+        templates=_templates(("jira", "User '{person}' cannot be assigned issues.")),
+        person_index=PersonIndex(),
+    )
+
+    @server.tool(name="jira_get_issue")
+    async def get_issue(issue_key: str) -> dict[str, Any]:
+        return {
+            "key": issue_key,
+            "assignee": {"name": "mmuster", "displayName": "Max Mustermann"},
+        }
+
+    @server.tool(name="jira_update_issue")
+    async def update(issue_key: str, fields: str = "", jql: str = "") -> dict[str, Any]:
+        # The server decodes ``fields`` and Jira unescapes ``jql`` before the
+        # name reaches the error text.
+        raise _jira_error(400, {"errorMessages": [error_text]})
+
+    return server
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "error_text",
+    [
+        "Error parsing date string: Max Mustermann",
+        "User 'Max Mustermann' cannot be assigned issues.",
+    ],
+    ids=["value", "person"],
+)
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"fields": '{"duedate": "\\u004dax Mustermann"}'},
+        {"fields": '{"duedate": "Max\\u0020\\u0020Mustermann"}'},
+        {"fields": json.dumps({"duedate": json.dumps("Max Mustermann")})},
+        {"fields": '{"duedate": "\\uff2dax Mustermann"}'},
+        {"jql": "assignee = 'Max   Mustermann'"},
+        {"jql": 'assignee = "\\u004dax\\tMustermann"'},
+    ],
+    ids=[
+        "json-escape",
+        "json-whitespace",
+        "nested-json",
+        "json-compatibility-form",
+        "query-whitespace",
+        "query-escape",
+    ],
+)
+async def test_a_name_the_caller_spelled_otherwise_gets_no_alias(
+    error_text: str, arguments: dict[str, str]
+) -> None:
+    server = _spelling_server(error_text)
+    read = await server.call_tool("jira_get_issue", {"issue_key": "PROJ-1"})
+    assert read.structured_content is not None
+    alias = read.structured_content["assignee"]["name"]
+    assert alias.startswith("pid:")
+
+    with pytest.raises(ToolError) as exc_info:
+        await server.call_tool(
+            "jira_update_issue", {"issue_key": "PROJ-1", **arguments}
+        )
+
+    message = str(exc_info.value)
+    assert alias not in message
+    assert "pid:" not in message
+    assert "pid:" not in json.dumps(_fields(message))
+    # As typed or withheld, never as the alias.
+    assert REDACTED in message or "Max Mustermann" in message
+
+
+@pytest.mark.anyio
+async def test_a_known_name_the_caller_did_not_pass_keeps_its_alias() -> None:
+    server = _spelling_server("Error parsing date string: Max Mustermann")
+    read = await server.call_tool("jira_get_issue", {"issue_key": "PROJ-1"})
+    assert read.structured_content is not None
+    alias = read.structured_content["assignee"]["name"]
+
+    with pytest.raises(ToolError) as exc_info:
+        await server.call_tool(
+            "jira_update_issue",
+            {"issue_key": "PROJ-1", "fields": '{"duedate": "Erika Musterfrau"}'},
+        )
+
+    assert f"Error parsing date string: {alias}" in str(exc_info.value)
+
+
+@pytest.mark.parametrize(
+    "caller_text",
+    [
+        "\\u004dAX mustermann",
+        "Max%20Mustermann",
+        "Max&#32;Mustermann",
+        "M a x  Mustermann",
+    ],
+)
+def test_slot_guard_treats_a_decoded_spelling_as_the_callers(caller_text: str) -> None:
+    guard = SlotGuard(
+        caller_values=({"jql": caller_text},),
+        person_alias=lambda _text: "pid:v1:known",
+    )
+    assert guard.person("Max Mustermann") in {REDACTED, "Max Mustermann"}
+    assert guard.value("Max Mustermann") in {REDACTED, "Max Mustermann"}
+    assert guard.person("Erika Musterfrau") == "pid:v1:known"
+
+
+@pytest.mark.parametrize(
+    "caller_values",
+    [
+        ({"body": "x" * (1024 * 1024) + " Max%20Mustermann"},),
+        ({"labels": [f"label-{index}" for index in range(3000)]},),
+    ],
+    ids=["long-text", "many-texts"],
+)
+def test_slot_guard_withholds_a_known_name_when_the_arguments_are_too_large(
+    caller_values: tuple[object, ...],
+) -> None:
+    guard = SlotGuard(
+        caller_values=caller_values,
+        person_alias=lambda _text: "pid:v1:known",
+    )
+    assert guard.person("Max Mustermann") == REDACTED
+    assert guard.value("Max Mustermann") in {REDACTED, "Max Mustermann"}
+    assert guard.value("Erika Musterfrau") == REDACTED
