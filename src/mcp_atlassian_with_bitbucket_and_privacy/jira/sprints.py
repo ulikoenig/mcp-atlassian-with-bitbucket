@@ -7,7 +7,10 @@ from typing import Any
 import requests
 
 from ..models.jira import JiraSprint
-from ..privacy.runtime import privacy_safe_exception_detail
+from ..privacy.runtime import (
+    privacy_safe_exception_detail,
+    privacy_safe_http_error_body,
+)
 from ..utils import parse_date
 from ..utils.urls import path_segment, single_segment_ids
 from .client import JiraClient
@@ -44,7 +47,7 @@ class SprintsMixin(JiraClient):
             return sprints.get("values", []) if isinstance(sprints, dict) else []
         except requests.HTTPError as e:
             logger.error(
-                f"Error getting all sprints from board: {str(e.response.content)}"
+                f"Error getting all sprints from board: {privacy_safe_http_error_body(e)}"
             )
             return []
         except Exception as e:
@@ -131,7 +134,7 @@ class SprintsMixin(JiraClient):
 
             return JiraSprint.from_api_response(updated_sprint)
         except requests.HTTPError as e:
-            logger.error(f"Error updating sprint: {str(e.response.content)}")
+            logger.error(f"Error updating sprint: {privacy_safe_http_error_body(e)}")
             return None
         except Exception as e:
             logger.error(f"Error updating sprint: {privacy_safe_exception_detail(e)}")
@@ -237,7 +240,7 @@ class SprintsMixin(JiraClient):
             return JiraSprint.from_api_response(sprint)
 
         except requests.HTTPError as e:
-            logger.error(f"Error creating sprint: {str(e.response.content)}")
+            logger.error(f"Error creating sprint: {privacy_safe_http_error_body(e)}")
             raise
         except Exception as e:
             logger.error(f"Error creating sprint: {privacy_safe_exception_detail(e)}")

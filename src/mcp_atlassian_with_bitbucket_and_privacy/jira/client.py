@@ -13,6 +13,9 @@ from mcp_atlassian_with_bitbucket_and_privacy.exceptions import (
     MCPAtlassianAuthenticationError,
 )
 from mcp_atlassian_with_bitbucket_and_privacy.preprocessing import JiraPreprocessor
+from mcp_atlassian_with_bitbucket_and_privacy.privacy.runtime import (
+    error_details_redacted,
+)
 from mcp_atlassian_with_bitbucket_and_privacy.utils.http import (
     configure_circuit_breaker,
     configure_concurrency,
@@ -568,7 +571,13 @@ class JiraClient:
 
             if not isinstance(api_result, dict):
                 error_message = f"API result is not a dictionary: {api_result}"
-                logger.error(error_message)
+                # The answer of the upstream service can name people.
+                logger.error(
+                    "API result is not a dictionary: %s",
+                    type(api_result).__name__
+                    if error_details_redacted()
+                    else api_result,
+                )
                 raise ValueError(error_message)
 
             # Extract values from response

@@ -8,7 +8,7 @@ output stream based on their level.
 import logging
 import sys
 import traceback
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any, TextIO
 
 from .url_redaction import redact_url, scrub_url_userinfo
@@ -43,6 +43,27 @@ class UserinfoScrubFilter(logging.Filter):
 
 _SCRUBBING_FACTORY_MARK = "_userinfo_scrubbing"
 
+_record_guards: list[Callable[[logging.LogRecord], None]] = []
+
+
+def add_log_record_guard(guard: Callable[[logging.LogRecord], None]) -> None:
+    """Run ``guard`` on every log record at creation, before the scrubbing.
+
+    The identity privacy runtime registers here, so that this module needs no
+    import of it. Adding the same guard again has no further effect.
+    """
+    if guard not in _record_guards:
+        _record_guards.append(guard)
+
+
+def _withhold_record(record: logging.LogRecord) -> None:
+    """Keep only the logger, level and place of a record a guard failed on."""
+    record.msg = "Log message withheld: the log record guard failed"
+    record.args = None
+    record.exc_info = None
+    record.exc_text = None
+    record.stack_info = None
+
 
 def install_userinfo_scrub_record_factory() -> None:
     """Scrub URL userinfo from every record at creation, for all loggers.
@@ -52,7 +73,8 @@ def install_userinfo_scrub_record_factory() -> None:
     still print an unhandled exception with a proxy URL and its password. The
     record factory runs for every logger and handler, so the message, the
     formatted traceback and the stack text are cleaned before any handler sees
-    them. Calling it again has no further effect.
+    them. The guards added with ``add_log_record_guard`` run first. Calling it
+    again has no further effect.
     """
     current = logging.getLogRecordFactory()
     if getattr(current, _SCRUBBING_FACTORY_MARK, False):
@@ -60,6 +82,11 @@ def install_userinfo_scrub_record_factory() -> None:
 
     def factory(*args: Any, **kwargs: Any) -> logging.LogRecord:
         record = current(*args, **kwargs)
+        for guard in _record_guards:
+            try:
+                guard(record)
+            except Exception:  # noqa: BLE001 - never let a guard break logging
+                _withhold_record(record)
         UserinfoScrubFilter().filter(record)
         return record
 

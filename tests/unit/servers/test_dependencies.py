@@ -26,6 +26,10 @@ from mcp_atlassian_with_bitbucket_and_privacy.privacy.current_user import (
     reset_current_identity_scope,
 )
 from mcp_atlassian_with_bitbucket_and_privacy.privacy.registry import ToolService
+from mcp_atlassian_with_bitbucket_and_privacy.privacy.runtime import (
+    begin_identity_privacy_runtime,
+    reset_identity_privacy_runtime,
+)
 from mcp_atlassian_with_bitbucket_and_privacy.servers.context import MainAppContext
 from mcp_atlassian_with_bitbucket_and_privacy.servers.dependencies import (
     _confluence_spec,
@@ -47,6 +51,7 @@ from mcp_atlassian_with_bitbucket_and_privacy.utils.oauth import (
 )
 from tests.utils.assertions import assert_mock_called_with_partial
 from tests.utils.factories import AuthConfigFactory
+from tests.utils.log_capture import debug_logs
 from tests.utils.mocks import MockFastMCP
 
 # Configure pytest for async tests
@@ -990,6 +995,54 @@ class TestGetJiraFetcher:
             assert cause.__cause__ is None
             assert "CANARY" not in str(cause)
         assert exc_info.value.__suppress_context__ is True
+
+    @pytest.mark.parametrize("redact", [True, False], ids=["redacted", "details"])
+    @patch(
+        "mcp_atlassian_with_bitbucket_and_privacy.servers.dependencies.get_http_request"
+    )
+    @patch("mcp_atlassian_with_bitbucket_and_privacy.servers.dependencies.JiraFetcher")
+    async def test_failed_credential_check_log_hides_upstream_text_under_privacy(
+        self,
+        mock_jira_fetcher_class,
+        mock_get_http_request,
+        mock_context,
+        mock_request,
+        config_factory,
+        auth_scenarios,
+        caplog,
+        monkeypatch,
+        redact,
+    ):
+        """The failure log names the type only, without traceback, by default."""
+        if redact:
+            monkeypatch.delenv("IDENTITY_PRIVACY_REDACT_ERRORS", raising=False)
+        else:
+            monkeypatch.setenv("IDENTITY_PRIVACY_REDACT_ERRORS", "false")
+        _setup_mock_request_state(mock_request, auth_scenarios["pat"])
+        mock_get_http_request.return_value = mock_request
+        app_context = config_factory.create_app_context(
+            config_factory.create_jira_config(auth_type="pat"),
+            config_factory.create_confluence_config(auth_type="pat"),
+        )
+        _setup_mock_context(mock_context, app_context)
+        response = Response()
+        response.status_code = 403
+        response._content = b"CANARY-UPSTREAM-BODY"
+        failure = HTTPError("CANARY-UPSTREAM-TEXT", response=response)
+        mock_jira_fetcher_class.return_value = _create_mock_fetcher(
+            JiraFetcher, validation_error=failure
+        )
+
+        token = begin_identity_privacy_runtime()
+        try:
+            with debug_logs(caplog):
+                with pytest.raises(ValueError, match="Invalid user Jira token"):
+                    await get_jira_fetcher(mock_context)
+        finally:
+            reset_identity_privacy_runtime(token)
+
+        assert "Failed to create/validate" in caplog.text
+        assert ("CANARY" in caplog.text) is not redact
 
     @pytest.mark.parametrize("scenario_key", ["oauth", "pat"])
     @patch(

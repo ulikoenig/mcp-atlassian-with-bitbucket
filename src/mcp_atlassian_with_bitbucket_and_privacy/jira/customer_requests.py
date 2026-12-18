@@ -13,7 +13,13 @@ from ..models.jira import (
     JiraRequestTypeFieldsResult,
     JiraRequestTypesResult,
 )
-from ..privacy.runtime import privacy_safe_exception_detail
+from ..privacy.runtime import (
+    error_details_redacted,
+    is_identity_privacy_runtime_active,
+    privacy_safe_exception_detail,
+    safe_jira_message,
+)
+from ..privacy.upstream_errors import MAX_ITEMS, error_body
 from ..utils.media import ATTACHMENT_MAX_BYTES
 from ..utils.urls import path_segment
 from .client import JiraClient
@@ -302,6 +308,53 @@ class CustomerRequestsMixin(JiraClient):
 
         return response.status_code, raw_text or str(exception).strip()
 
+    @staticmethod
+    def _privacy_safe_request_error(exception: Exception) -> str:
+        """Say why JSM refused a request through closed error templates.
+
+        JSM answers carry ``errorMessage`` besides the Jira ``errorMessages``
+        and ``errors``. Each message is shown only through a matching,
+        identity-free template, else as ``<redacted>``; at most three are
+        shown. An error without an HTTP answer gives its type name.
+        """
+        response = exception.response if isinstance(exception, HTTPError) else None
+        if response is None:
+            return type(exception).__name__
+        payload = error_body(response)
+        messages: list[tuple[str, object]] = []
+        if isinstance(payload, dict):
+            if payload.get("errorMessage"):
+                messages.append(("", payload["errorMessage"]))
+            listed = payload.get("errorMessages")
+            if isinstance(listed, list):
+                messages.extend(("", message) for message in listed[:MAX_ITEMS])
+            errors = payload.get("errors")
+            if isinstance(errors, dict):
+                messages.extend(
+                    (field[:100], message)
+                    for field, message in list(errors.items())[:MAX_ITEMS]
+                    if isinstance(field, str)
+                )
+        shown = []
+        for field, message in messages[:3]:
+            text = safe_jira_message(message, field=field, status=response.status_code)
+            shown.append(f"{field}: {text}" if field else text)
+        return "; ".join(dict.fromkeys(shown)) or "upstream text withheld"
+
+    def _request_error_texts(self, exception: Exception) -> tuple[int | None, str, str]:
+        """Return the HTTP status, the text for the result and for the log.
+
+        Outside identity privacy both texts are the shortened upstream text.
+        Inside it, the result gets the closed-template text, as a tool failure
+        would; the log gets the same unless error redaction is switched off.
+        """
+        status_code, error_text = self._extract_error_details(exception)
+        shortened = self._shorten_error_text(error_text)
+        if not is_identity_privacy_runtime_active():
+            return status_code, shortened, shortened
+        shown = self._privacy_safe_request_error(exception)
+        return status_code, shown, shown if error_details_redacted() else shortened
+
     def _log_request_error(
         self,
         service_desk_id: str,
@@ -310,8 +363,7 @@ class CustomerRequestsMixin(JiraClient):
         exception: Exception,
     ) -> str:
         """Log a trace-friendly JSM request error and return a compact message."""
-        status_code, error_text = self._extract_error_details(exception)
-        shortened_error = self._shorten_error_text(error_text)
+        status_code, shown_error, logged_error = self._request_error_texts(exception)
         prefix = self._trace_prefix(
             service_desk_id,
             request_type_id,
@@ -326,18 +378,18 @@ class CustomerRequestsMixin(JiraClient):
                 "%s field_shapes=%s error=%s",
                 prefix,
                 field_shapes,
-                shortened_error,
+                logged_error,
             )
-            return f"{prefix}: {shortened_error}"
+            return f"{prefix}: {shown_error}"
 
         logger.error(
             "%s status=%s field_shapes=%s error=%s",
             prefix,
             status_code,
             field_shapes,
-            shortened_error,
+            logged_error,
         )
-        return f"{prefix} status={status_code}: {shortened_error}"
+        return f"{prefix} status={status_code}: {shown_error}"
 
     def _build_portal_url(
         self,
@@ -616,8 +668,7 @@ class CustomerRequestsMixin(JiraClient):
             temporary_ids = self.attach_temporary_files(service_desk_id, attachments)
             self._attach_files_to_request(issue_key, temporary_ids)
         except Exception as exc:  # noqa: BLE001
-            status_code, error_text = self._extract_error_details(exc)
-            shortened_error = self._shorten_error_text(error_text)
+            status_code, shown_error, logged_error = self._request_error_texts(exc)
             prefix = self._trace_prefix(
                 service_desk_id,
                 request_type_id,
@@ -629,11 +680,10 @@ class CustomerRequestsMixin(JiraClient):
                 issue_key,
                 len(attachments),
                 status_code,
-                shortened_error,
+                logged_error,
             )
             warnings.append(
-                f"{prefix} issue_key={issue_key} "
-                f"status={status_code}: {shortened_error}"
+                f"{prefix} issue_key={issue_key} status={status_code}: {shown_error}"
             )
 
     def create_customer_request(
@@ -762,7 +812,10 @@ class CustomerRequestsMixin(JiraClient):
                 and isinstance(e, HTTPError)
                 and e.response is not None
                 and e.response.status_code in {400, 403}
-                and self._should_retry_without_on_behalf(error_message)
+                # Decided on Jira's own text, which the message may withhold.
+                and self._should_retry_without_on_behalf(
+                    self._shorten_error_text(self._extract_error_details(e)[1])
+                )
             ):
                 fallback_payload = {
                     key: value

@@ -37,6 +37,10 @@ from mcp_atlassian_with_bitbucket_and_privacy.privacy.current_user import (
     record_current_identity,
 )
 from mcp_atlassian_with_bitbucket_and_privacy.privacy.registry import ToolService
+from mcp_atlassian_with_bitbucket_and_privacy.privacy.runtime import (
+    error_details_redacted,
+    privacy_safe_exception_detail,
+)
 from mcp_atlassian_with_bitbucket_and_privacy.servers.async_utils import (
     URL_CHECK_BUSY_MESSAGE,
     UrlCheckBusy,
@@ -797,18 +801,24 @@ def _create_and_validate(
                     logger.debug(
                         f"{fn_name}: Error closing {spec.name}Fetcher after "
                         "failed validation",
-                        exc_info=True,
+                        exc_info=not error_details_redacted(),
                     )
         # Library errors can echo a proxy URL with userinfo; scrub the text and
         # the traceback before they reach the log or the MCP client.
         detail = scrub_url_userinfo(str(e))
+        # Upstream answers quote names and logins, so while error redaction is
+        # active the log names only the exception type and keeps no traceback.
         logger.error(
             "%s: Failed to create/validate %s %sFetcher: %s\n%s",
             fn_name,
             auth_desc,
             spec.name,
-            detail,
-            scrub_url_userinfo("".join(traceback.format_exception(e))),
+            privacy_safe_exception_detail(e),
+            (
+                "Traceback withheld under identity privacy"
+                if error_details_redacted()
+                else scrub_url_userinfo("".join(traceback.format_exception(e)))
+            ),
         )
         # The chain stays cut so that no upstream text travels on; only the
         # status is kept, so a caller under identity privacy still learns
@@ -868,7 +878,7 @@ def _resolve_oauth_access_token(fallback_token: str, service: str) -> str:
             "OAuth token resolution via FastMCP context failed for %s; "
             "using request token (%s)",
             service,
-            e,
+            privacy_safe_exception_detail(e),
         )
         return fallback_token
 
@@ -1380,7 +1390,7 @@ async def _get_fetcher(ctx: Context, spec: _ServiceSpec) -> Any:
                 "%s credential command failed (%s); falling back to the "
                 "eagerly loaded %s configuration.",
                 spec.name,
-                exc,
+                privacy_safe_exception_detail(exc),
                 global_config_fallback.auth_type,
             )
         else:

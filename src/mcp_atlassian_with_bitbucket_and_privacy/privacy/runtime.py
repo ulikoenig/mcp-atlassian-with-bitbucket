@@ -2,14 +2,21 @@
 
 from __future__ import annotations
 
+import json
+import logging
 import os
+import re
+import traceback
 from collections.abc import Callable
 from contextvars import ContextVar, Token
+from urllib.parse import quote, quote_plus
 
 from requests.exceptions import HTTPError
 
 from ..exceptions import IdentityFreeError
+from ..utils.logging import add_log_record_guard
 from ..utils.url_redaction import scrub_url_userinfo
+from .alias_roundtrip import resolved_aliases_in_call
 from .error_templates import active_error_template_catalog
 from .upstream_errors import (
     MAX_ITEMS,
@@ -82,6 +89,95 @@ def error_details_redacted() -> bool:
         return False
     setting = os.getenv("IDENTITY_PRIVACY_REDACT_ERRORS", "").strip().lower()
     return setting not in {"0", "false", "no", "off"}
+
+
+def _withheld_traceback(error: BaseException | None) -> str:
+    """Name the exception types of a chain in place of the traceback."""
+    names: list[str] = []
+    seen: set[int] = set()
+    current = error
+    while current is not None and id(current) not in seen and len(names) < 5:
+        seen.add(id(current))
+        names.append(type(current).__name__)
+        current = current.__cause__ or current.__context__
+    chain = " <- ".join(names) or "exception"
+    return f"Traceback withheld under identity privacy: {chain}"
+
+
+def _identifier_spellings(identifier: str) -> set[str]:
+    """Return the ways a log line can spell a raw identifier.
+
+    URLs carry it percent-encoded as a path segment or a query value, and a
+    JSON text escapes characters outside ASCII.
+    """
+    spellings = {
+        identifier,
+        quote(identifier, safe=""),
+        quote(identifier),
+        quote_plus(identifier),
+        json.dumps(identifier)[1:-1],
+    }
+    return {spelling for spelling in spellings if spelling}
+
+
+def _replace_resolved_identifiers(text: str, resolved: dict[str, str]) -> str:
+    """Put back the alias for each raw identifier resolved in this call."""
+    by_spelling: dict[str, str] = {}
+    for identifier, alias in resolved.items():
+        for spelling in _identifier_spellings(identifier):
+            by_spelling.setdefault(spelling.casefold(), alias)
+    if not by_spelling:
+        return text
+    alternatives = "|".join(
+        re.escape(spelling) for spelling in sorted(by_spelling, key=len, reverse=True)
+    )
+    pattern = re.compile(
+        rf"(?<![0-9A-Za-z])(?:{alternatives})(?![0-9A-Za-z])", re.IGNORECASE
+    )
+    return pattern.sub(lambda match: by_spelling[match.group(0).casefold()], text)
+
+
+def guard_log_record(record: logging.LogRecord) -> None:
+    """Keep upstream text and resolved identities out of a tool call's log.
+
+    Inside the identity privacy runtime a traceback repeats the message of
+    every exception in the chain, which can quote names and logins from the
+    upstream answer. While error redaction is active it is replaced by the
+    names of the exception types. A raw identifier that an alias resolved to
+    in the current call is put back as that alias in the message, the
+    traceback and the stack text, in any of the spellings URLs and JSON give
+    it. This covers the request lines of the HTTP libraries too.
+
+    Args:
+        record: The log record, changed in place.
+    """
+    if not is_identity_privacy_runtime_active():
+        return
+    if record.exc_info and error_details_redacted():
+        record.exc_text = _withheld_traceback(record.exc_info[1])
+        record.exc_info = None
+    resolved = resolved_aliases_in_call()
+    if not resolved:
+        return
+    try:
+        message = record.getMessage()
+    except (TypeError, ValueError):
+        return  # the formatter reports the broken record itself
+    replaced = _replace_resolved_identifiers(message, resolved)
+    if replaced != message:
+        record.msg = replaced
+        record.args = None
+    if record.exc_info:
+        record.exc_text = "".join(traceback.format_exception(*record.exc_info))
+        record.exc_text = record.exc_text.rstrip("\n")
+        record.exc_info = None
+    if record.exc_text:
+        record.exc_text = _replace_resolved_identifiers(record.exc_text, resolved)
+    if record.stack_info:
+        record.stack_info = _replace_resolved_identifiers(record.stack_info, resolved)
+
+
+add_log_record_guard(guard_log_record)
 
 
 def privacy_safe_value(value: object) -> str:

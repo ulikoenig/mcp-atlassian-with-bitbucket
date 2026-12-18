@@ -16,6 +16,7 @@ from mcp_atlassian_with_bitbucket_and_privacy.privacy.runtime import (
     is_identity_privacy_runtime_active,
     privacy_safe_exception_detail,
     privacy_safe_http_error_body,
+    privacy_safe_value,
 )
 from mcp_atlassian_with_bitbucket_and_privacy.utils.decorators import handle_auth_errors
 
@@ -193,8 +194,8 @@ class UsersMixin(JiraClient):
                         if name:
                             logger.info(
                                 "Resolved Server/DC key '%s' to login name '%s'",
-                                assignee,
-                                name,
+                                privacy_safe_value(assignee),
+                                privacy_safe_value(name),
                             )
                             return name
                         # Key present but no login name — use key itself as fallback
@@ -202,8 +203,8 @@ class UsersMixin(JiraClient):
                 except Exception as exc:
                     logger.info(
                         "Could not resolve Server/DC key '%s' via user fetch: %s",
-                        assignee,
-                        exc,
+                        privacy_safe_value(assignee),
+                        privacy_safe_exception_detail(exc),
                     )
                 # Fall through to search-based resolution
 
@@ -225,15 +226,15 @@ class UsersMixin(JiraClient):
                                 logger.info(
                                     "Resolved Server/DC email '%s' as direct "
                                     "username → login name '%s'",
-                                    assignee,
-                                    name,
+                                    privacy_safe_value(assignee),
+                                    privacy_safe_value(name),
                                 )
                                 return name
                     except Exception as exc:
                         logger.info(
                             "Email-as-username fallback failed for '%s': %s",
-                            assignee,
-                            exc,
+                            privacy_safe_value(assignee),
+                            privacy_safe_exception_detail(exc),
                         )
 
         account_id = self._lookup_user_directly(assignee)
@@ -274,9 +275,9 @@ class UsersMixin(JiraClient):
             except Exception as exc:
                 logger.info(
                     "Error looking up assignable user '%s' for issue '%s': %s",
-                    assignee,
+                    privacy_safe_value(assignee),
                     issue_key,
-                    exc,
+                    privacy_safe_exception_detail(exc),
                 )
 
         error_msg = f"Could not find account ID for user: {assignee}"
@@ -444,7 +445,9 @@ class UsersMixin(JiraClient):
             re.match(r"^[0-9a-f]{24}$", identifier) or re.match(r"^\d+:\w+", identifier)
         ):
             api_kwargs["account_id"] = identifier
-            logger.debug(f"Determined param: account_id='{identifier}' (Cloud)")
+            logger.debug(
+                f"Determined param: account_id='{privacy_safe_value(identifier)}' (Cloud)"
+            )
         # Server/DC: username, key, or email
         elif not self.config.is_cloud:
             if "@" in identifier:
@@ -455,20 +458,22 @@ class UsersMixin(JiraClient):
                     api_kwargs.update(resolved_params)
                     param_name = next(iter(resolved_params))
                     logger.debug(
-                        f"Resolved email '{identifier}' to {param_name}="
-                        f"'{resolved_params[param_name]}' (Server/DC)"
+                        f"Resolved email '{privacy_safe_value(identifier)}' to {param_name}="
+                        f"'{privacy_safe_value(resolved_params[param_name])}' (Server/DC)"
                     )
                 else:
                     # Fallback: try email as username directly (works if login name IS the email)
                     api_kwargs["username"] = identifier
                     logger.debug(
-                        f"Could not resolve email '{identifier}' via search, "
+                        f"Could not resolve email '{privacy_safe_value(identifier)}' via search, "
                         f"trying as username directly (Server/DC)"
                     )
             else:
                 # Non-email: use username= (safe default for Server/DC 7.x+)
                 api_kwargs["username"] = identifier
-                logger.debug(f"Determined param: username='{identifier}' (Server/DC)")
+                logger.debug(
+                    f"Determined param: username='{privacy_safe_value(identifier)}' (Server/DC)"
+                )
         # Cloud: identifier is email
         elif self.config.is_cloud and "@" in identifier:
             try:
@@ -479,7 +484,7 @@ class UsersMixin(JiraClient):
                 ):
                     api_kwargs["account_id"] = resolved_id
                     logger.debug(
-                        f"Resolved email '{identifier}' to accountId '{resolved_id}'. Determined param: account_id (Cloud)"
+                        f"Resolved email '{privacy_safe_value(identifier)}' to accountId '{privacy_safe_value(resolved_id)}'. Determined param: account_id (Cloud)"
                     )
                 else:
                     raise ValueError(
@@ -487,7 +492,7 @@ class UsersMixin(JiraClient):
                     )
             except Exception as e:
                 logger.warning(
-                    f"Failed to resolve email '{identifier}': {privacy_safe_exception_detail(e)}"
+                    f"Failed to resolve email '{privacy_safe_value(identifier)}': {privacy_safe_exception_detail(e)}"
                 )
                 raise ValueError(
                     f"Could not resolve email '{identifier}' to a valid account ID for Jira Cloud."
@@ -495,17 +500,17 @@ class UsersMixin(JiraClient):
         # Cloud: identifier is not accountId or email, try to resolve
         else:
             logger.debug(
-                f"Identifier '{identifier}' on Cloud is not an account ID or email. Attempting resolution."
+                f"Identifier '{privacy_safe_value(identifier)}' on Cloud is not an account ID or email. Attempting resolution."
             )
             try:
                 account_id_resolved = self._get_account_id(identifier)
                 api_kwargs["account_id"] = account_id_resolved
                 logger.debug(
-                    f"Resolved identifier '{identifier}' to accountId '{account_id_resolved}'. Determined param: account_id (Cloud)"
+                    f"Resolved identifier '{privacy_safe_value(identifier)}' to accountId '{privacy_safe_value(account_id_resolved)}'. Determined param: account_id (Cloud)"
                 )
             except ValueError as e:
                 logger.error(
-                    f"Could not resolve identifier '{identifier}' to a usable format (accountId/username/key)."
+                    f"Could not resolve identifier '{privacy_safe_value(identifier)}' to a usable format (accountId/username/key)."
                 )
                 raise ValueError(
                     f"Could not determine how to look up user '{identifier}'."
@@ -513,7 +518,7 @@ class UsersMixin(JiraClient):
 
         if not api_kwargs:
             logger.error(
-                f"Logic failed to determine API parameters for identifier '{identifier}'"
+                f"Logic failed to determine API parameters for identifier '{privacy_safe_value(identifier)}'"
             )
             raise ValueError(
                 f"Could not determine the correct parameter to use for identifier '{identifier}'."
@@ -579,11 +584,15 @@ class UsersMixin(JiraClient):
             data = self.jira.get(url, params=params)
         except HTTPError as http_err:
             logger.warning(
-                f"jira_search_assignable_users HTTPError for query={query!r}: {privacy_safe_exception_detail(http_err)}"
+                f"jira_search_assignable_users HTTPError for query={privacy_safe_value(repr(query))}: {privacy_safe_exception_detail(http_err)}"
             )
             raise
         except Exception as e:
-            logger.exception(f"jira_search_assignable_users failed for query={query!r}")
+            logger.error(
+                "jira_search_assignable_users failed for query=%s",
+                privacy_safe_value(repr(query)),
+                exc_info=not error_details_redacted(),
+            )
             raise Exception(
                 f"Error searching users for query '{query}': {privacy_safe_exception_detail(e)}"
             ) from e
@@ -628,14 +637,16 @@ class UsersMixin(JiraClient):
         api_kwargs = self._determine_user_api_params(identifier)
 
         try:
-            logger.debug(f"Calling self.jira.user() with parameters: {api_kwargs}")
+            logger.debug(
+                f"Calling self.jira.user() with parameters: {privacy_safe_value(api_kwargs)}"
+            )
             user_data = self.jira.user(**api_kwargs)
             if not isinstance(user_data, dict):
                 logger.error(
-                    f"User lookup for '{identifier}'"
+                    f"User lookup for '{privacy_safe_value(identifier)}'"
                     " returned unexpected type:"
                     f" {type(user_data)}."
-                    f" Data: {user_data}"
+                    f" Data: {privacy_safe_value(user_data)}"
                 )
                 raise ValueError(f"User '{identifier}' not found or lookup failed.")
             return JiraUser.from_api_response(user_data)
@@ -644,8 +655,10 @@ class UsersMixin(JiraClient):
                 raise ValueError(f"User '{identifier}' not found.") from http_err
             raise  # decorator handles 401/403
         except Exception as e:
-            logger.exception(
-                f"Unexpected error getting/processing user profile for '{identifier}':"
+            logger.error(
+                "Unexpected error getting/processing user profile for '%s':",
+                privacy_safe_value(identifier),
+                exc_info=not error_details_redacted(),
             )
             raise Exception(
                 f"Error processing user profile for '{identifier}': {privacy_safe_exception_detail(e)}"
@@ -681,7 +694,10 @@ class UsersMixin(JiraClient):
         except HTTPError:
             raise  # decorator handles 401/403; other HTTP errors propagate
         except Exception as e:
-            logger.exception("Unexpected error getting current user profile:")
+            logger.error(
+                "Unexpected error getting current user profile:",
+                exc_info=not error_details_redacted(),
+            )
             raise Exception(
                 f"Error processing current user profile: {privacy_safe_exception_detail(e)}"
             ) from e
