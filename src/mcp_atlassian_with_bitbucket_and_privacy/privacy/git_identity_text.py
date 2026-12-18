@@ -32,11 +32,18 @@ _TRAILER_KEYS = (
     "suggested-by",
     "helped-by",
 )
+#: Every line break ``str.splitlines`` knows: ``\n``, ``\r\n``, a lone ``\r``
+#: and the rarer separators.
+_LINE_BREAK = "\\r\\n\\x0b\\x0c\\x1c-\\x1e\\x85\\u2028\\u2029"
+#: A trailer line. The anchors are spelled out, as ``^`` of ``re.MULTILINE``
+#: knows only ``\n``. A trailer starts after every line break, but its value
+#: runs to ``\r`` or ``\n`` only, so a rarer separator inside a name cannot cut
+#: the name short. The replacement strips trailing blanks.
 _TRAILER = re.compile(
-    r"^(?P<lead>[ \t>*-]*(?:"
+    rf"(?:\A|(?<=[{_LINE_BREAK}]))(?P<lead>[ \t>*-]*(?:"
     + "|".join(re.escape(key) for key in _TRAILER_KEYS)
-    + r")[ \t]*:[ \t]*)(?P<value>[^\r\n]*?)[ \t]*$",
-    re.IGNORECASE | re.MULTILINE,
+    + r")[ \t]*:[ \t]*)(?P<value>[^\r\n]*)",
+    re.IGNORECASE,
 )
 _ADDRESS = r"[^<>@\s]{1,64}@[^<>\s]{1,255}"
 #: ``Name <address>`` in running text: at most four words of name directly

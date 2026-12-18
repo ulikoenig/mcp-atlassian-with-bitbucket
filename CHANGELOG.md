@@ -98,6 +98,10 @@ All notable changes to this project will be documented in this file.
   userinfo again under identity privacy (`scheme://<redacted>@host`);
   the mail address rule had taken the tail of the userinfo for an address
   and left the login and part of the password in clear
+- Trailers such as `Signed-off-by:` or `Reviewed-by:` in commit messages,
+  pull-request descriptions and comments are protected under identity privacy
+  for every line ending (`\r\n`, a lone `\r`, the other line separators or a
+  mix), not only for `\n`; the line endings stay as they were
 - Commit messages under identity privacy no longer name people in clear text:
   the `Author:` lines a squash commit lists for each combined commit,
   trailers such as `Co-authored-by:`, `Signed-off-by:` or `Reviewed-by:`, a
