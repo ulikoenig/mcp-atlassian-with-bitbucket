@@ -104,7 +104,13 @@ _COMMIT_IDENTITY_FIELDS = frozenset({"author", "committer", "tagger"})
 _TEXT_BODY_KEYS = frozenset({"markup", "html"})
 #: Free text that can name people by git identity or trailer (commit message,
 #: pull-request description, comment); see ``git_identity_text``.
-_FREE_TEXT_KEYS = frozenset({"message", "description", "text"})
+_FREE_TEXT_KEYS = frozenset(
+    {"message", "description", "text", "previousDescription", "reason"}
+)
+#: Bitbucket Cloud renders free text as ``{raw, markup, html}`` (``summary``,
+#: ``rendered.*``, comment ``content``). The HTML repeats ``raw`` in a form
+#: the git identity rules cannot read, so it is withheld.
+HTML_WITHHELD = "[withheld under identity privacy: see raw]"
 # A whole string of the form ``Name <user@host>`` (a git identity).
 _GIT_IDENTITY = re.compile(r"[^<>]*<[^<>@\s]+@[^<>\s]+>\s*")
 _ENTROPY_KEYS = ("uuid", "account_id", "accountId")
@@ -200,7 +206,22 @@ class BitbucketIdentityAdapter:
         A squash commit lists the authors of the commits it combines, trailers
         name co-authors; neither need appear in a structured field of the
         response. Each becomes the alias of its name, like a git author string.
+        A Cloud text body ``{raw, markup, html}`` is free text under any key:
+        its ``raw`` is protected and its ``html`` withheld.
         """
+        if isinstance(value, dict) and self._is_text_body(value, field_name):
+            return {
+                key: (
+                    HTML_WITHHELD
+                    if key == "html" and isinstance(item, str) and item
+                    else self._protect_free_text(
+                        item,
+                        current_identity=current_identity,
+                        field_name="text" if key == "raw" else key,
+                    )
+                )
+                for key, item in value.items()
+            }
         if isinstance(value, str):
             if field_name not in _FREE_TEXT_KEYS:
                 return value
@@ -727,6 +748,17 @@ class BitbucketIdentityAdapter:
                 if isinstance(result.get(key), str):
                     result[key] = scrub.apply(result[key])
         return result
+
+    @staticmethod
+    def _is_text_body(value: dict[str, Any], field_name: str | None) -> bool:
+        """Return whether ``value`` is a Cloud ``{raw, markup, html}`` text."""
+        if field_name in _COMMIT_IDENTITY_FIELDS or value.get("type") == "author":
+            # A git identity wrapper keeps its own handling in ``_walk``.
+            return False
+        if value.get("type") == "rendered":
+            return True
+        # ``raw`` may be null; a bare ``{html: url}`` is a compact link instead.
+        return "raw" in value and bool(_TEXT_BODY_KEYS.intersection(value))
 
     @staticmethod
     def _is_commit_identity_wrapper(

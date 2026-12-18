@@ -16,6 +16,9 @@ from mcp_atlassian_with_bitbucket_and_privacy.privacy import (
     ToolResponsePolicy,
     ToolService,
 )
+from mcp_atlassian_with_bitbucket_and_privacy.privacy.bitbucket_adapter import (
+    HTML_WITHHELD,
+)
 from mcp_atlassian_with_bitbucket_and_privacy.privacy.git_identity_text import (
     protect_git_identities,
 )
@@ -301,3 +304,87 @@ def test_bitbucket_commit_message_and_pull_request_text_name_no_one() -> None:
     assert result["values"][0]["message"].startswith("PROJ-1 Adjust the result\n")
     assert result["pullRequest"]["title"] == "PROJ-1 Adjust the result"
     assert result["pullRequest"]["description"].startswith("Co-authored-by: pid:v1:")
+
+
+def _cloud_text(raw: str) -> dict[str, Any]:
+    html = raw.replace("<", "&lt;").replace(">", "&gt;").replace("\n", "<br>")
+    return {"type": "rendered", "raw": raw, "markup": "markdown", "html": html}
+
+
+def test_bitbucket_cloud_text_bodies_name_no_one() -> None:
+    commit = {
+        "type": "commit",
+        "hash": "abc",
+        "message": _SQUASH_MESSAGE,
+        "summary": _cloud_text(_SQUASH_MESSAGE),
+        "rendered": {"message": _cloud_text(_SQUASH_MESSAGE)},
+        "author": {"type": "author", "raw": f"{_AUTHOR} <canary-author@example.test>"},
+    }
+    pull_request = {
+        "type": "pullrequest",
+        "id": 7,
+        "title": "PROJ-1 Adjust the result",
+        "description": _SQUASH_MESSAGE,
+        "summary": _cloud_text(_SQUASH_MESSAGE),
+        "rendered": {
+            "title": _cloud_text("PROJ-1 Adjust the result"),
+            "description": _cloud_text(_SQUASH_MESSAGE),
+        },
+    }
+    comment = {
+        "type": "pullrequest_comment",
+        "id": 9,
+        "content": _cloud_text(
+            f"Signed-off-by: {_SIGNER}\n"
+            f"Thanks {_COAUTHOR} <canary-coauthor@example.test>"
+        ),
+    }
+
+    result = _bitbucket_transform(
+        {"values": [commit], "pullrequest": pull_request, "comments": [comment]}
+    )
+
+    _assert_no_canary(result)
+    summary = result["values"][0]["summary"]
+    assert summary["raw"].startswith("PROJ-1 Adjust the result\n")
+    assert "  Author: pid:v1:" in summary["raw"]
+    assert summary["markup"] == "markdown"
+    assert summary["html"] == HTML_WITHHELD
+    assert result["values"][0]["author"]["raw"].startswith("pid:v1:")
+    content = result["comments"][0]["content"]
+    assert content["raw"].startswith("Signed-off-by: pid:v1:")
+    assert content["html"] == HTML_WITHHELD
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"type": "rendered", "raw": None, "markup": "markdown", "html": "X"},
+        {"type": "rendered", "html": "X"},
+    ],
+    ids=["raw-null", "rendered-html"],
+)
+def test_bitbucket_cloud_html_is_withheld_without_raw(body: dict[str, Any]) -> None:
+    html = f"{_COAUTHOR} &lt;canary-coauthor@example.test&gt;"
+    body = {**body, "html": html}
+
+    result = _bitbucket_transform({"summary": body, "content": dict(body)})
+
+    _assert_no_canary(result)
+    assert result["summary"]["html"] == HTML_WITHHELD
+
+
+def test_bitbucket_server_previous_description_names_no_one() -> None:
+    result = _bitbucket_transform(
+        {
+            "values": [
+                {
+                    "action": "UPDATED",
+                    "previousDescription": _SQUASH_MESSAGE,
+                    "reason": f"Declined, ask {_COAUTHOR} <canary-c@example.test>",
+                }
+            ]
+        }
+    )
+
+    _assert_no_canary(result)
