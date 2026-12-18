@@ -77,6 +77,13 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- The index of recently protected people, used to recognize names in upstream
+  error texts, is bounded independently of upstream content: keys longer than
+  128 characters (and people with a longer login or id) are not recorded, a
+  person keeps at most 16 keys and the index at most 100,000. Names in an
+  error text are looked up word sequence by word sequence instead of compiling
+  one pattern from the whole index, and a text that is too long, names too
+  many keys or needs too many lookups is withheld from the record
 - Commit messages under identity privacy no longer name people in clear text:
   the `Author:` lines a squash commit lists for each combined commit,
   trailers such as `Co-authored-by:`, `Signed-off-by:` or `Reviewed-by:`, a
