@@ -3,10 +3,15 @@
 import json
 from datetime import datetime, timezone
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 from fastmcp import FastMCP
+from mcp.types import TextContent
 
+from mcp_atlassian_with_bitbucket_and_privacy.confluence.restrictions import (
+    RestrictionsMixin,
+)
 from mcp_atlassian_with_bitbucket_and_privacy.privacy import (
     ConfluenceIdentityAdapter,
     IdentityPolicy,
@@ -197,3 +202,62 @@ async def test_write_arguments_are_unchanged_and_both_outputs_are_protected() ->
     assert structured == content
     assert structured["page"]["author"]["username"].startswith("pid:v1:")
     assert structured["page"]["content"]["value"] == _CONTENT
+
+
+def _restrictions_mixin(*, is_cloud: bool) -> tuple[RestrictionsMixin, MagicMock]:
+    session = MagicMock()
+    mixin = RestrictionsMixin.__new__(RestrictionsMixin)
+    mixin.confluence = MagicMock(_session=session)
+    mixin.config = MagicMock()
+    mixin.config.is_cloud = is_cloud
+    mixin._v1_rest_base_url = lambda: "https://confluence.example"  # type: ignore[method-assign]
+    return mixin, session
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("is_cloud", "typed_user", "identifier_key"),
+    [
+        (False, "human01", "username"),
+        (True, "CANARY-CLOUD-ACCOUNT-ID", "accountId"),
+    ],
+)
+async def test_restriction_write_does_not_answer_typed_users_with_aliases(
+    is_cloud: bool, typed_user: str, identifier_key: str
+) -> None:
+    server = FastMCP("confluence-restriction-privacy")
+    install_identity_privacy(server, config=_config())
+    mixin, session = _restrictions_mixin(is_cloud=is_cloud)
+
+    @server.tool(name="confluence_set_page_restrictions")
+    async def set_page_restrictions(
+        read_users: list[str], edit_users: list[str]
+    ) -> str:
+        result = mixin.set_page_restrictions(
+            "123",
+            read_users=read_users,
+            read_groups=["viewers"],
+            edit_users=edit_users,
+        )
+        return json.dumps({"restrictions": result})
+
+    result = await server.call_tool(
+        "confluence_set_page_restrictions",
+        {"read_users": [typed_user, "service-account"], "edit_users": [typed_user]},
+    )
+
+    payload = session.put.call_args.kwargs["json"]
+    read_op = next(op for op in payload if op["operation"] == "read")
+    assert read_op["restrictions"]["user"][0][identifier_key] == typed_user
+
+    content = result.content[0]
+    assert isinstance(content, TextContent)
+    text = content.text
+    assert "pid:" not in text
+    assert "identity_class" not in text
+    assert typed_user not in text
+    restrictions = json.loads(text)["restrictions"]
+    assert restrictions == {
+        "read": {"user_count": 2, "groups": ["viewers"]},
+        "update": {"user_count": 1, "groups": []},
+    }

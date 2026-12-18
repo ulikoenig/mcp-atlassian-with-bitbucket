@@ -264,10 +264,10 @@ class TestSetPageRestrictions:
             "/rest/api/content/123/restriction"
         )
 
-    def test_set_restrictions_preserves_cloud_account_id_type_in_privacy_runtime(
+    def test_set_restrictions_counts_cloud_account_ids_in_privacy_runtime(
         self, restrictions_mixin
     ):
-        """The response is typed while the outbound API payload stays unchanged."""
+        """The response counts users while the outbound payload stays unchanged."""
         restrictions_mixin.confluence._session.put.return_value = MagicMock()
 
         token = begin_identity_privacy_runtime()
@@ -284,12 +284,13 @@ class TestSetPageRestrictions:
         assert read_op["restrictions"]["user"] == [
             {"type": "known", "accountId": "CANARY-CLOUD-ACCOUNT-ID"}
         ]
-        assert result["read"]["users"] == [{"account_id": "CANARY-CLOUD-ACCOUNT-ID"}]
+        assert result["read"] == {"user_count": 1, "groups": []}
+        assert "CANARY" not in str(result)
 
-    def test_set_restrictions_preserves_dc_username_type_in_privacy_runtime(
+    def test_set_restrictions_counts_dc_usernames_in_privacy_runtime(
         self, restrictions_mixin_server_dc
     ):
-        """Server/DC usernames remain available for service classification."""
+        """Typed Server/DC usernames are counted, not echoed as user objects."""
         restrictions_mixin_server_dc.confluence._session.put.return_value = MagicMock()
 
         token = begin_identity_privacy_runtime()
@@ -301,4 +302,14 @@ class TestSetPageRestrictions:
         finally:
             reset_identity_privacy_runtime(token)
 
-        assert result["update"]["users"] == [{"username": "service-account"}]
+        payload = restrictions_mixin_server_dc.confluence._session.put.call_args.kwargs[
+            "json"
+        ]
+        update_op = next(o for o in payload if o["operation"] == "update")
+        assert update_op["restrictions"]["user"] == [
+            {"type": "known", "username": "service-account"}
+        ]
+        assert result == {
+            "read": {"user_count": 0, "groups": []},
+            "update": {"user_count": 1, "groups": []},
+        }

@@ -122,6 +122,10 @@ All notable changes to this project will be documented in this file.
   issue link field, and a well-known Epic field id is taken only while that
   field has no other type. Before, an id guess could pick the Sprint field
   and set a sprint although sprint changes were not allowed
+- `confluence_set_page_restrictions` under identity privacy reports a
+  `user_count` per operation instead of the users it set. It echoed the typed
+  logins and account IDs as user objects, so the answer paired each of them
+  with that person's alias and identity class
 - Commit messages under identity privacy no longer name people in clear text:
   the `Author:` lines a squash commit lists for each combined commit,
   trailers such as `Co-authored-by:`, `Signed-off-by:` or `Reviewed-by:`, a
