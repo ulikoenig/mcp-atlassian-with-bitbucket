@@ -122,6 +122,12 @@ All notable changes to this project will be documented in this file.
   issue link field, and a well-known Epic field id is taken only while that
   field has no other type. Before, an id guess could pick the Sprint field
   and set a sprint although sprint changes were not allowed
+- `confluence_get_attachments` under identity privacy no longer shows the
+  title of a page in a personal space, by default the owner's name for the
+  home page: a personal-space URL loses the title after the key
+  (`/display/~user/<title>`) and its `title=` query value, and a raw page that
+  names its space only by key or `_expandable.space`, such as the attachment
+  `container`, keeps its title only in a known global space
 - Commit messages under identity privacy no longer name people in clear text:
   the `Author:` lines a squash commit lists for each combined commit,
   trailers such as `Co-authored-by:`, `Signed-off-by:` or `Reviewed-by:`, a

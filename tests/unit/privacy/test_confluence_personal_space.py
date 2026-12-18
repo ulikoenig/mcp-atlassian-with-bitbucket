@@ -8,12 +8,16 @@ real models and the real FastMCP tool boundary with a canary personal space.
 
 import json
 from typing import Any
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, PropertyMock, patch
 
 import pytest
 from fastmcp import Client, FastMCP
+from mcp.types import TextContent
 
 from mcp_atlassian_with_bitbucket_and_privacy.confluence.analytics import AnalyticsMixin
+from mcp_atlassian_with_bitbucket_and_privacy.confluence.attachments import (
+    AttachmentsMixin,
+)
 from mcp_atlassian_with_bitbucket_and_privacy.confluence.pages import PagesMixin
 from mcp_atlassian_with_bitbucket_and_privacy.confluence.search import SearchMixin
 from mcp_atlassian_with_bitbucket_and_privacy.models.confluence import (
@@ -99,10 +103,10 @@ def test_helper_recognises_personal_keys_and_scrubs_urls() -> None:
     assert not is_personal_space_key("DOC")
     assert not is_personal_space_key(None)
     assert scrub_personal_space_url("/display/~u/Home?x=1") == (
-        f"/display/{PERSONAL_SPACE_KEY_PLACEHOLDER}/Home?x=1"
+        f"/display/{PERSONAL_SPACE_KEY_PLACEHOLDER}?x=1"
     )
     assert scrub_personal_space_url("/x?spaceKey=%7Eu&title=T") == (
-        f"/x?spaceKey={PERSONAL_SPACE_KEY_PLACEHOLDER}&title=T"
+        f"/x?spaceKey={PERSONAL_SPACE_KEY_PLACEHOLDER}&title=Personal%20space"
     )
     # Not URL-shaped: free text stays as written.
     assert scrub_personal_space_url("see /display/~u here") == "see /display/~u here"
@@ -209,6 +213,133 @@ def test_attachment_and_children_urls_are_scrubbed() -> None:
     }
 
     _assert_clean(_transform(value))
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        (
+            f"/display/{_KEY}/CANARY+PERSON?preview=%2F1%2F2%2Freport.pdf",
+            f"/display/{PERSONAL_SPACE_KEY_PLACEHOLDER}?preview=%2F1%2F2%2Freport.pdf",
+        ),
+        (
+            f"https://wiki.example/spaces/{_CLOUD_KEY}/pages/9/CANARY+PERSON#top",
+            f"https://wiki.example/spaces/{PERSONAL_SPACE_KEY_PLACEHOLDER}/pages/9#top",
+        ),
+        (
+            "/display/%7Ecanaryuser/2026/01/02/CANARY PERSON",
+            f"/display/{PERSONAL_SPACE_KEY_PLACEHOLDER}/2026/01/02",
+        ),
+        (
+            f"/pages/viewpage.action?spaceKey={_KEY}&title=CANARY+PERSON",
+            f"/pages/viewpage.action?spaceKey={PERSONAL_SPACE_KEY_PLACEHOLDER}"
+            "&title=Personal%20space",
+        ),
+    ],
+)
+def test_page_titles_in_personal_space_urls_are_removed(
+    url: str, expected: str
+) -> None:
+    assert scrub_personal_space_url(url) == expected
+
+
+def test_global_space_url_keeps_its_title() -> None:
+    url = "/pages/viewpage.action?spaceKey=DOC&title=Documentation"
+
+    assert scrub_personal_space_url(url) == url
+    assert scrub_personal_space_url("/spaces/DOC/pages/1/Title") == (
+        "/spaces/DOC/pages/1/Title"
+    )
+
+
+def _v1_attachment(container: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": "att2",
+        "type": "attachment",
+        "title": "report.pdf",
+        "extensions": {"mediaType": "application/pdf", "fileSize": 10},
+        "container": container,
+        "_links": {
+            "webui": f"/display/{_KEY}/CANARY+PERSON?preview=%2F1%2Fatt2%2Freport.pdf",
+            "download": "/download/attachments/1/report.pdf?version=1",
+        },
+        "_expandable": {"space": f"/rest/api/space/{_KEY}"},
+    }
+
+
+@pytest.mark.parametrize(
+    "container",
+    [
+        {
+            "id": "1",
+            "type": "page",
+            "title": _NAME,
+            "_links": {"webui": f"/display/{_KEY}/CANARY+PERSON"},
+            "_expandable": {"space": f"/rest/api/space/{_KEY}"},
+        },
+        {
+            "id": "1",
+            "type": "page",
+            "title": _NAME,
+            "_expandable": {"space": "/rest/api/space/%7Ecanaryuser"},
+        },
+        {"id": "1", "type": "page", "title": _NAME, "space": _KEY},
+        {"id": "1", "type": "page", "title": _NAME, "space": {"id": 7}},
+        {"id": "1", "type": "page", "title": _NAME},
+    ],
+)
+@pytest.mark.anyio
+async def test_attachment_listing_hides_personal_page_title(
+    container: dict[str, Any],
+) -> None:
+    mixin = AttachmentsMixin.__new__(AttachmentsMixin)
+    mixin.confluence = MagicMock()
+    mixin.confluence.get_attachments_from_content.return_value = {
+        "results": [_v1_attachment(container)],
+        "size": 1,
+    }
+    with patch.object(
+        AttachmentsMixin,
+        "_v2_adapter",
+        new_callable=PropertyMock,
+        return_value=None,
+    ):
+        result = mixin.get_content_attachments("1")
+
+    server = FastMCP("personal-space-attachments")
+    install_identity_privacy(server, config=_config())
+
+    @server.tool(name="confluence_get_attachments")
+    async def tool() -> str:
+        return json.dumps(result)
+
+    output = await server.call_tool("confluence_get_attachments", {})
+    content = output.content[0]
+    assert isinstance(content, TextContent)
+    _assert_clean(json.loads(content.text))
+    attachment = json.loads(content.text)["attachments"][0]
+    assert attachment["title"] == "report.pdf"
+    assert attachment["container"]["title"] == "Personal space"
+    assert attachment["_links"]["download"] == (
+        "/download/attachments/1/report.pdf?version=1"
+    )
+
+
+def test_global_container_title_and_attachment_title_stay() -> None:
+    attachment = {
+        "id": "att3",
+        "type": "attachment",
+        "title": "plan.pdf",
+        "container": {
+            "id": "2",
+            "type": "page",
+            "title": "Release plan",
+            "_expandable": {"space": "/rest/api/space/DOC"},
+        },
+        "_expandable": {"space": "/rest/api/space/DOC"},
+    }
+
+    assert _transform({"attachments": [attachment]}) == {"attachments": [attachment]}
 
 
 def test_global_space_and_content_stay_unchanged() -> None:

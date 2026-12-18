@@ -365,7 +365,14 @@ known), the first ancestor, the depth-0 page of a space tree, a space-type searc
 hit, and the title in `confluence_get_page_diff` and `confluence_get_page_views`
 for a page in a personal space. In URL-shaped values the space-key position
 (`/display/~user`, `/spaces/~id/pages/...`, `/rest/api/space/~user`,
-`spaceKey=~user`) becomes the key placeholder. Global spaces are unchanged. Page
+`spaceKey=~user`) becomes the key placeholder; the page title such a URL carries
+after the key (`/display/~user/<title>`, `/spaces/~id/pages/1/<title>`) is
+dropped, and a `title=` query value becomes `Personal%20space`. A raw page or
+blog post that names its space only by key (a `space` string or
+`_expandable.space`, as the `container` of an attachment in
+`confluence_get_attachments`) keeps its title only when that space is known and
+global; a `container` page without any space information gets
+`Personal space`. Global spaces are unchanged. Page
 and comment body text, including links inside it, are not scanned for names (mail
 links excepted, see below). The title of a comment (`Re: <page title>`, or the
 title of its container) is shown only when the space is known and global: a
