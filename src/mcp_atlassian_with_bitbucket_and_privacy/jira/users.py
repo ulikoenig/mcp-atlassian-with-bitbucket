@@ -11,6 +11,9 @@ from mcp_atlassian_with_bitbucket_and_privacy.exceptions import (
     MCPAtlassianAuthenticationError,
 )
 from mcp_atlassian_with_bitbucket_and_privacy.models.jira.common import JiraUser
+from mcp_atlassian_with_bitbucket_and_privacy.privacy.alias_roundtrip import (
+    record_mapped_identifier,
+)
 from mcp_atlassian_with_bitbucket_and_privacy.privacy.runtime import (
     error_details_redacted,
     is_identity_privacy_runtime_active,
@@ -155,6 +158,28 @@ class UsersMixin(JiraClient):
     def _get_account_id(self, assignee: str, issue_key: str | None = None) -> str:
         """
         Get the account ID for a username or account ID.
+
+        When ``assignee`` was resolved from an identity alias in this call, the
+        identifier found for it stands for the same alias in the log lines
+        that follow, such as the request body of the assignment.
+
+        Args:
+            assignee: Username, display name, email, or account/key identifier.
+            issue_key: Optional issue key used to scope an assignable-user fallback.
+
+        Returns:
+            str: Account ID (Cloud) or login name / key (Server/DC).
+
+        Raises:
+            ValueError: If the account ID could not be found.
+        """
+        account_id = self._find_account_id(assignee, issue_key)
+        record_mapped_identifier(assignee, account_id)
+        return account_id
+
+    def _find_account_id(self, assignee: str, issue_key: str | None = None) -> str:
+        """
+        Find the account ID for a username or account ID.
 
         Args:
             assignee: Username, display name, email, or account/key identifier.

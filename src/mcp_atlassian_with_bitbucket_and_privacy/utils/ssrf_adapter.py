@@ -37,6 +37,7 @@ from urllib3.exceptions import NewConnectionError
 from urllib3.poolmanager import PoolManager
 
 from .http import current_call_budget, resolve_address
+from .logging import error_details_redacted
 from .urls import _check_ip_address, _get_domain_allowlist, _hostname_matches_allowlist
 
 logger = logging.getLogger(__name__)
@@ -195,7 +196,11 @@ def _pinned_create_connection(
             raise
         # "Name unknown" must not be told apart from "resolves to a blocked
         # address" by whoever supplied the host.
-        logger.warning("Lookup of %r failed: %s", host, exc)
+        logger.warning(
+            "Lookup of %r failed: %s",
+            host,
+            type(exc).__name__ if error_details_redacted() else exc,
+        )
         msg = f"SSRF blocked: connection to {host} refused"
         raise OSError(msg) from None
     for af, socktype, proto, _canonname, sa in addresses:

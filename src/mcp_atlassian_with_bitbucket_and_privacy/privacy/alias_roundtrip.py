@@ -357,6 +357,33 @@ def resolved_aliases_in_call() -> dict[str, str]:
     return dict(_resolved_in_call.get() or {})
 
 
+def record_mapped_identifier(source: str, mapped: str) -> None:
+    """Let ``mapped`` stand for the alias that ``source`` was resolved from.
+
+    A resolved identifier can be looked up upstream and replaced by another
+    one of the same person, a user key by its login for instance. That one
+    then travels in the request bodies and the log lines of the HTTP library,
+    so the privacy guard has to put the alias back for it as well. Nothing is
+    recorded when ``source`` was not resolved from an alias in this call.
+
+    Args:
+        source: The identifier that was looked up.
+        mapped: The identifier the lookup returned.
+    """
+    collected = _resolved_in_call.get()
+    if collected is None or not mapped or mapped == source:
+        return
+    alias = collected.get(source)
+    if alias is None:
+        folded = source.casefold()
+        alias = next(
+            (found for raw, found in collected.items() if raw.casefold() == folded),
+            None,
+        )
+    if alias is not None:
+        collected.setdefault(mapped, alias)
+
+
 def resolve_identity_alias(
     value: str,
     *,

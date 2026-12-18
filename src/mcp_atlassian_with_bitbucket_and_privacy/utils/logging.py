@@ -56,6 +56,18 @@ def add_log_record_guard(guard: Callable[[logging.LogRecord], None]) -> None:
         _record_guards.append(guard)
 
 
+def error_details_redacted() -> bool:
+    """Return whether log lines must leave out error and upstream text.
+
+    The same gate as in the identity privacy runtime, for the utility modules
+    that the runtime imports itself: it is looked up per call, which keeps the
+    import order free of a cycle.
+    """
+    from ..privacy import runtime
+
+    return runtime.error_details_redacted()
+
+
 def _withhold_record(record: logging.LogRecord) -> None:
     """Keep only the logger, level and place of a record a guard failed on."""
     record.msg = "Log message withheld: the log record guard failed"

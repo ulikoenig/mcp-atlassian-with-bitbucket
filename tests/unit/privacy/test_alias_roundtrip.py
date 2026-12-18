@@ -1,6 +1,7 @@
 """Tests for caller- and tenant-isolated identity alias resolution."""
 
 import asyncio
+import json
 import logging
 from collections import OrderedDict
 from collections.abc import Iterator
@@ -13,6 +14,7 @@ from urllib.parse import quote, quote_plus
 
 import httpx
 import pytest
+import requests
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 from pydantic import BeforeValidator, TypeAdapter
@@ -659,6 +661,69 @@ def test_account_id_lookup_logs_no_resolved_or_mapped_login(
     assert caplog.records
     assert _CANARY_KEY not in caplog.text
     assert _CANARY_MAPPED not in caplog.text
+
+
+def _upstream_response(status: int, body: str) -> requests.Response:
+    response = requests.Response()
+    response.status_code = status
+    response.reason = "OK"
+    response._content = body.encode("utf-8")
+    response.headers["Content-Type"] = "application/json"
+    return response
+
+
+@pytest.mark.parametrize(
+    "mapped", [_CANARY_MAPPED, "j\u00fcrgen.x-9c2d"], ids=["ascii", "non-ascii"]
+)
+def test_assignment_logs_of_the_http_library_carry_no_mapped_login(
+    mapped: str,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A person without a login resolves to the user key; the key lookup then
+    # answers with the login that the assignment sends. The library logs the
+    # lookup answer and the assignment body at DEBUG.
+    fetcher = JiraFetcher(
+        config=JiraConfig(
+            url="https://jira.example",
+            auth_type="pat",
+            personal_token="t",
+        )
+    )
+    sent: list[str] = []
+
+    def request(method: str, url: str, **kwargs: Any) -> requests.Response:
+        sent.append(f"{method} {url} {kwargs.get('data')}")
+        if method == "GET":
+            user = {"name": mapped, "key": _CANARY_KEY, "displayName": mapped}
+            return _upstream_response(200, json.dumps(user, ensure_ascii=False))
+        return _upstream_response(204, "")
+
+    monkeypatch.setattr(fetcher.jira._session, "request", request)
+    fetcher.get_issue = MagicMock(return_value=MagicMock())  # type: ignore[method-assign]
+    with debug_logs(caplog):
+        with _resolved_in_privacy_call(login=None) as resolved:
+            assert resolved == _CANARY_KEY
+            fetcher.assign_issue("A-1", resolved)
+
+    assert any(line.startswith("PUT") and "name" in line for line in sent)
+    text = caplog.text
+    assert "curl" in text
+    assert "Response text" in text
+    escaped = json.dumps(mapped)[1:-1]
+    for spelling in {mapped, escaped, json.dumps(escaped)[1:-1], _CANARY_KEY}:
+        assert spelling.lower() not in text.lower(), spelling
+    assert _LOG_ALIAS in text
+
+
+def test_response_bodies_of_the_http_library_are_kept_without_privacy(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    logger = logging.getLogger("atlassian.rest_client")
+    with debug_logs(caplog):
+        logger.debug("HTTP: Response text -> %s", _CANARY_MAPPED)
+
+    assert _CANARY_MAPPED in caplog.text
 
 
 @pytest.mark.parametrize("failure", ["http", "other"])

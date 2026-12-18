@@ -36,7 +36,12 @@ from mcp_atlassian_with_bitbucket_and_privacy.privacy.runtime import (
     reset_identity_privacy_runtime,
 )
 from mcp_atlassian_with_bitbucket_and_privacy.servers import jira as jira_server
+from mcp_atlassian_with_bitbucket_and_privacy.utils import date as date_utils
 from mcp_atlassian_with_bitbucket_and_privacy.utils import logging as log_utils
+from mcp_atlassian_with_bitbucket_and_privacy.utils.date import parse_date
+from mcp_atlassian_with_bitbucket_and_privacy.utils.media import (
+    fetch_and_encode_attachment,
+)
 from tests.utils.fastmcp_tools import register_renamed
 from tests.utils.log_capture import debug_logs
 
@@ -166,18 +171,33 @@ def test_attachment_upload_failure_is_reduced_under_privacy(
     assert (_CANARY in str(result)) is (not privacy)
 
 
-# The failure-path log lines of these modules run inside a tool call. Startup,
-# OAuth and ASGI code (servers/main.py, servers/oauth_proxy.py, utils/oauth*.py)
-# runs before the privacy runtime of a call is set, where the gate never holds.
+# The failure-path log lines of these modules run inside a tool call: the Jira,
+# Confluence and Bitbucket clients, the servers and the shared utilities.
+# Startup, shutdown, OAuth and ASGI code runs before the privacy runtime of a
+# call is set, where the gate never holds; settings read at import time carry
+# operator configuration only. The privacy package is the redaction itself.
+_UNGATED_FILES = {
+    _ROOT / "servers" / "main.py",
+    _ROOT / "servers" / "oauth_proxy.py",
+    _ROOT / "utils" / "env.py",
+    _ROOT / "utils" / "lifecycle.py",
+    _ROOT / "utils" / "oauth.py",
+    _ROOT / "utils" / "oauth_setup.py",
+}
 _LOGGED_FILES = sorted(
     {
-        *(_ROOT / "jira").glob("*.py"),
-        *(_ROOT / "confluence").glob("*.py"),
-        _ROOT / "servers" / "jira.py",
-        _ROOT / "servers" / "confluence.py",
-        _ROOT / "servers" / "bitbucket.py",
-        _ROOT / "servers" / "dependencies.py",
+        path
+        for folder in (
+            "jira",
+            "confluence",
+            "bitbucket",
+            "servers",
+            "utils",
+            "preprocessing",
+        )
+        for path in (_ROOT / folder).glob("*.py")
     }
+    - _UNGATED_FILES
 )
 _LOG_METHODS = {"debug", "info", "warning", "error", "critical", "exception", "log"}
 # Helpers that reduce an exception or answer to what may be logged.
@@ -192,9 +212,35 @@ _SAFE_CALLS = {
     "isinstance",
     "len",
 }
-_SAFE_ATTRIBUTES = {"status_code", "__name__"}
+_SAFE_ATTRIBUTES = {"status_code", "__name__", "max_bytes", "bytes_read"}
 _EXCEPTION_TYPES = ("Exception", "Error")
 _GATE = "error_details_redacted"
+
+
+def _is_gate_call(node: ast.AST) -> bool:
+    if not isinstance(node, ast.Call) or node.args or node.keywords:
+        return False
+    func = node.func
+    return (isinstance(func, ast.Name) and func.id == _GATE) or (
+        isinstance(func, ast.Attribute) and func.attr == _GATE
+    )
+
+
+def _gate_polarity(test: ast.AST) -> str | None:
+    """Return when ``test`` holds: ``"redacted"``, ``"plain"`` or unknown.
+
+    Only ``error_details_redacted()`` and its plain negation count. Any other
+    test that merely mentions the gate gives no guarantee for either branch.
+    """
+    if _is_gate_call(test):
+        return "redacted"
+    if (
+        isinstance(test, ast.UnaryOp)
+        and isinstance(test.op, ast.Not)
+        and _is_gate_call(test.operand)
+    ):
+        return "plain"
+    return None
 
 
 def _uses(node: ast.AST, tainted: set[str]) -> bool:
@@ -204,12 +250,23 @@ def _uses(node: ast.AST, tainted: set[str]) -> bool:
         name = func.id if isinstance(func, ast.Name) else getattr(func, "attr", "")
         if name in _SAFE_CALLS:
             return False
+        if (
+            name == "getattr"
+            and len(node.args) >= 2
+            and isinstance(node.args[1], ast.Constant)
+            and node.args[1].value in _SAFE_ATTRIBUTES
+        ):
+            return False
     if isinstance(node, ast.Attribute) and node.attr in _SAFE_ATTRIBUTES:
         return False
     if isinstance(node, ast.IfExp):
-        # A choice on the gate or on a status reads the error only to decide.
-        if _GATE in ast.unparse(node.test):
-            return False
+        # The test reads the error only to decide. On the gate, only the
+        # branch taken while redaction is active must be free of it.
+        polarity = _gate_polarity(node.test)
+        if polarity == "redacted":
+            return _uses(node.body, tainted)
+        if polarity == "plain":
+            return _uses(node.orelse, tainted)
         return _uses(node.body, tainted) or _uses(node.orelse, tainted)
     if isinstance(node, ast.Name):
         return node.id in tainted
@@ -272,11 +329,20 @@ def _log_offenders(paths: list[Path]) -> list[str]:
         }
 
         def gated(node: ast.AST) -> bool:
-            parent = parents.get(id(node))  # noqa: B023 - used in this pass
+            """Return whether ``node`` runs only while redaction is off."""
+            child = node
+            parent = parents.get(id(child))  # noqa: B023 - used in this pass
             while parent is not None:
-                if isinstance(parent, ast.If) and _GATE in ast.unparse(parent.test):
-                    return True
-                parent = parents.get(id(parent))  # noqa: B023
+                if isinstance(parent, ast.If):
+                    polarity = _gate_polarity(parent.test)
+                    in_body = any(statement is child for statement in parent.body)
+                    in_orelse = any(statement is child for statement in parent.orelse)
+                    if (polarity == "plain" and in_body) or (
+                        polarity == "redacted" and in_orelse
+                    ):
+                        return True
+                child = parent
+                parent = parents.get(id(child))  # noqa: B023
             return False
 
         for scope, roots in _exception_scopes(tree):
@@ -292,7 +358,7 @@ def _log_offenders(paths: list[Path]) -> list[str]:
                         isinstance(keyword.value, ast.Constant)
                         and not keyword.value.value
                     )
-                    and _GATE not in ast.unparse(keyword.value)
+                    and _gate_polarity(keyword.value) != "plain"
                     for keyword in call.keywords
                 )
                 detail = any(_uses(argument, tainted) for argument in call.args) or any(
@@ -325,8 +391,37 @@ def test_the_log_scan_sees_the_failure_paths() -> None:
         "try:\n    f()\nexcept Exception:\n    logger.exception('x')\n",
         "def h(exception: Exception) -> None:\n"
         "    detail = str(exception)\n    logger.error(f'x {detail}')\n",
+        # Gates of the wrong polarity log the raw text exactly while redacting.
+        "try:\n    f()\nexcept Exception as e:\n"
+        "    logger.error('x %s', e if error_details_redacted() else 'y')\n",
+        "try:\n    f()\nexcept Exception as e:\n"
+        "    if error_details_redacted():\n        logger.error('x %s', e)\n",
+        "try:\n    f()\nexcept Exception as e:\n"
+        "    if not error_details_redacted():\n        pass\n"
+        "    else:\n        logger.error('x %s', e)\n",
+        "try:\n    f()\nexcept Exception:\n"
+        "    logger.error('x', exc_info=error_details_redacted())\n",
+        "try:\n    f()\nexcept Exception:\n"
+        "    if error_details_redacted():\n        logger.exception('x')\n",
+        # A test that only mentions the gate guarantees neither branch.
+        "try:\n    f()\nexcept Exception as e:\n"
+        "    if error_details_redacted() or f():\n        pass\n"
+        "    else:\n        logger.error('x %s', e)\n",
     ],
-    ids=["positional", "body", "derived", "exc-info", "exception", "helper"],
+    ids=[
+        "positional",
+        "body",
+        "derived",
+        "exc-info",
+        "exception",
+        "helper",
+        "inverted-choice",
+        "inverted-block",
+        "inverted-else",
+        "inverted-exc-info",
+        "inverted-exception",
+        "mixed-test",
+    ],
 )
 def test_the_log_scan_reports_each_raw_form(source: str, tmp_path: Path) -> None:
     path = tmp_path / "sample.py"
@@ -343,6 +438,15 @@ def test_the_log_scan_reports_each_raw_form(source: str, tmp_path: Path) -> None
         "    logger.error('x', exc_info=not error_details_redacted())\n",
         "try:\n    f()\nexcept Exception as e:\n"
         "    logger.error('x %s', privacy_safe_http_error_body(e))\n",
+        "try:\n    f()\nexcept Exception as e:\n"
+        "    logger.error('x %s', type(e).__name__ if error_details_redacted() else e)\n",
+        "try:\n    f()\nexcept Exception as e:\n"
+        "    logger.error('x %s', e if not error_details_redacted() else 'y')\n",
+        "try:\n    f()\nexcept Exception as e:\n"
+        "    if not error_details_redacted():\n        logger.exception('x %s', e)\n",
+        "try:\n    f()\nexcept Exception as e:\n"
+        "    if error_details_redacted():\n        logger.error('x')\n"
+        "    else:\n        logger.error('x %s', e)\n",
     ],
 )
 def test_the_log_scan_accepts_reduced_forms(source: str, tmp_path: Path) -> None:
@@ -353,6 +457,61 @@ def test_the_log_scan_accepts_reduced_forms(source: str, tmp_path: Path) -> None
 
 def test_no_failure_log_line_carries_the_raw_error() -> None:
     assert _log_offenders(_LOGGED_FILES) == []
+
+
+def test_the_log_scan_covers_the_shared_modules() -> None:
+    folders = {path.parent.name for path in _LOGGED_FILES}
+    assert {"jira", "confluence", "bitbucket", "servers", "utils"} <= folders
+    assert _ROOT / "utils" / "date.py" in _LOGGED_FILES
+    assert _ROOT / "bitbucket" / "client.py" in _LOGGED_FILES
+
+
+def _utility_failures(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, Any]]:
+    """Return shared utility failure paths, each failing with the canary."""
+
+    def fail(_url: str) -> bytes:
+        raise RuntimeError(_CANARY)
+
+    def overflow(date_str: str) -> None:
+        raise OverflowError(_CANARY)
+
+    def overflowing_date() -> None:
+        monkeypatch.setattr(date_utils.dateutil.parser, "parse", overflow)
+        parse_date("9999-12-31")
+
+    return [
+        ("date string", lambda: parse_date(f"not a date {_CANARY}")),
+        ("overflow", overflowing_date),
+        (
+            "attachment",
+            lambda: fetch_and_encode_attachment(fail, "https://example.test/a", "a"),
+        ),
+    ]
+
+
+@pytest.mark.parametrize("redact", [True, False], ids=["redacted", "plain"])
+@pytest.mark.parametrize("name", ["date string", "overflow", "attachment"])
+def test_shared_utility_failure_logs_follow_the_gate(
+    name: str,
+    *,
+    redact: bool,
+    privacy_runtime: None,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    if redact:
+        monkeypatch.delenv("IDENTITY_PRIVACY_REDACT_ERRORS", raising=False)
+    else:
+        monkeypatch.setenv("IDENTITY_PRIVACY_REDACT_ERRORS", "false")
+    call = dict(_utility_failures(monkeypatch))[name]
+    with debug_logs(caplog):
+        try:
+            call()
+        except ValueError:
+            pass
+
+    assert caplog.records, name
+    assert (_CANARY in caplog.text) is not redact
 
 
 _LOGGER = "mcp-atlassian-with-bitbucket-and-privacy"

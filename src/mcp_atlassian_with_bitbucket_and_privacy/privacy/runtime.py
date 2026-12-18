@@ -108,14 +108,18 @@ def _identifier_spellings(identifier: str) -> set[str]:
     """Return the ways a log line can spell a raw identifier.
 
     URLs carry it percent-encoded as a path segment or a query value, and a
-    JSON text escapes characters outside ASCII.
+    JSON text escapes characters outside ASCII. The request line of the Jira
+    and Confluence library encodes an already encoded JSON body once more,
+    which doubles each backslash of those escapes.
     """
+    escaped = json.dumps(identifier)[1:-1]
     spellings = {
         identifier,
         quote(identifier, safe=""),
         quote(identifier),
         quote_plus(identifier),
-        json.dumps(identifier)[1:-1],
+        escaped,
+        json.dumps(escaped)[1:-1],
     }
     return {spelling for spelling in spellings if spelling}
 
@@ -137,6 +141,21 @@ def _replace_resolved_identifiers(text: str, resolved: dict[str, str]) -> str:
     return pattern.sub(lambda match: by_spelling[match.group(0).casefold()], text)
 
 
+# The Jira and Confluence library logs each response body at DEBUG. That body
+# is the raw upstream answer: it has the names and logins that the tool result
+# pseudonymizes, and an identifier that a resolved alias is looked up to before
+# the lookup returns it (a user key answered with the login, for instance).
+_RESPONSE_BODY_LOGGER = "atlassian"
+_RESPONSE_BODY_MESSAGE = "HTTP: Response text"
+
+
+def _is_response_body_record(record: logging.LogRecord) -> bool:
+    return (
+        record.name == _RESPONSE_BODY_LOGGER
+        or record.name.startswith(f"{_RESPONSE_BODY_LOGGER}.")
+    ) and str(record.msg).startswith(_RESPONSE_BODY_MESSAGE)
+
+
 def guard_log_record(record: logging.LogRecord) -> None:
     """Keep upstream text and resolved identities out of a tool call's log.
 
@@ -146,13 +165,17 @@ def guard_log_record(record: logging.LogRecord) -> None:
     names of the exception types. A raw identifier that an alias resolved to
     in the current call is put back as that alias in the message, the
     traceback and the stack text, in any of the spellings URLs and JSON give
-    it. This covers the request lines of the HTTP libraries too.
+    it. This covers the request lines of the HTTP libraries too. The response
+    bodies that the Jira and Confluence library logs are withheld.
 
     Args:
         record: The log record, changed in place.
     """
     if not is_identity_privacy_runtime_active():
         return
+    if _is_response_body_record(record):
+        record.msg = f"{_RESPONSE_BODY_MESSAGE} withheld under identity privacy"
+        record.args = None
     if record.exc_info and error_details_redacted():
         record.exc_text = _withheld_traceback(record.exc_info[1])
         record.exc_info = None

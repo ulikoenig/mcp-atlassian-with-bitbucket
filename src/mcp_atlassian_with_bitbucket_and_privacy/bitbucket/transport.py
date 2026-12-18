@@ -40,6 +40,9 @@ from mcp_atlassian_with_bitbucket_and_privacy.utils.http import (
     max_response_bytes,
     resolve_address,
 )
+from mcp_atlassian_with_bitbucket_and_privacy.utils.logging import (
+    error_details_redacted,
+)
 from mcp_atlassian_with_bitbucket_and_privacy.utils.urls import (
     _check_ip_address,
     _get_domain_allowlist,
@@ -322,7 +325,11 @@ class _PinnedBackend(httpcore.NetworkBackend):
         except (socket.gaierror, UnicodeError) as exc:
             # "Name unknown" must not be told apart from "resolves to a blocked
             # address" by whoever supplied the host.
-            logger.warning("Lookup of %r failed: %s", host, exc)
+            logger.warning(
+                "Lookup of %r failed: %s",
+                host,
+                type(exc).__name__ if error_details_redacted() else exc,
+            )
             message = f"SSRF blocked: connection to {host} refused"
             raise httpcore.ConnectError(message) from None
         except OSError as exc:
