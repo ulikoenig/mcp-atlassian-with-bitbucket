@@ -227,6 +227,48 @@ def _warn_unrestricted_header_urls() -> None:
     )
 
 
+def _log_security_controls() -> None:
+    """Log the effective security controls of an HTTP server at startup.
+
+    Identity privacy, the Jira project and Confluence space filters, the tool
+    allowlist and the URL allowlist are off while their setting is missing. A
+    setting that did not reach the process (for example a ``.env`` file the
+    container does not read) then looks like one never made. One line names
+    the state of each; it is a warning while any of them is off, so it shows
+    at the default log level. Only counts are logged, not the entries.
+    """
+    from mcp_atlassian_with_bitbucket_and_privacy.privacy.config import (
+        IdentityPrivacyConfig,
+    )
+    from mcp_atlassian_with_bitbucket_and_privacy.utils.tools import (
+        get_enabled_tools,
+    )
+
+    try:
+        privacy = IdentityPrivacyConfig.from_env().mode.value
+    except ValueError:
+        privacy = "invalid"
+
+    def entries(env_var: str) -> str:
+        count = sum(1 for item in os.getenv(env_var, "").split(",") if item.strip())
+        return f"{count} entries" if count else "off"
+
+    tools = get_enabled_tools()
+    states = {
+        "identity privacy": privacy,
+        "JIRA_PROJECTS_FILTER": entries("JIRA_PROJECTS_FILTER"),
+        "CONFLUENCE_SPACES_FILTER": entries("CONFLUENCE_SPACES_FILTER"),
+        "ENABLED_TOOLS": f"{len(tools)} tools" if tools else "off",
+        "MCP_ALLOWED_URL_DOMAINS": entries("MCP_ALLOWED_URL_DOMAINS"),
+    }
+    level = logging.WARNING if "off" in states.values() else logging.INFO
+    logger.log(
+        level,
+        "Security controls: %s",
+        ", ".join(f"{name} {state}" for name, state in states.items()),
+    )
+
+
 @click.version_option(__version__, prog_name="mcp-atlassian-with-bitbucket-and-privacy")
 @click.command()
 @click.option(
@@ -743,6 +785,7 @@ def main(
 
         run_kwargs["stateless_http"] = final_stateless
         _warn_unrestricted_header_urls()
+        _log_security_controls()
 
         if final_ssl_enabled:
             run_kwargs["uvicorn_config"] = {

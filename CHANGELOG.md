@@ -77,6 +77,13 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- `docker-compose.yml` passes the whole `.env` file into the container
+  (`env_file`), so identity privacy, `JIRA_PROJECTS_FILTER`,
+  `CONFLUENCE_SPACES_FILTER`, `ENABLED_TOOLS`, `MCP_ALLOWED_URL_DOMAINS` and
+  every other setting of `.env.example` take effect. Before, only a fixed
+  list of variables reached the container and these controls were silently
+  off. On HTTP transports the server logs the state of these controls at
+  startup, as a warning while any of them is off
 - The index of recently protected people, used to recognize names in upstream
   error texts, is bounded independently of upstream content: keys longer than
   128 characters (and people with a longer login or id) are not recorded, a
