@@ -1,7 +1,10 @@
 """Tests for structured Bitbucket identity transformation."""
 
+import json
 from datetime import datetime, timezone
 from typing import Any
+
+import pytest
 
 from mcp_atlassian_with_bitbucket_and_privacy.bitbucket.client import BitbucketClient
 from mcp_atlassian_with_bitbucket_and_privacy.privacy import (
@@ -227,7 +230,7 @@ def test_marks_current_user_without_unmasking() -> None:
     assert result["nickname"].startswith("pid:v1:")
 
 
-def test_same_login_matches_jira_alias_in_deployment_scope() -> None:
+def test_cloud_nickname_does_not_take_the_jira_alias_of_a_login() -> None:
     transformer = IdentityResponseTransformer.from_config(
         _config(),
         clock=lambda: _NOW,
@@ -251,7 +254,10 @@ def test_same_login_matches_jira_alias_in_deployment_scope() -> None:
         current_identity=None,
     )
 
-    assert bitbucket["nickname"] == jira["name"]
+    # The nickname is chosen by its owner; the Cloud alias derives from the
+    # account uuid, so it cannot equal the alias of a Jira login.
+    assert bitbucket["nickname"].startswith("pid:v1:")
+    assert bitbucket["nickname"] != jira["name"]
 
 
 def test_default_transformer_registers_bitbucket_adapter() -> None:
@@ -475,3 +481,14 @@ def test_commit_wrapper_with_unmapped_user_object_is_protected() -> None:
 
     assert "Jane" not in str(result)
     assert "example.test" not in str(result)
+
+
+@pytest.mark.security_regression
+def test_git_author_name_never_marks_the_caller() -> None:
+    result = _transform(
+        {"author": {"type": "author", "raw": "human01"}},
+        current_identity=CurrentIdentity.from_values("human01"),
+    )
+
+    assert result["author"]["raw"] != "You"
+    assert "human01" not in json.dumps(result)

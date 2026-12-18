@@ -854,9 +854,13 @@ class BitbucketIdentityAdapter:
             # A free-text name (unmapped git identity, Cloud nickname) is no
             # basis for a service verdict by length: the type stays unknown.
             identity_class = IdentityClass(affiliation=identity_class.affiliation)
+        # A Cloud nickname is chosen by its owner and not unique: another
+        # account can take the same one. Where the object has a stable id,
+        # that id alone names the person for the alias and the "You" match.
+        subject_login = login if has_login or local_id is None else None
         is_current = current_identity is not None and current_identity.matches(
-            login,
-            local_id,
+            subject_login,
+            *(value.get(key) for key in _LOCAL_ID_KEYS),
             *(value.get(key) for key in _EMAIL_KEYS),
         )
         if has_login and self._classifier.may_expose_service_display_name_and_login(
@@ -869,13 +873,13 @@ class BitbucketIdentityAdapter:
             )
 
         protected_identifier = self._protected_identifier(
-            login=login,
+            login=subject_login,
             local_id=local_id,
             identity_class=identity_class,
         )
         self._observe_person(
             value,
-            login=login,
+            login=subject_login,
             local_id=local_id,
             protected_identifier=protected_identifier,
         )
@@ -943,7 +947,13 @@ class BitbucketIdentityAdapter:
         identity_class = IdentityClass(
             affiliation=self._classifier.classify(login).affiliation
         )
-        if current_identity is not None and current_identity.matches(value):
+        # A free-text name (git author) can be anyone's: it never names the
+        # caller.
+        if (
+            treat_as_login
+            and current_identity is not None
+            and current_identity.matches(value)
+        ):
             return "You"
         return self._protected_identifier(
             login=login,

@@ -38,6 +38,12 @@ class _AliasRecord:
     login: str | None = field(default=None, repr=False)
     local_id: str | None = field(default=None, repr=False)
     expires_at: float = 0.0
+    #: Two different identities were registered under the alias.
+    ambiguous: bool = False
+
+
+def _same_or_missing(first: str | None, second: str | None) -> bool:
+    return first is None or second is None or first.casefold() == second.casefold()
 
 
 _AliasCallerMap = dict[ToolService, AliasCallerBinding]
@@ -245,7 +251,20 @@ class AliasRoundtripRegistry:
         key = (service.value, caller.instance, caller.digest, alias)
         with self._lock:
             self._remove_expired(now)
-            self._records.pop(key, None)
+            previous = self._records.pop(key, None)
+            if previous is not None:
+                # One alias, two accounts (a colliding nickname, a hash
+                # collision): it must resolve to neither, not to the last.
+                conflict = previous.ambiguous or not (
+                    _same_or_missing(previous.login, login)
+                    and _same_or_missing(previous.local_id, local_id)
+                )
+                record = _AliasRecord(
+                    login=None if conflict else (login or previous.login),
+                    local_id=None if conflict else (local_id or previous.local_id),
+                    expires_at=record.expires_at,
+                    ambiguous=conflict,
+                )
             while len(self._records) >= self._max_entries:
                 self._records.popitem(last=False)
             self._records[key] = record
@@ -276,6 +295,10 @@ class AliasRoundtripRegistry:
                     "Identity alias is unknown, expired, or unauthorized"
                 )
             self._records.move_to_end(key)
+        if record.ambiguous:
+            raise AliasResolutionError(
+                "Identity alias names more than one account; use the account id"
+            )
 
         resolved = (
             record.local_id or record.login
