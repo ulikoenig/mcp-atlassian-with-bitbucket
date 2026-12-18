@@ -91,6 +91,10 @@ fallback identity is connector- and instance-local. A Bitbucket Cloud
 `nickname` is no login: its owner chooses it and another account can take the
 same one, so a Cloud user's alias derives from the account uuid, and a
 nickname or a git author name never marks a person as the caller (`You`).
+A git identity without an account (`{name, emailAddress}` or an author
+string) is set by the committer: neither its name nor its mail address marks
+the caller, and its alias is derived as a separate kind, so it never equals
+the alias of an account with that login and is not accepted for writes.
 An alias that the round-trip store sees for two different accounts resolves
 to neither and is rejected.
 

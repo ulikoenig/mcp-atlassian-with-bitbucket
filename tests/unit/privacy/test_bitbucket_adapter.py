@@ -492,3 +492,24 @@ def test_git_author_name_never_marks_the_caller() -> None:
 
     assert result["author"]["raw"] != "You"
     assert "human01" not in json.dumps(result)
+
+
+@pytest.mark.security_regression
+def test_git_identity_object_never_marks_the_caller_or_takes_an_account_alias() -> None:
+    caller = CurrentIdentity.from_values("human01", "human01@example.test")
+    account = _transform(
+        {"author": {"name": "human01", "slug": "human01", "id": 1}},
+        current_identity=None,
+    )["author"]
+    for git_identity in (
+        {"name": "human01", "emailAddress": "attacker@example.test"},
+        {"name": "someone", "emailAddress": "human01@example.test"},
+    ):
+        result = _transform({"author": git_identity}, current_identity=caller)
+
+        author = result["author"]
+        assert author["name"].startswith("pid:v1:")
+        assert author["name"] != account["name"]
+        assert author["display_name"] != "You"
+        assert "is_current_user" not in author
+        assert "human01" not in json.dumps(result)
