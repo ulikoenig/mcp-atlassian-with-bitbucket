@@ -122,6 +122,12 @@ All notable changes to this project will be documented in this file.
   issue link field, and a well-known Epic field id is taken only while that
   field has no other type. Before, an id guess could pick the Sprint field
   and set a sprint although sprint changes were not allowed
+- With `JIRA_PROJECTS_FILTER` set, every HTML string in `rendered_fields` is
+  filtered for issue links outside the allowlist at any depth, such as the
+  rendered worklog comments under `worklog.worklogs[].comment`; a rendered
+  value of unknown shape is left out. Before, only plain strings and the
+  comment list were filtered, so a worklog comment naming an issue of another
+  project returned that issue's summary
 - Commit messages under identity privacy no longer name people in clear text:
   the `Author:` lines a squash commit lists for each combined commit,
   trailers such as `Co-authored-by:`, `Signed-off-by:` or `Reviewed-by:`, a

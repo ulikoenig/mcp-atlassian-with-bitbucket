@@ -977,6 +977,126 @@ def test_output_without_filter_is_unchanged() -> None:
         assert kept in text, kept
 
 
+def _worklog_scope_issue() -> dict:
+    worklog = {
+        "id": "700",
+        "comment": "see SECRET-7",
+        "timeSpent": "1h",
+        "timeSpentSeconds": 3600,
+        "author": {},
+    }
+    return {
+        "id": "10001",
+        "key": "ALLOWED-1",
+        "fields": {
+            "project": {"key": "ALLOWED", "name": "Allowed"},
+            "summary": "allowed issue",
+            "worklog": {"startAt": 0, "total": 1, "worklogs": [worklog]},
+        },
+        "renderedFields": {
+            "worklog": {
+                "startAt": 0,
+                "total": 1,
+                "worklogs": [
+                    {
+                        "id": "700",
+                        "comment": _SECRET_ANCHOR,
+                        "timeSpent": "1h",
+                        "timeSpentSeconds": 3600,
+                    }
+                ],
+            },
+            "customfield_10800": {"nested": [[_SECRET_ANCHOR]], _SECRET_ANCHOR: 1},
+        },
+    }
+
+
+def _worklog_scope_fetcher(projects_filter: str | None) -> JiraFetcher:
+    fetcher = JiraFetcher(
+        config=JiraConfig(
+            url="https://jira.example.test",
+            auth_type="pat",
+            personal_token="dummy",
+            projects_filter=projects_filter,
+        )
+    )
+    raw = _worklog_scope_issue()
+    fake = MagicMock(
+        spec_set=[
+            "get_issue",
+            "issue_get_comments",
+            "get_all_fields",
+            "issue",
+            "jql",
+        ]
+    )
+    fake.get_issue.return_value = raw
+    fake.issue.return_value = raw
+    fake.issue_get_comments.return_value = {"comments": []}
+    fake.get_all_fields.return_value = _OUTPUT_FIELD_META
+    fake.jql.return_value = {
+        "issues": [raw],
+        "total": 1,
+        "startAt": 0,
+        "maxResults": 50,
+    }
+    fetcher.jira = fake
+    return fetcher
+
+
+@pytest.mark.security_regression
+@pytest.mark.parametrize("fields", ["worklog", "*all"])
+@pytest.mark.parametrize("source", ["get_issue", "search"])
+def test_output_filters_rendered_worklog_comments_out_of_scope(
+    fields: str, source: str
+) -> None:
+    import json
+
+    fetcher = _worklog_scope_fetcher("ALLOWED")
+    if source == "get_issue":
+        issue = fetcher.get_issue("ALLOWED-1", fields=fields, expand="renderedFields")
+    else:
+        result = fetcher.search_issues(
+            "project = ALLOWED", fields=fields, expand="renderedFields"
+        )
+        assert len(result.issues) == 1
+        issue = result.issues[0]
+    output = issue.to_simplified_dict()
+    text = json.dumps(output)
+
+    rendered = output["rendered_fields"]["worklog"]
+    comment = rendered["worklogs"][0]["comment"]
+    assert comment.startswith("<p>See SECRET-7 and ")
+    assert "SECRET-SUMMARY" not in text
+    assert 'data-issue-key="SECRET-7"' not in comment
+    # In-scope anchors and the rest of the worklog stay.
+    assert 'title="Allowed two"' in comment
+    assert 'data-issue-key="ALLOWED-2"' in comment
+    assert rendered["worklogs"][0]["timeSpentSeconds"] == 3600
+
+
+def test_rendered_value_of_unknown_shape_is_dropped() -> None:
+    from mcp_atlassian_with_bitbucket_and_privacy.models.jira.issue import (
+        _DROP,
+        _restrict_rendered_value,
+    )
+
+    assert _restrict_rendered_value(object(), {"ALLOWED"}) is _DROP
+    assert _restrict_rendered_value(
+        {"a": object(), "b": [object(), "x", 1, None, True]}, {"ALLOWED"}
+    ) == {"b": ["x", 1, None, True]}
+
+
+def test_rendered_worklog_without_filter_is_unchanged() -> None:
+    import json
+
+    issue = _worklog_scope_fetcher(None).get_issue(
+        "ALLOWED-1", fields="worklog", expand="renderedFields"
+    )
+
+    assert "SECRET-SUMMARY-seven" in json.dumps(issue.to_simplified_dict())
+
+
 _JQL_FIELD_META = [
     {
         "id": "customfield_10014",
