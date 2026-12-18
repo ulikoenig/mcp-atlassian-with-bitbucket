@@ -346,6 +346,26 @@ opened it. A request with other credentials on that session gets
 header credentials this includes a new Bearer token after a refresh. With the
 built-in OAuth proxy a refreshed login keeps its sessions.
 
+In external auth mode (`ATLASSIAN_EXTERNAL_AUTH_ENABLE=true`) the values of the
+passthrough headers (`JIRA_PASSTHROUGH_HEADERS`,
+`CONFLUENCE_PASSTHROUGH_HEADERS`) identify the caller as well, also with
+`IGNORE_HEADER_AUTH=true`. Well-known tracing headers (`X-Request-ID`,
+`X-Correlation-ID`, `Request-Id`, `X-Amzn-Trace-Id`, `X-Cloud-Trace-Context`,
+`traceparent`, `tracestate` and the B3 headers) are still passed through but do
+not identify the caller. Any other passthrough header must stay the same for a
+user's whole session: when its value changes, the session ends with
+`404 Session not found` and the client has to initialize a new one. This
+includes a `Cookie` header that changes during the session, for example when
+the gateway refreshes a session cookie or a load balancer or tracking cookie
+travels in the same header. Prefer a stable identity header that the gateway
+sets for each user.
+
+A session stays unbound when its requests carry neither header credentials
+nor, in external auth mode, a passthrough header other than a tracing header:
+with `ALLOW_GLOBAL_CRED_FALLBACK=true` or `IGNORE_HEADER_AUTH=true` outside external
+auth mode, all such requests act with the operator's credentials and share
+one identity. Use these modes for a single user only.
+
 ### Server Setup for Multi-User
 
 <Steps>

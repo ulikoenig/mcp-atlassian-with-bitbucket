@@ -84,6 +84,13 @@ confluence:
 For dynamic service URLs, add `MCP_ALLOWED_URL_DOMAINS` through `extraEnv`. The
 server rejects dynamic external-auth destinations without this allowlist.
 
+The passthrough header values also identify the owner of an MCP session. If the
+`Cookie` header changes during a session, for example because the gateway
+refreshes a session cookie or a load balancer or tracking cookie travels in the
+same header, the next request gets `404 Session not found` and the client has to
+initialize a new session. Prefer a stable identity header that the gateway sets
+for each user, such as `X-SSO-User`, where the upstream accepts it.
+
 ### Proxy + PAC/WPAD
 
 Proxy values can also enable optional PAC/WPAD auto-configuration.

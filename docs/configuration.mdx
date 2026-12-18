@@ -447,6 +447,12 @@ Passthrough headers are request-scoped and only apply to HTTP transports. If a
 passthrough header name conflicts with a static custom header, the incoming
 request header value is used for that request.
 
+With `ATLASSIAN_EXTERNAL_AUTH_ENABLE=true` the passthrough header values also
+identify the owner of an MCP session. Tracing headers such as `X-Request-ID` in
+the example above are excluded from that; any other passthrough header that
+changes between requests ends the session (see
+[HTTP Transport](/docs/http-transport)).
+
 Only configure headers that are set by a trusted proxy or gateway. Clients can
 control any passthrough header they are allowed to send to the MCP endpoint.
 When external auth uses a client-supplied Jira or Confluence URL, configure
