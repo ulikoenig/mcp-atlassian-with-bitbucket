@@ -214,3 +214,59 @@ async def test_write_contract_preserves_arguments_and_protects_response() -> Non
     assert issue["assignee"]["name"].startswith("pid:v1:")
     assert issue["reporter"]["accountId"].startswith("pid:v1:")
     assert "CANARY" not in json.dumps(result.structured_content)
+
+
+@pytest.mark.security_regression
+@pytest.mark.anyio
+@pytest.mark.parametrize("mode", [PrivacyMode.PSEUDONYMIZE, PrivacyMode.ANONYMIZE])
+@pytest.mark.parametrize("key", ["by_assignee", "assignee_names"])
+async def test_custom_field_under_an_aggregate_key_stays_protected(
+    mode: PrivacyMode, key: str
+) -> None:
+    from dataclasses import replace
+
+    server = FastMCP("jira-aggregate-key")
+    config = replace(_config(), mode=mode)
+    if mode is PrivacyMode.ANONYMIZE:
+        config = replace(config, pseudonym_key=None)
+    install_identity_privacy(server, config=config)
+    issue = {
+        "key": "TEST-1",
+        "summary": "Aggregate key",
+        key: {
+            "value": _dc_human(),
+            "_identity_schema": "user",
+            "field_id": "customfield_10009",
+        },
+    }
+
+    @server.tool(name="jira_get_issue")
+    async def get_issue() -> str:
+        return json.dumps(issue)
+
+    output = _parse_wrapped_result(await server.call_tool("jira_get_issue", {}))
+
+    text = json.dumps(output)
+    for canary in ("human01", "CANARY", "canary.dc", "avatar.example"):
+        assert canary not in text, canary
+    assert "_identity_schema" not in text
+
+
+@pytest.mark.parametrize("name", ["by_assignee", "assignee_names", "children"])
+def test_display_name_of_an_aggregate_key_keeps_the_field_id(name: str) -> None:
+    from mcp_atlassian_with_bitbucket_and_privacy.models.jira import JiraIssue
+
+    issue = JiraIssue.from_api_response(
+        {
+            "id": "1",
+            "key": "TEST-1",
+            "fields": {"summary": "s", "customfield_10009": "value"},
+            "names": {"customfield_10009": name},
+        },
+        requested_fields="*all",
+    )
+
+    output = issue.to_display_name_dict()
+
+    assert name not in output
+    assert output["customfield_10009"]["field_id"] == "customfield_10009"

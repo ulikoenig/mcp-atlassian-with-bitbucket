@@ -473,6 +473,11 @@ def _restrict_rendered_html(
     return "".join(pieces)
 
 
+#: Output keys the identity privacy adapter reads as structure (the assignee
+#: aggregate of an epic summary); a custom field never takes them as its key.
+_PRIVACY_STRUCTURE_KEYS = frozenset({"by_assignee", "assignee_names", "children"})
+
+
 def _is_custom_field_item(item: Any) -> bool:
     field_id = (item.field_id or "").strip().lower()
     return field_id.startswith("customfield_") or item.fieldtype == "custom"
@@ -1636,7 +1641,11 @@ class JiraIssue(ApiModel, TimestampMixin):
         reserved_keys: set[str],
         used_keys: set[str],
     ) -> str:
-        """Choose a display key without overwriting another field."""
+        """Choose a display key without overwriting another field.
+
+        A display name that the identity privacy adapter reads as structure
+        (the assignee aggregate of an epic summary) keeps the field id.
+        """
         if not isinstance(field_data, dict):
             return field_id
 
@@ -1646,6 +1655,7 @@ class JiraIssue(ApiModel, TimestampMixin):
             or not display_name
             or display_name in reserved_keys
             or display_name in used_keys
+            or display_name in _PRIVACY_STRUCTURE_KEYS
         ):
             return field_id
         return display_name

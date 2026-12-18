@@ -449,16 +449,27 @@ class JiraIdentityAdapter:
         sits in dictionary keys and plain values that no user-object detection
         sees, so each key becomes the protected identifier and each name the
         protected display label. Buckets that share a protected identifier
-        (anonymize mode) are merged by adding their counts.
+        (anonymize mode) are merged by adding their counts. Only plain counts
+        are copied: any other value (a custom field whose display name is
+        ``by_assignee``) is withheld as ``None``, because it is never walked.
         """
         result: dict[str, Any] = {}
         for key, item in value.items():
             if key == _ASSIGNEE_SUMMARY_COUNTS and isinstance(item, dict):
                 counts: dict[str, Any] = {}
-                for bucket, count in item.items():
+                for bucket, raw_count in item.items():
                     alias = self._summary_bucket(
                         bucket, current_identity=current_identity
                     )
+                    count = (
+                        raw_count
+                        if isinstance(raw_count, int)
+                        and not isinstance(raw_count, bool)
+                        else None
+                    )
+                    if count is None:
+                        counts.setdefault(alias, None)
+                        continue
                     previous = counts.get(alias)
                     if isinstance(previous, int) and isinstance(count, int):
                         counts[alias] = previous + count
