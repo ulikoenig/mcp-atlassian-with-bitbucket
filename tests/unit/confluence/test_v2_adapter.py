@@ -785,7 +785,7 @@ class TestConfluenceV2AdapterPageByVersion:
         assert result["id"] == "1310359554"
         assert result["version"]["number"] == 1
         assert result["body"]["storage"]["value"] == "<p>Version one of the body.</p>"
-        assert result["space"] == {"key": "~me", "id": "120193605"}
+        assert result["space"] == {"key": "~me", "id": "120193605", "name": "Me"}
 
     def test_version_mismatch_is_not_found(self, v2_adapter, mock_session):
         """A response for another version number is reported as not found."""

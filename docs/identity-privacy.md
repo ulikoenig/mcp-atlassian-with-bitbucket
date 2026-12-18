@@ -361,7 +361,8 @@ Cloud) identify their owner, so every Confluence tool response replaces the key 
 `~personal-space` and the space name (the owner's name by default) by
 `Personal space`. Titles that name the owner are replaced the same way: a page
 title that contains the space name (or every title when only a fallback name is
-known), the first ancestor, the depth-0 page of a space tree, a space-type search
+known: none, the key, `Space <key>` or a model placeholder such as `Unknown`;
+the Cloud v2 page reads keep the space name they looked up), the first ancestor, the depth-0 page of a space tree, a space-type search
 hit, and the title in `confluence_get_page_diff` and `confluence_get_page_views`
 for a page in a personal space. In URL-shaped values the space-key position
 (`/display/~user`, `/spaces/~id/pages/...`, `/rest/api/space/~user`,

@@ -388,6 +388,11 @@ class ConfluenceV2Adapter:
         """Get space key from space ID using v2 API."""
         return self._get_space_from_id(space_id)["key"]
 
+    @single_segment_ids("space_id")
+    def _get_space_ref_from_id(self, space_id: str) -> dict[str, str]:
+        """Get space ID, key and name from space ID using v2 API."""
+        return self._get_space_from_id(space_id)
+
     @single_segment_ids("page_id")
     def get_page(
         self,
@@ -419,9 +424,10 @@ class ConfluenceV2Adapter:
             v2_response = response.json()
             logger.debug(f"Successfully retrieved page '{page_id}' with v2 API")
 
-            # Get space key from space ID
+            # Get space key and name from space ID
             space_id = v2_response.get("spaceId")
-            space_key = self._get_space_key_from_id(space_id) if space_id else "unknown"
+            space = self._get_space_ref_from_id(space_id) if space_id else None
+            space_key = space["key"] if space else "unknown"
 
             # Convert v2 response to v1-compatible format
             v1_compatible = self._convert_v2_to_v1_format(v2_response, space_key)
@@ -433,11 +439,13 @@ class ConfluenceV2Adapter:
                     "storage": {"value": storage_value, "representation": "storage"}
                 }
 
-            # Add space information with more details
-            if space_id:
+            # Add space information with more details. The name decides under
+            # identity privacy whether a personal-space title names the owner.
+            if space:
                 v1_compatible["space"] = {
                     "key": space_key,
                     "id": space_id,
+                    "name": space["name"],
                 }
 
             return v1_compatible
@@ -1802,9 +1810,10 @@ class ConfluenceV2Adapter:
                 raise ValueError(f"Version {version} not found for page '{page_id}'")
             logger.debug(f"Successfully retrieved page '{page_id}' version {version}")
 
-            # Get space key from space ID if present
+            # Get space key and name from space ID if present
             space_id = v2_response.get("spaceId")
-            space_key = self._get_space_key_from_id(space_id) if space_id else "unknown"
+            space = self._get_space_ref_from_id(space_id) if space_id else None
+            space_key = space["key"] if space else "unknown"
 
             # Convert v2 response to v1-compatible format
             v1_compatible = self._convert_v2_to_v1_format(v2_response, space_key)
@@ -1837,10 +1846,11 @@ class ConfluenceV2Adapter:
                 )["version"]
 
             # Add space information
-            if space_id:
+            if space:
                 v1_compatible["space"] = {
                     "key": space_key,
                     "id": space_id,
+                    "name": space["name"],
                 }
 
             # Add children.attachment for compatibility with v1 expand

@@ -186,12 +186,17 @@ _SPACE_KEY_FIELDS = frozenset(
 )
 
 
+#: Names the models put where a space has none (``UNKNOWN`` and
+#: ``NONE_VALUE`` of ``models.constants``, or a serialized null).
+_PLACEHOLDER_SPACE_NAMES = frozenset({"unknown", "none", "null"})
+
+
 def _is_fallback_space_name(space: dict[str, Any]) -> bool:
     """Return whether a space name is only derived from the key.
 
     Partial space objects carry no real name (the page model fills in
-    ``Space <key>``), so the owner's home-page title cannot be compared with
-    it and every title in that personal space is masked.
+    ``Unknown`` or ``Space <key>``), so the owner's home-page title cannot be
+    compared with it and every title in that personal space is masked.
     """
     name = space.get("name")
     key = space.get("key")
@@ -199,6 +204,7 @@ def _is_fallback_space_name(space: dict[str, Any]) -> bool:
         return True
     return (
         name.strip() in {key, f"Space {key}"}
+        or name.strip().casefold() in _PLACEHOLDER_SPACE_NAMES
         or is_personal_space_key(name)
         or (name.startswith("Space ~"))
     )
