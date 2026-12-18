@@ -37,6 +37,15 @@ services:
     restart: unless-stopped
 ```
 
+`env_file: .env` passes every setting of `.env` into the container, as the
+repository's `docker-compose.yml` does. Without it, Compose reads `.env` only
+to fill in `${VAR}` placeholders, and settings such as
+`MCP_ATLASSIAN_IDENTITY_PRIVACY_MODE`, `JIRA_PROJECTS_FILTER`,
+`CONFLUENCE_SPACES_FILTER`, `ENABLED_TOOLS` and `MCP_ALLOWED_URL_DOMAINS` do
+not arrive and stay off. On HTTP transports the server logs the state of these
+controls at startup (a warning while any of them is off), and `/healthz`
+reports the identity privacy mode.
+
 ### With Health Checks
 
 ```yaml

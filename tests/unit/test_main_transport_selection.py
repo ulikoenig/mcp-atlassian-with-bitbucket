@@ -1,6 +1,7 @@
 """Unit tests for transport selection and execution."""
 
 import asyncio
+import logging
 import shutil
 import ssl
 import subprocess
@@ -1358,3 +1359,81 @@ class TestUnrestrictedHeaderUrlWarning:
                 pass
 
         assert warn.call_count == expected_calls
+
+
+class TestSecurityControlsLog:
+    """HTTP deployments log the effective security controls at startup."""
+
+    _SETTINGS = {
+        "MCP_ATLASSIAN_IDENTITY_PRIVACY_MODE": "anonymize",
+        "JIRA_PROJECTS_FILTER": "SECRETPROJ,OTHER",
+        "CONFLUENCE_SPACES_FILTER": "SPACE",
+        "ENABLED_TOOLS": "jira_get_issue,jira_search",
+        "MCP_ALLOWED_URL_DOMAINS": "example.com",
+    }
+
+    def _logged(self, monkeypatch, settings):
+        from mcp_atlassian_with_bitbucket_and_privacy import _log_security_controls
+
+        for name in self._SETTINGS:
+            monkeypatch.delenv(name, raising=False)
+        for name, value in settings.items():
+            monkeypatch.setenv(name, value)
+        with patch("mcp_atlassian_with_bitbucket_and_privacy.logger.log") as log:
+            _log_security_controls()
+        log.assert_called_once()
+        level, template, *args = log.call_args.args
+        return level, template % tuple(args)
+
+    def test_warns_with_the_state_of_each_control_when_one_is_off(self, monkeypatch):
+        level, message = self._logged(monkeypatch, {})
+        assert level == logging.WARNING
+        for part in (
+            "identity privacy off",
+            "JIRA_PROJECTS_FILTER off",
+            "CONFLUENCE_SPACES_FILTER off",
+            "ENABLED_TOOLS off",
+            "MCP_ALLOWED_URL_DOMAINS off",
+        ):
+            assert part in message
+
+    def test_names_counts_not_entries_when_all_are_set(self, monkeypatch):
+        level, message = self._logged(monkeypatch, self._SETTINGS)
+        assert level == logging.INFO
+        assert "identity privacy anonymize" in message
+        assert "JIRA_PROJECTS_FILTER 2 entries" in message
+        assert "ENABLED_TOOLS 2 tools" in message
+        assert "SECRETPROJ" not in message
+        assert "example.com" not in message
+
+    def test_warns_when_the_privacy_mode_is_invalid(self, monkeypatch):
+        settings = {**self._SETTINGS, "MCP_ATLASSIAN_IDENTITY_PRIVACY_MODE": "bogus"}
+        level, message = self._logged(monkeypatch, settings)
+        assert level == logging.WARNING
+        assert "identity privacy invalid" in message
+
+    @pytest.mark.parametrize(
+        ("transport", "expected_calls"),
+        [("streamable-http", 1), ("sse", 1), ("stdio", 0)],
+    )
+    def test_main_logs_only_for_http_transports(self, transport, expected_calls):
+        server = MagicMock()
+        server.run_async = AsyncMock(return_value=None)
+        with (
+            patch(
+                "mcp_atlassian_with_bitbucket_and_privacy.servers.main.AtlassianMCP",
+                return_value=server,
+            ),
+            patch(
+                "mcp_atlassian_with_bitbucket_and_privacy._log_security_controls"
+            ) as log_controls,
+            patch("asyncio.run", side_effect=lambda coro: coro.close()),
+            patch.dict("os.environ", {"TRANSPORT": transport}),
+            patch("sys.argv", ["mcp-atlassian"]),
+        ):
+            try:
+                main()
+            except SystemExit:
+                pass
+
+        assert log_controls.call_count == expected_calls
