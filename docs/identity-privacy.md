@@ -162,6 +162,13 @@ than resolved from another caller's state. Deployments that enable roundtrip
 must use request affinity or a single replica until a dedicated shared,
 encrypted alias store is configured.
 
+Real logins and account IDs are still accepted as write input while identity
+privacy is active. A write result does not echo them: `jira_add_watcher`,
+`jira_remove_watcher` and `jira_create_customer_request` leave out the people
+the caller named, because the privacy filter would answer each typed login
+with its alias. Reading the object afterwards (for example
+`jira_get_issue_watchers`) shows the person as an alias as usual.
+
 ## Policy File
 
 The policy separates two classifications:

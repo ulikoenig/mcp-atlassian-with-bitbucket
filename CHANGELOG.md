@@ -77,6 +77,11 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Under identity privacy `jira_add_watcher`, `jira_remove_watcher` and
+  `jira_create_customer_request` no longer echo the people the caller named
+  (`user`, `on_behalf_user`, `request_participants`), also after the
+  on-behalf fallback. The privacy filter answered each typed login with its
+  alias, which told the caller which alias belongs to that login
 - The index of recently protected people, used to recognize names in upstream
   error texts, is bounded independently of upstream content: keys longer than
   128 characters (and people with a longer login or id) are not recorded, a

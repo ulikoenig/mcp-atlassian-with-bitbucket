@@ -13,7 +13,10 @@ from ..models.jira import (
     JiraRequestTypeFieldsResult,
     JiraRequestTypesResult,
 )
-from ..privacy.runtime import privacy_safe_exception_detail
+from ..privacy.runtime import (
+    is_identity_privacy_runtime_active,
+    privacy_safe_exception_detail,
+)
 from ..utils.media import ATTACHMENT_MAX_BYTES
 from ..utils.urls import path_segment
 from .client import JiraClient
@@ -718,6 +721,11 @@ class CustomerRequestsMixin(JiraClient):
         headers = self._get_servicedesk_headers(self.jira.default_headers)
         endpoint = "rest/servicedeskapi/request"
         warnings: list[str] = []
+        # Under identity privacy the people the caller typed are not echoed:
+        # the privacy filter would answer each typed login with its alias.
+        echo_people = not is_identity_privacy_runtime_active()
+        echoed_on_behalf = raise_on_behalf_of if echo_people else None
+        echoed_participants = (request_participants or []) if echo_people else []
 
         try:
             response = self.jira.post(endpoint, data=payload, headers=headers)
@@ -745,8 +753,8 @@ class CustomerRequestsMixin(JiraClient):
                 created_mode=(
                     "created_on_behalf_of" if raise_on_behalf_of else "created_direct"
                 ),
-                on_behalf_user=raise_on_behalf_of,
-                request_participants=request_participants or [],
+                on_behalf_user=echoed_on_behalf,
+                request_participants=echoed_participants,
                 warnings=warnings,
             )
         except Exception as e:
@@ -816,8 +824,8 @@ class CustomerRequestsMixin(JiraClient):
                     response,
                     portal_url=self._build_portal_url(response, service_desk_id),
                     created_mode="created_as_agent_fallback",
-                    on_behalf_user=raise_on_behalf_of,
-                    request_participants=request_participants or [],
+                    on_behalf_user=echoed_on_behalf,
+                    request_participants=echoed_participants,
                     warnings=warnings,
                 )
 
