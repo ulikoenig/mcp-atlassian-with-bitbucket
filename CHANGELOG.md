@@ -135,6 +135,12 @@ All notable changes to this project will be documented in this file.
   show the login of a personal project owner: the `~login` head of
   `source.repo` and `destination.repo` and the `/users/<login>/` segment of
   `links.html` get the pseudonym the same person has elsewhere in the response
+- Jira text conversion (Markdown to Jira and back, HTML to Markdown, rendered
+  user markup under identity privacy) removes NUL characters from its input,
+  so text can no longer pose as one of the converter's code placeholders, and
+  restoring placeholders reads at most twice the text and the stored blocks.
+  Before, a comment of 1 to 2 KB of fenced blocks that repeated such
+  placeholders expanded to gigabytes before any request to Jira
 - A Sprint, issue link, comment or worklog field written through
   `jira_update_issue`, `jira_transition_issue` (`fields` and `update_data`),
   `jira_create_issue`, `jira_batch_create_issues` or

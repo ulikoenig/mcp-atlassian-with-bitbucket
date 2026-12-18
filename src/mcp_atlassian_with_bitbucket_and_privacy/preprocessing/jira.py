@@ -16,7 +16,12 @@ from ..privacy.mentions import (
     protect_mailto_links,
 )
 from ..privacy.runtime import is_identity_privacy_runtime_active, resolve_mention_alias
-from .base import BasePreprocessor, _extract_blocks, _restore_blocks
+from .base import (
+    BasePreprocessor,
+    _extract_blocks,
+    _restore_blocks,
+    _strip_placeholder_sentinels,
+)
 
 logger = logging.getLogger("mcp-atlassian-with-bitbucket-and-privacy")
 
@@ -961,7 +966,8 @@ class JiraPreprocessor(BasePreprocessor):
         if self.disable_translation:
             return input_text
 
-        output = input_text
+        # Text shaped like a placeholder would be restored as one.
+        output = _strip_placeholder_sentinels(input_text)
 
         # Protect code/noformat/inline-code blocks from downstream
         # transformations by replacing them with placeholders.
@@ -1157,6 +1163,9 @@ class JiraPreprocessor(BasePreprocessor):
 
         if self.disable_translation:
             return input_text
+
+        # Text shaped like a placeholder would be restored as one.
+        input_text = _strip_placeholder_sentinels(input_text)
 
         code_blocks: list[str] = []
         inline_codes: list[str] = []
