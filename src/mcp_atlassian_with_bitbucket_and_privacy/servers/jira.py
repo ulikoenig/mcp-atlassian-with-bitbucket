@@ -17,6 +17,7 @@ from mcp_atlassian_with_bitbucket_and_privacy.exceptions import (
 )
 from mcp_atlassian_with_bitbucket_and_privacy.jira.constants import (
     DEFAULT_READ_JIRA_FIELDS,
+    MAX_TIME_SPENT_LENGTH,
 )
 from mcp_atlassian_with_bitbucket_and_privacy.jira.fields import (
     field_write_operations,
@@ -2925,6 +2926,7 @@ async def update_issue(
         Field(
             description="(Optional) Time spent to log, such as '1h 30m'.",
             default=None,
+            max_length=MAX_TIME_SPENT_LENGTH,
         ),
     ] = None,
     worklog_started: Annotated[
@@ -3637,7 +3639,8 @@ async def add_worklog(
             description=(
                 "Time spent in Jira format. Examples: "
                 "'1h 30m' (1 hour and 30 minutes), '1d' (1 day), '30m' (30 minutes), '4h' (4 hours)"
-            )
+            ),
+            max_length=MAX_TIME_SPENT_LENGTH,
         ),
     ],
     comment: Annotated[

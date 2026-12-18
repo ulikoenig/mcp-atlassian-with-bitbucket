@@ -3989,6 +3989,29 @@ async def test_add_worklog(jira_client, mock_jira_fetcher):
 
 
 @pytest.mark.anyio
+async def test_add_worklog_rejects_oversized_time_spent(jira_client, mock_jira_fetcher):
+    """An oversized time spent fails argument validation before add_worklog."""
+    with pytest.raises(ToolError):
+        await jira_client.call_tool(
+            "jira_add_worklog",
+            {"issue_key": "TEST-123", "time_spent": "1" * 300_000},
+        )
+    mock_jira_fetcher.add_worklog.assert_not_called()
+
+
+@pytest.mark.anyio
+async def test_update_issue_rejects_oversized_worklog(jira_client, mock_jira_fetcher):
+    """An oversized worklog fails argument validation before any operation."""
+    with pytest.raises(ToolError):
+        await jira_client.call_tool(
+            "jira_update_issue",
+            {"issue_key": "TEST-123", "worklog": "1" * 300_000},
+        )
+    mock_jira_fetcher.add_worklog.assert_not_called()
+    mock_jira_fetcher.update_issue.assert_not_called()
+
+
+@pytest.mark.anyio
 async def test_create_sprint(jira_client, mock_jira_fetcher):
     """Test create_sprint accepts 'name' parameter matching response field name."""
     response = await jira_client.call_tool(

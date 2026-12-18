@@ -312,3 +312,7 @@ DEFAULT_READ_JIRA_FIELDS: set[str] = {
     "updated",
     "issuetype",
 }
+
+# Longest time-spent value (for example "1w 2d 3h 4m") a worklog accepts.
+# Longer values are refused before they are parsed.
+MAX_TIME_SPENT_LENGTH = 64

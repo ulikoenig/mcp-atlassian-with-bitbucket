@@ -1,5 +1,9 @@
 """Tests for the Jira Worklog mixin."""
 
+import logging
+import random
+import re
+import time
 from unittest.mock import MagicMock, Mock
 
 import pytest
@@ -61,6 +65,60 @@ class TestWorklogMixin:
         """Test parsing time spent with numeric input."""
         assert worklog_mixin._parse_time_spent("60") == 60
         assert worklog_mixin._parse_time_spent("3600") == 3600
+
+    def test_parse_time_spent_refuses_long_digit_run_promptly(self, worklog_mixin):
+        """A long digit run without a unit is refused before any parsing."""
+        value = "1" * 300_000
+        started = time.perf_counter()
+        with pytest.raises(ValueError, match="at most 64 characters"):
+            worklog_mixin._parse_time_spent(value)
+        assert time.perf_counter() - started < 0.5
+
+    def test_parse_time_spent_parses_digit_run_at_limit(self, worklog_mixin):
+        """Values up to the limit are parsed as before."""
+        assert worklog_mixin._parse_time_spent("1" * 64) == int(float("1" * 64))
+        assert worklog_mixin._parse_time_spent("x" + "9" * 63) == 60
+
+    def test_parse_time_spent_keeps_documented_formats(self, worklog_mixin):
+        """Valid durations parse to the same number of seconds as before."""
+        assert worklog_mixin._parse_time_spent("1h 30m") == 5400
+        assert worklog_mixin._parse_time_spent("2d") == 172800
+        assert worklog_mixin._parse_time_spent("45m") == 2700
+        assert worklog_mixin._parse_time_spent("90s") == 90
+
+    def test_parse_time_spent_matches_previous_pattern(self, worklog_mixin):
+        """The linear scan finds the same components as the previous regex."""
+        units = {"w": 604800, "d": 86400, "h": 3600, "m": 60}
+        rng = random.Random(4711)
+        for _ in range(3000):
+            text = "".join(
+                rng.choice("0123456789wdhmsx .") for _ in range(rng.randint(0, 40))
+            )
+            if text.endswith("s"):
+                continue
+            expected = sum(
+                int(value) * units[unit]
+                for value, unit in re.findall(r"(\d+)([wdhm])", text)
+            )
+            result = worklog_mixin._parse_time_spent(text)
+            if expected:
+                assert result == expected, text
+
+    def test_parse_time_spent_warning_omits_value(self, worklog_mixin, caplog):
+        """The warning for an unparseable value does not repeat the value."""
+        with caplog.at_level(logging.WARNING, logger="mcp-jira"):
+            assert worklog_mixin._parse_time_spent("secret-token-xyz") == 60
+        assert "secret-token-xyz" not in caplog.text
+        assert "16 characters" in caplog.text
+
+    def test_add_worklog_refuses_long_time_spent_before_request(self, worklog_mixin):
+        """An overlong time spent fails before any Jira request is made."""
+        worklog_mixin.jira.post = MagicMock()
+        worklog_mixin.jira.edit_issue = MagicMock()
+        with pytest.raises(Exception, match="at most 64 characters"):
+            worklog_mixin.add_worklog("TEST-1", "1" * 300_000)
+        worklog_mixin.jira.post.assert_not_called()
+        worklog_mixin.jira.edit_issue.assert_not_called()
 
     def test_get_worklogs_basic(self, worklog_mixin):
         """Test basic functionality of get_worklogs."""
