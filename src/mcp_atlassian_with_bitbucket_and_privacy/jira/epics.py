@@ -34,6 +34,13 @@ _MAX_EPIC_SUMMARY_CHILDREN = 500
 
 # Field type of the Epic Link custom field (Jira Software).
 _EPIC_LINK_TYPE = "com.pyxis.greenhopper.jira:gh-epic-link"
+_EPIC_NAME_TYPE = "com.pyxis.greenhopper.jira:gh-epic-label"
+_EPIC_COLOR_TYPE = "com.pyxis.greenhopper.jira:gh-epic-color"
+#: Fields that perform another tool's operation (sprint, comment, worklog,
+#: issue links). An Epic alias never writes one of them, whatever field the
+#: discovery picked, so the toolset decision of that tool cannot be bypassed.
+_SPRINT_FIELD_TYPE = "com.pyxis.greenhopper.jira:gh-sprint"
+_OPERATION_SYSTEM_FIELDS = frozenset({"comment", "worklog", "issuelinks"})
 
 
 def epic_post_creation_fields(kwargs: dict[str, Any]) -> dict[str, Any]:
@@ -173,6 +180,7 @@ class EpicsMixin(
             # Get all field IDs
             field_ids = self.get_field_ids_to_epic()
             logger.info(f"Discovered Jira field IDs for Epic creation: {field_ids}")
+            schemas = self._epic_field_schemas()
 
             # Get required fields for Epic issue type if project_key provided
             required_fields = {}
@@ -191,7 +199,9 @@ class EpicsMixin(
                     )
 
             # Extract and handle epic_name
-            epic_name_field = self._get_epic_name_field_id(field_ids)
+            epic_name_field = self._writable_epic_field(
+                self._get_epic_name_field_id(field_ids), schemas
+            )
             if epic_name_field:
                 # Get epic name value
                 epic_name = kwargs.pop(
@@ -214,7 +224,9 @@ class EpicsMixin(
                     )
 
             # Extract and handle epic_color
-            epic_color_field = self._get_epic_color_field_id(field_ids)
+            epic_color_field = self._writable_epic_field(
+                self._get_epic_color_field_id(field_ids), schemas
+            )
             if epic_color_field:
                 epic_color = (
                     kwargs.pop("epic_color", None)
@@ -240,7 +252,11 @@ class EpicsMixin(
 
             # Handle any other epic-related fields
             for key, value in list(kwargs.items()):
-                if key.startswith("epic_") and key in field_ids:
+                if (
+                    key.startswith("epic_")
+                    and key in field_ids
+                    and self._writable_epic_field(field_ids[key], schemas)
+                ):
                     field_key = key.replace("epic_", "")
                     field_id = field_ids[key]
 
@@ -272,6 +288,59 @@ class EpicsMixin(
                 f"Error preparing Epic-specific fields: {privacy_safe_exception_detail(e)}"
             )
 
+    def _epic_field_schemas(self) -> dict[str, tuple[str, str]] | None:
+        """Return field id to (custom type, system field), None if unreadable."""
+        try:
+            fields = self.get_fields()  # type: ignore[attr-defined]
+        except Exception:  # noqa: BLE001 - unknown metadata allows no Epic field
+            return None
+        if not isinstance(fields, list):
+            return None
+        schemas: dict[str, tuple[str, str]] = {}
+        for field in fields:
+            if not isinstance(field, dict) or not field.get("id"):
+                continue
+            schema = field.get("schema")
+            schema = schema if isinstance(schema, dict) else {}
+            schemas[str(field["id"])] = (
+                str(schema.get("custom") or ""),
+                str(schema.get("system") or ""),
+            )
+        return schemas or None
+
+    @staticmethod
+    def _writable_epic_field(
+        field_id: str | None, schemas: dict[str, tuple[str, str]] | None
+    ) -> str | None:
+        """Return ``field_id`` unless an Epic alias must not write that field.
+
+        An Epic alias never writes a field that performs another tool's
+        operation (Sprint, comment, worklog, issue links). Without readable
+        metadata no id is guessed (see ``_id_guess_fits``), so a field found
+        by its name or type is kept.
+        """
+        if not field_id:
+            return None
+        if schemas is None or field_id not in schemas:
+            return field_id
+        custom, system = schemas[field_id]
+        if custom == _SPRINT_FIELD_TYPE or system in _OPERATION_SYSTEM_FIELDS:
+            logger.warning(
+                "Epic field %s left out: it is not an Epic field but %s",
+                field_id,
+                custom or system,
+            )
+            return None
+        return field_id
+
+    def _id_guess_fits(self, field_id: str, expected_type: str) -> bool:
+        """Return whether a guessed Epic field id has no other known type."""
+        schemas = self._epic_field_schemas()
+        if schemas is None or field_id not in schemas:
+            return False
+        custom, system = schemas[field_id]
+        return not system and custom in ("", expected_type)
+
     def _get_epic_name_field_id(self, field_ids: dict[str, str]) -> str | None:
         """
         Get the field ID for Epic Name, using multiple strategies.
@@ -291,7 +360,9 @@ class EpicsMixin(
         # Strategy 2: Check common field IDs used across different Jira instances
         common_ids = ["customfield_10011", "customfield_10005", "customfield_10004"]
         for field_id in common_ids:
-            if field_id in field_ids.values():
+            if field_id in field_ids.values() and self._id_guess_fits(
+                field_id, _EPIC_NAME_TYPE
+            ):
                 logger.debug(f"Using common Epic Name field ID: {field_id}")
                 return field_id
 
@@ -325,7 +396,9 @@ class EpicsMixin(
         # Strategy 2: Check common field IDs
         common_ids = ["customfield_10012", "customfield_10013"]
         for field_id in common_ids:
-            if field_id in field_ids.values():
+            if field_id in field_ids.values() and self._id_guess_fits(
+                field_id, _EPIC_COLOR_TYPE
+            ):
                 logger.debug(f"Using common Epic Color field ID: {field_id}")
                 return field_id
 

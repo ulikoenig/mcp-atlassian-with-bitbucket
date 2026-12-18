@@ -471,7 +471,9 @@ class FieldsMixin(JiraClient, EpicOperationsProto, UsersOperationsProto):
                     or field_name == "epic title"
                     or "epic name" in field_name
                     or field_custom == "com.pyxis.greenhopper.jira:gh-epic-label"
-                    or field_id == "customfield_10011"
+                    # The well-known ID counts only while the field has no
+                    # other type, so it never selects the Sprint field.
+                    or (field_id == "customfield_10011" and not field_custom)
                 ):  # Common in Jira Cloud
                     field_ids["epic_name"] = field_id
                     # For backward compatibility

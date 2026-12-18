@@ -117,6 +117,11 @@ All notable changes to this project will be documented in this file.
   no longer test for or skew the people seen by another. An alias shown for a
   person named in an error text is not registered for alias round-trip; it
   resolves only where the caller got it from a protected response
+- An Epic alias of `jira_create_issue` (`epic_name`, `epicName`, `epic_color`,
+  `epicColor`, `epic_colour`) never writes the Sprint, comment, worklog or
+  issue link field, and a well-known Epic field id is taken only while that
+  field has no other type. Before, an id guess could pick the Sprint field
+  and set a sprint although sprint changes were not allowed
 - Commit messages under identity privacy no longer name people in clear text:
   the `Author:` lines a squash commit lists for each combined commit,
   trailers such as `Co-authored-by:`, `Signed-off-by:` or `Reviewed-by:`, a
