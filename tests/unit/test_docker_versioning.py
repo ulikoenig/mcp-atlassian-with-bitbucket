@@ -63,15 +63,21 @@ def test_compose_passes_the_whole_env_file() -> None:
     assert service["environment"]["HOST"] == "0.0.0.0"
 
 
-def test_compose_settings_from_env_file_reach_the_container(tmp_path: Path) -> None:
+def _compose_environment(tmp_path: Path, env_file: str) -> dict[str, str]:
     docker = shutil.which("docker")
     if docker is None:
         pytest.skip("docker is not installed")
-    shutil.copy(ROOT / "docker-compose.yml", tmp_path / "docker-compose.yml")
-    (tmp_path / ".env").write_text(
-        "".join(f"{name}={value}\n" for name, value in _SECURITY_SETTINGS.items())
-        + "HOST=127.0.0.1\n"
+    version = subprocess.run(  # noqa: S603 - fixed arguments
+        [docker, "compose", "version"],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
     )
+    if version.returncode != 0:
+        pytest.skip("docker compose is not available")
+    shutil.copy(ROOT / "docker-compose.yml", tmp_path / "docker-compose.yml")
+    (tmp_path / ".env").write_text(env_file, encoding="utf-8")
     result = subprocess.run(  # noqa: S603 - fixed arguments
         [docker, "compose", "config", "--format", "json"],
         cwd=tmp_path,
@@ -80,10 +86,39 @@ def test_compose_settings_from_env_file_reach_the_container(tmp_path: Path) -> N
         timeout=60,
         check=False,
     )
-    if result.returncode != 0:
-        pytest.skip(f"docker compose config failed: {result.stderr.strip()[:200]}")
+    assert result.returncode == 0, result.stderr.strip()[:300]
     (service,) = json.loads(result.stdout)["services"].values()
-    environment = service["environment"]
+    return dict(service["environment"])
+
+
+def test_env_example_is_a_valid_env_file() -> None:
+    """The compose header tells users to copy .env.example to .env."""
+    for number, line in enumerate(
+        (ROOT / ".env.example").read_text(encoding="utf-8").splitlines(), 1
+    ):
+        assert not line.startswith(("<<<<<<<", "=======", ">>>>>>>")), number
+        stripped = line.strip()
+        if stripped and not stripped.startswith("#"):
+            name = stripped.split("=", 1)[0]
+            assert name.isidentifier(), (number, line)
+            # Only placeholders are active; everything else stays opt-in.
+            assert name.endswith(("_URL", "_USERNAME", "_API_TOKEN")), (number, line)
+
+
+def test_compose_accepts_env_example_as_env_file(tmp_path: Path) -> None:
+    env_example = (ROOT / ".env.example").read_text(encoding="utf-8")
+    environment = _compose_environment(tmp_path, env_example)
+    assert "MCP_VERY_VERBOSE" not in environment
+    assert environment["MCP_VERBOSE"] == "false"
+    assert environment["HOST"] == "0.0.0.0"
+
+
+def test_compose_settings_from_env_file_reach_the_container(tmp_path: Path) -> None:
+    environment = _compose_environment(
+        tmp_path,
+        "".join(f"{name}={value}\n" for name, value in _SECURITY_SETTINGS.items())
+        + "HOST=127.0.0.1\n",
+    )
     for name, value in _SECURITY_SETTINGS.items():
         assert environment[name] == value
     assert environment["HOST"] == "0.0.0.0"

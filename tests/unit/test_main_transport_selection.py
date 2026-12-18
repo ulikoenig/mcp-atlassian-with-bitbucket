@@ -1406,6 +1406,12 @@ class TestSecurityControlsLog:
         assert "SECRETPROJ" not in message
         assert "example.com" not in message
 
+    def test_warns_when_the_privacy_mode_is_invalid(self, monkeypatch):
+        settings = {**self._SETTINGS, "MCP_ATLASSIAN_IDENTITY_PRIVACY_MODE": "bogus"}
+        level, message = self._logged(monkeypatch, settings)
+        assert level == logging.WARNING
+        assert "identity privacy invalid" in message
+
     @pytest.mark.parametrize(
         ("transport", "expected_calls"),
         [("streamable-http", 1), ("sse", 1), ("stdio", 0)],

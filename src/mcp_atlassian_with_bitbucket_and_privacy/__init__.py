@@ -234,8 +234,8 @@ def _log_security_controls() -> None:
     allowlist and the URL allowlist are off while their setting is missing. A
     setting that did not reach the process (for example a ``.env`` file the
     container does not read) then looks like one never made. One line names
-    the state of each; it is a warning while any of them is off, so it shows
-    at the default log level. Only counts are logged, not the entries.
+    the state of each; it is a warning while any of them is off or invalid, so
+    it shows at the default log level. Only counts are logged, not the entries.
     """
     from mcp_atlassian_with_bitbucket_and_privacy.privacy.config import (
         IdentityPrivacyConfig,
@@ -261,7 +261,8 @@ def _log_security_controls() -> None:
         "ENABLED_TOOLS": f"{len(tools)} tools" if tools else "off",
         "MCP_ALLOWED_URL_DOMAINS": entries("MCP_ALLOWED_URL_DOMAINS"),
     }
-    level = logging.WARNING if "off" in states.values() else logging.INFO
+    weak = {"off", "invalid"}
+    level = logging.WARNING if weak & set(states.values()) else logging.INFO
     logger.log(
         level,
         "Security controls: %s",

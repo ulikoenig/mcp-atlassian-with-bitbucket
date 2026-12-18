@@ -83,7 +83,10 @@ All notable changes to this project will be documented in this file.
   every other setting of `.env.example` take effect. Before, only a fixed
   list of variables reached the container and these controls were silently
   off. On HTTP transports the server logs the state of these controls at
-  startup, as a warning while any of them is off
+  startup, as a warning while any of them is off or the privacy mode is
+  invalid. `.env.example` no longer contains leftover merge conflict markers,
+  which made `docker compose` reject it as `.env`, and keeps
+  `MCP_VERY_VERBOSE` commented out
 - The index of recently protected people, used to recognize names in upstream
   error texts, is bounded independently of upstream content: keys longer than
   128 characters (and people with a longer login or id) are not recorded, a
