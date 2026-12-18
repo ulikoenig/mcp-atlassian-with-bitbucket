@@ -1,12 +1,19 @@
 """Unit tests for the PagesMixin class."""
 
+import difflib
+import random
+import time
 from unittest.mock import ANY, MagicMock, PropertyMock, patch
 
 import pytest
 from atlassian.errors import ApiError
 from requests.exceptions import ConnectionError, HTTPError
 
-from mcp_atlassian_with_bitbucket_and_privacy.confluence.pages import PagesMixin
+from mcp_atlassian_with_bitbucket_and_privacy.confluence import pages as pages_module
+from mcp_atlassian_with_bitbucket_and_privacy.confluence.pages import (
+    PageDiffTooLargeError,
+    PagesMixin,
+)
 from mcp_atlassian_with_bitbucket_and_privacy.confluence.utils import (
     extract_emoji_from_property,
 )
@@ -3262,6 +3269,73 @@ class TestGetPageVersionDiff:
         assert "-Old line 2" in diff
         assert "+New line 1" in diff
         assert "+New line 2" in diff
+
+    def _serve_versions(self, pages_mixin, old_content: str, new_content: str):
+        pages_mixin.get_page_history = MagicMock(
+            side_effect=lambda page_id, version, convert_to_markdown=True: (
+                self._make_page(old_content)
+                if version == 1
+                else self._make_page(new_content)
+            )
+        )
+
+    def test_diff_matches_difflib_output(self):
+        """The bounded diff gives the same text as difflib.unified_diff."""
+        rng = random.Random(20261218)
+        for _ in range(500):
+            old = [rng.choice("abcdef") for _ in range(rng.randint(0, 40))]
+            new = [rng.choice("abcdef") for _ in range(rng.randint(0, 40))]
+            expected = "\n".join(
+                difflib.unified_diff(old, new, fromfile="v1", tofile="v2", lineterm="")
+            )
+            assert pages_module._bounded_unified_diff(old, new, "v1", "v2") == expected
+
+    def test_diff_refuses_versions_over_line_limit(self, pages_mixin):
+        """A version longer than the line limit is refused before comparing."""
+        many = "\n".join(f"line {i}" for i in range(pages_module.MAX_DIFF_LINES + 1))
+        self._serve_versions(pages_mixin, "short", many)
+
+        started = time.perf_counter()
+        with pytest.raises(PageDiffTooLargeError, match="at most"):
+            pages_mixin.get_page_version_diff(
+                page_id="12345", from_version=1, to_version=2
+            )
+        assert time.perf_counter() - started < 1.0
+
+    def test_diff_of_many_distinct_lines_stops_at_time_budget(
+        self, pages_mixin, monkeypatch
+    ):
+        """Many short, mostly distinct lines stop at the time budget."""
+        monkeypatch.setattr(pages_module, "DIFF_TIME_BUDGET_SECONDS", 0.2)
+        count = pages_module.MAX_DIFF_LINES
+        old = "\n".join(f"s{i}" if i % 2 else f"a{i}" for i in range(count))
+        new = "\n".join(f"s{i}" if i % 2 else f"b{i}" for i in range(count))
+        self._serve_versions(pages_mixin, old, new)
+
+        started = time.perf_counter()
+        with pytest.raises(PageDiffTooLargeError, match="within"):
+            pages_mixin.get_page_version_diff(
+                page_id="12345", from_version=1, to_version=2
+            )
+        assert time.perf_counter() - started < 3.0
+
+    def test_diff_stops_when_call_is_aborted(self):
+        """A cancelled call stops the comparison instead of running on."""
+        from mcp_atlassian_with_bitbucket_and_privacy.utils.http import (
+            CallBudget,
+            UpstreamCallAborted,
+        )
+
+        count = pages_module.MAX_DIFF_LINES
+        old = [f"s{i}" if i % 2 else f"a{i}" for i in range(count)]
+        new = [f"s{i}" if i % 2 else f"b{i}" for i in range(count)]
+        budget = CallBudget()
+        budget.abort()
+
+        started = time.perf_counter()
+        with pytest.raises(UpstreamCallAborted):
+            budget.run(lambda: pages_module._bounded_unified_diff(old, new, "v1", "v2"))
+        assert time.perf_counter() - started < 1.0
 
 
 class TestPageWidth:

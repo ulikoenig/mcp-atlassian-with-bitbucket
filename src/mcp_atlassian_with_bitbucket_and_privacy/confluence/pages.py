@@ -19,6 +19,7 @@ from ..privacy.runtime import (
     privacy_safe_exception_detail,
 )
 from ..utils.decorators import handle_auth_errors
+from ..utils.http import current_call_budget
 from ..utils.pagination import clamp_limit
 from ..utils.urls import path_segment, single_segment_ids
 from .client import ConfluenceClient
@@ -109,6 +110,101 @@ def _is_not_found(error: BaseException) -> bool:
                 return response.status_code == 404
         current = current.__cause__ or current.__context__
     return False
+
+
+# A page diff compares at most this many lines per version and gives up after
+# this many seconds, so one call holds its worker thread for a bounded time
+# whatever the two versions contain.
+MAX_DIFF_LINES = 10_000
+DIFF_TIME_BUDGET_SECONDS = 5.0
+
+
+class PageDiffTooLargeError(ValueError):
+    """Two page versions are too long or too costly to compare."""
+
+
+class _BudgetedSequenceMatcher(difflib.SequenceMatcher[str]):
+    """Line matcher that stops at a deadline or when its call is stopped.
+
+    ``get_matching_blocks`` calls :meth:`find_longest_match` once per block
+    it finds; with at most ``MAX_DIFF_LINES`` lines (and difflib's junk
+    heuristic for frequent lines) each call is bounded, so checking here
+    bounds the whole comparison.
+    """
+
+    def __init__(self, a: list[str], b: list[str], deadline: float) -> None:
+        self._deadline = deadline
+        self._call_budget = current_call_budget()
+        super().__init__(None, a, b)
+
+    def find_longest_match(
+        self,
+        alo: int = 0,
+        ahi: int | None = None,
+        blo: int = 0,
+        bhi: int | None = None,
+    ) -> difflib.Match:
+        if self._call_budget is not None:
+            # Raises once the call is cancelled or past its own deadline.
+            self._call_budget.remaining()
+        if time.monotonic() > self._deadline:
+            msg = (
+                "The page versions are too different to compare within "
+                f"{DIFF_TIME_BUDGET_SECONDS:g} seconds."
+            )
+            raise PageDiffTooLargeError(msg)
+        return super().find_longest_match(alo, ahi, blo, bhi)
+
+
+def _format_range_unified(start: int, stop: int) -> str:
+    """Return a line range in the ``@@`` header format of a unified diff."""
+    beginning = start + 1
+    length = stop - start
+    if length == 1:
+        return f"{beginning}"
+    if not length:
+        beginning -= 1
+    return f"{beginning},{length}"
+
+
+def _bounded_unified_diff(
+    from_lines: list[str], to_lines: list[str], fromfile: str, tofile: str
+) -> str:
+    """Return a unified diff of two line lists within fixed bounds.
+
+    The text equals the lines of ``difflib.unified_diff`` (``lineterm=""``,
+    three context lines) joined by newlines.
+
+    Raises:
+        PageDiffTooLargeError: A version has more than ``MAX_DIFF_LINES``
+            lines, or the comparison ran past ``DIFF_TIME_BUDGET_SECONDS``.
+    """
+    if len(from_lines) > MAX_DIFF_LINES or len(to_lines) > MAX_DIFF_LINES:
+        msg = (
+            f"The page versions have {len(from_lines)} and {len(to_lines)} "
+            f"lines; a diff compares at most {MAX_DIFF_LINES} lines per version."
+        )
+        raise PageDiffTooLargeError(msg)
+    deadline = time.monotonic() + DIFF_TIME_BUDGET_SECONDS
+    matcher = _BudgetedSequenceMatcher(from_lines, to_lines, deadline)
+    out: list[str] = []
+    for group in matcher.get_grouped_opcodes(3):
+        if not out:
+            out.append(f"--- {fromfile}")
+            out.append(f"+++ {tofile}")
+        first, last = group[0], group[-1]
+        file1_range = _format_range_unified(first[1], last[2])
+        file2_range = _format_range_unified(first[3], last[4])
+        out.append(f"@@ -{file1_range} +{file2_range} @@")
+        for tag, i1, i2, j1, j2 in group:
+            if tag == "equal":
+                out.extend(" " + line for line in from_lines[i1:i2])
+                continue
+            if tag in {"replace", "delete"}:
+                out.extend("-" + line for line in from_lines[i1:i2])
+            if tag in {"replace", "insert"}:
+                out.extend("+" + line for line in to_lines[j1:j2])
+    return "\n".join(out)
 
 
 class PagesMixin(ConfluenceClient):
@@ -1880,6 +1976,9 @@ class PagesMixin(ConfluenceClient):
 
         Raises:
             MCPAtlassianAuthenticationError: If authentication fails.
+            PageDiffTooLargeError: If a version has more than
+                ``MAX_DIFF_LINES`` lines or the comparison takes longer than
+                ``DIFF_TIME_BUDGET_SECONDS``.
         """
         from_page = self.get_page_history(page_id=page_id, version=from_version)
         to_page = self.get_page_history(page_id=page_id, version=to_version)
@@ -1887,14 +1986,12 @@ class PagesMixin(ConfluenceClient):
         from_lines = (from_page.content or "").splitlines()
         to_lines = (to_page.content or "").splitlines()
 
-        diff_lines = difflib.unified_diff(
+        diff_string = _bounded_unified_diff(
             from_lines,
             to_lines,
             fromfile=f"v{from_version}",
             tofile=f"v{to_version}",
-            lineterm="",
         )
-        diff_string = "\n".join(diff_lines)
 
         title: str | None = to_page.title
         if is_identity_privacy_runtime_active():

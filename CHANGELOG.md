@@ -148,6 +148,10 @@ All notable changes to this project will be documented in this file.
   upstream HTTP status of that check (for example 403 or 503 while Jira is in
   maintenance) instead of only "failed while identity privacy was enabled";
   the upstream text stays withheld
+- `confluence_get_page_diff` compares at most 10,000 lines per version and
+  stops after 5 seconds or when the call is cancelled, with an error that says
+  so. Before, two large versions of many short, distinct lines held a worker
+  thread of the Confluence site for minutes
 - `jira_search_projects` and `jira_get_all_projects` under identity privacy
   keep project keys and names readable; a project lead is still protected
 - Compact Bitbucket Server/DC pull requests name their source and destination
