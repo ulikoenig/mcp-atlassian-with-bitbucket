@@ -49,6 +49,9 @@ def _clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
         "FASTMCP_HTTP_HOST_ORIGIN_PROTECTION",
         "JIRA_URL",
         "CONFLUENCE_URL",
+        "ATLASSIAN_EXTERNAL_AUTH_ENABLE",
+        "JIRA_PASSTHROUGH_HEADERS",
+        "CONFLUENCE_PASSTHROUGH_HEADERS",
     ):
         monkeypatch.delenv(name, raising=False)
     settings = fastmcp.settings.__class__(_env_file=None)
@@ -129,6 +132,120 @@ async def test_streamable_session_refuses_other_credentials(
         assert (
             await client.delete("/mcp", headers={**_A, **session})
         ).status_code == 200
+
+
+_ALICE = {"x-sso-user": "alice", "cookie": "sso=dummy-a"}
+_BOB = {"x-sso-user": "bob", "cookie": "sso=dummy-a"}
+
+
+def _external_auth(monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
+    """External auth with passthrough identity headers, as the Helm chart sets it."""
+    monkeypatch.setenv("ATLASSIAN_EXTERNAL_AUTH_ENABLE", "true")
+    monkeypatch.setenv("JIRA_PASSTHROUGH_HEADERS", "X-SSO-User")
+    monkeypatch.setenv("CONFLUENCE_PASSTHROUGH_HEADERS", "Cookie")
+    monkeypatch.setenv(mode, "true")
+
+
+def test_passthrough_identity_needs_external_auth(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from mcp_atlassian_with_bitbucket_and_privacy.servers.main import (
+        _passthrough_identity,
+    )
+
+    scope = {"headers": [(b"x-sso-user", b"alice"), (b"x-other", b"1")]}
+    monkeypatch.setenv("JIRA_PASSTHROUGH_HEADERS", "X-SSO-User")
+    assert _passthrough_identity(scope) == []
+    monkeypatch.setenv("ATLASSIAN_EXTERNAL_AUTH_ENABLE", "true")
+    assert _passthrough_identity(scope) == [["x-sso-user", "alice"]]
+
+    def subject(identity: list[list[str]]) -> str:
+        principal = _header_principal({}, identity)
+        assert principal is not None
+        return principal.access_token.subject
+
+    assert subject([["x-sso-user", "alice"]]) != subject([["x-sso-user", "bob"]])
+    assert "alice" not in subject([["x-sso-user", "alice"]])
+    assert _header_principal({}, []) is None
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("mode", ["IGNORE_HEADER_AUTH", "ALLOW_GLOBAL_CRED_FALLBACK"])
+async def test_external_auth_session_refuses_other_passthrough_identity(
+    monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    _external_auth(monkeypatch, mode)
+    app = main_mcp.http_app(transport="streamable-http")
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:8000"
+        ) as client,
+    ):
+        opened = await client.post(
+            "/mcp", headers={**_HEADERS, **_ALICE}, json=_INITIALIZE
+        )
+        assert opened.status_code == 200
+        session = {"mcp-session-id": opened.headers["mcp-session-id"]}
+        await client.post(
+            "/mcp", headers={**_HEADERS, **_ALICE, **session}, json=_INITIALIZED
+        )
+
+        for other in (_BOB, {"cookie": "sso=dummy-a"}, {}):
+            foreign = {**_HEADERS, **other, **session}
+            assert (
+                await client.post("/mcp", headers=foreign, json=_ping(2))
+            ).status_code == 404
+            assert (await client.get("/mcp", headers=foreign)).status_code == 404
+            assert (await client.delete("/mcp", headers=foreign)).status_code == 404
+
+        own = await client.post(
+            "/mcp", headers={**_HEADERS, **_ALICE, **session}, json=_ping(3)
+        )
+        assert own.status_code == 200
+        assert (
+            await client.delete("/mcp", headers={**_ALICE, **session})
+        ).status_code == 200
+
+
+def test_external_auth_sse_session_refuses_other_passthrough_identity(
+    monkeypatch: pytest.MonkeyPatch, sse_server: str
+) -> None:
+    _external_auth(monkeypatch, "IGNORE_HEADER_AUTH")
+    with httpx.Client(base_url=sse_server, timeout=10) as client:
+        with client.stream("GET", "/sse", headers=_ALICE) as stream:
+            lines = stream.iter_lines()
+            endpoint = next(
+                line.split(":", 1)[1].strip()
+                for line in lines
+                if line.startswith("data:")
+            )
+            post = {"content-type": "application/json"}
+            assert (
+                client.post(
+                    endpoint, headers={**post, **_ALICE}, json=_INITIALIZE
+                ).status_code
+                == 202
+            )
+            assert (
+                client.post(
+                    endpoint, headers={**post, **_BOB}, json=_ping(4242)
+                ).status_code
+                == 404
+            )
+            assert (
+                client.post(
+                    endpoint, headers={**post, **_ALICE}, json=_ping(5)
+                ).status_code
+                == 202
+            )
+            replies = []
+            for line in lines:
+                if line.startswith("data:"):
+                    replies.append(json.loads(line[5:]))
+                    if replies[-1].get("id") == 5:
+                        break
+            assert 4242 not in [reply.get("id") for reply in replies]
 
 
 def _free_port() -> int:

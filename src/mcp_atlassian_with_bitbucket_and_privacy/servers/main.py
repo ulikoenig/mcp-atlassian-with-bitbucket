@@ -51,7 +51,10 @@ from mcp_atlassian_with_bitbucket_and_privacy.utils.credential_command import (
     deferred_pat_outranks,
     get_resolver,
 )
-from mcp_atlassian_with_bitbucket_and_privacy.utils.env import is_env_truthy
+from mcp_atlassian_with_bitbucket_and_privacy.utils.env import (
+    get_header_names,
+    is_env_truthy,
+)
 from mcp_atlassian_with_bitbucket_and_privacy.utils.environment import (
     get_available_services,
 )
@@ -675,7 +678,44 @@ def _route_path(scope: Scope) -> str:
 _PRINCIPAL_KEY = secrets.token_bytes(32)
 
 
-def _header_principal(state: dict[str, Any]) -> AuthenticatedUser | None:
+_PASSTHROUGH_HEADER_ENVS = (
+    "JIRA_PASSTHROUGH_HEADERS",
+    "CONFLUENCE_PASSTHROUGH_HEADERS",
+)
+
+
+def _passthrough_identity(scope: Scope) -> list[list[str]]:
+    """Return the passthrough headers that identify the caller, with values.
+
+    In external-auth mode (``ATLASSIAN_EXTERNAL_AUTH_ENABLE``) a gateway puts
+    each user's identity into the configured passthrough headers, which go
+    upstream in place of an ``Authorization`` header. Outside that mode they
+    are not the caller's identity and the list is empty.
+
+    Args:
+        scope: ASGI scope of the request.
+
+    Returns:
+        ``[name, value, ...]`` per passthrough header present, by name.
+    """
+    if not is_env_truthy("ATLASSIAN_EXTERNAL_AUTH_ENABLE"):
+        return []
+    names = {
+        name.lower()
+        for env in _PASSTHROUGH_HEADER_ENVS
+        for name in get_header_names(env)
+    }
+    values: dict[str, list[str]] = {}
+    for raw_name, raw_value in scope.get("headers") or []:
+        name = raw_name.decode("latin-1").lower()
+        if name in names:
+            values.setdefault(name, []).append(raw_value.decode("latin-1"))
+    return [[name, *values[name]] for name in sorted(values)]
+
+
+def _header_principal(
+    state: dict[str, Any], passthrough: list[list[str]] | None = None
+) -> AuthenticatedUser | None:
     """Return the caller that a request's header credentials identify.
 
     The MCP SDK records ``scope["user"]`` when a transport session opens and
@@ -684,9 +724,12 @@ def _header_principal(state: dict[str, Any]) -> AuthenticatedUser | None:
     credentials are not checked here (the upstream checks them), so the
     identity is a keyed fingerprint of the secrets themselves, never the
     secrets. URLs and the cloud ID are routing, not identity, and are left out.
+    In external-auth mode the passthrough headers (see
+    :func:`_passthrough_identity`) are part of the identity, and alone make
+    one when the request has no header credentials.
     """
     auth_type = state.get("user_atlassian_auth_type")
-    if not auth_type:
+    if not auth_type and not passthrough:
         return None
     service = state.get("atlassian_service_headers") or {}
     material = json.dumps(
@@ -698,6 +741,7 @@ def _header_principal(state: dict[str, Any]) -> AuthenticatedUser | None:
             service.get("X-Atlassian-Jira-Personal-Token"),
             service.get("X-Atlassian-Confluence-Personal-Token"),
             service.get("X-Atlassian-Bitbucket-Personal-Token"),
+            passthrough or [],
         ]
     )
     subject = hmac.new(_PRINCIPAL_KEY, material.encode(), hashlib.sha256).hexdigest()
@@ -843,16 +887,20 @@ class UserTokenMiddleware:
             )
             return  # Don't call self.app - request is rejected
 
-        # Bind transport sessions to the header credential. With an OAuth
-        # provider the user comes from its verified token only: a header
-        # identity must never stand in for a token the provider refused.
+        # Bind transport sessions to the header credential, and in external-
+        # auth mode to the passthrough identity headers, also when header
+        # credentials are ignored. With an OAuth provider the user comes from
+        # its verified token only: a header identity must never stand in for a
+        # token the provider refused.
         if (
-            not ignore_header_auth
-            and "user" not in scope_copy
+            "user" not in scope_copy
             and self.mcp_server_ref is not None
             and getattr(self.mcp_server_ref, "auth", None) is None
         ):
-            principal = _header_principal(scope_copy["state"])
+            principal = _header_principal(
+                {} if ignore_header_auth else scope_copy["state"],
+                _passthrough_identity(scope_copy),
+            )
             if principal is not None:
                 scope_copy["user"] = principal
 

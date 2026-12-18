@@ -346,6 +346,19 @@ opened it. A request with other credentials on that session gets
 header credentials this includes a new Bearer token after a refresh. With the
 built-in OAuth proxy a refreshed login keeps its sessions.
 
+In external auth mode (`ATLASSIAN_EXTERNAL_AUTH_ENABLE=true`) the values of the
+passthrough headers (`JIRA_PASSTHROUGH_HEADERS`,
+`CONFLUENCE_PASSTHROUGH_HEADERS`) identify the caller as well, also with
+`IGNORE_HEADER_AUTH=true`. Configure only headers that stay the same for a
+user's whole session there: a header that changes per request, such as a
+request id, ends the session with `404 Session not found`.
+
+A session stays unbound when its requests carry neither header credentials
+nor, in external auth mode, a passthrough header: with
+`ALLOW_GLOBAL_CRED_FALLBACK=true` or `IGNORE_HEADER_AUTH=true` outside external
+auth mode, all such requests act with the operator's credentials and share
+one identity. Use these modes for a single user only.
+
 ### Server Setup for Multi-User
 
 <Steps>
