@@ -231,11 +231,6 @@ without a user object: the `id` of a space-permission `principal` of type user
 example in `version` objects of attachment listings. They get the same alias as
 a user object of the same account.
 
-`confluence_set_page_restrictions` reports only a `user_count` per operation
-while identity privacy is active, not the users it set: they are the caller's
-own input, and answering each typed login or account ID with its alias would
-tell the caller which alias belongs to it.
-
 The same holds for the other person keys of a Confluence response, compared
 without case, underscores and hyphens: the ID scalars `userId`, `assigneeId`,
 `reporterId`, `createdById`, `lastModifiedById` and their relatives; the name
@@ -249,6 +244,11 @@ nested object under an ID key is protected like a string. A bare string never
 gets a human or service label from its length (`anon:...:unknown` in anonymize
 mode). A service user object keeps its clear-text login, but a further person
 scalar inside it is protected like anywhere else.
+
+`confluence_set_page_restrictions` reports only a `user_count` per operation
+while identity privacy is active, not the users it set: they are the caller's
+own input, and answering each typed login or account ID with its alias would
+tell the caller which alias belongs to it.
 
 Each Jira text rule must select exactly one `field_id` or
 `field_name_pattern`. Every replacement regex must contain a named
