@@ -206,17 +206,47 @@ class TestHelpers:
 
     def test_within_base(self) -> None:
         base = "https://api.bitbucket.org/2.0"
-        ensure_within_base(f"{base}/repositories/ws?page=2", base)
+        ensure_within_base(f"{base}/repositories/ws?page=2", base, allow_query=True)
+        ensure_within_base(f"{base}/repositories/ws", base)
         for url in [
             "https://api.bitbucket.org/2.0",
+            "https://api.bitbucket.org/2.0/",
             "https://api.bitbucket.org/2.0/../1.0/x",
             "https://api.bitbucket.org/2.0/a/%2e%2e/b",
             "https://api.bitbucket.org/2.0x/y",
             "https://evil.example/2.0/y",
             "http://api.bitbucket.org/2.0/y",
+            "https://api.bitbucket.org/2.0/repositories/ws?page=2",
+            "https://api.bitbucket.org/2.0/repositories/ws#x",
         ]:
             with pytest.raises(ValueError):
                 ensure_within_base(url, base)
+
+    @pytest.mark.parametrize("marker", ["?", "?x=1", "#", "#frag"])
+    def test_base_with_query_or_fragment_refused(self, marker: str) -> None:
+        # The REST prefix and the tool path would sit in the query or fragment,
+        # and the target path would equal the slash-terminated base path.
+        base = f"https://internal.example/admin/{marker}/rest/api/1.0"
+        with pytest.raises(ValueError):
+            ensure_within_base(f"{base}/projects", base)
+        with pytest.raises(ValueError):
+            ensure_within_base(f"{base}/projects", base, allow_query=True)
+
+    def test_base_with_user_info_refused(self) -> None:
+        base = "https://u:p@bitbucket.example/rest/api/1.0"
+        with pytest.raises(ValueError):
+            ensure_within_base(f"{base}/projects", base)
+
+    @pytest.mark.parametrize("marker", ["?", "?x=1", "#frag"])
+    def test_client_refuses_header_url_with_query(self, marker: str) -> None:
+        client = BitbucketClient.__new__(BitbucketClient)
+        client.config = BitbucketConfig(
+            url=f"https://internal.example/admin/{marker}",
+            auth_type="pat",
+            personal_token="t",
+        )
+        with pytest.raises(ValueError):
+            client._build_url("/projects")
 
 
 class TestTransport:

@@ -4,7 +4,7 @@ import logging
 import os
 from dataclasses import dataclass
 from typing import Literal
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 
 from ..utils.env import get_custom_headers, is_env_ssl_verify
 from ..utils.oauth import (
@@ -35,6 +35,31 @@ def _is_bitbucket_cloud_url(url: str | None) -> bool:
     # A host comparison: ``evil-bitbucket.org.example`` and a path or query
     # naming bitbucket.org are not Bitbucket Cloud.
     return host == "bitbucket.org" or host.endswith(".bitbucket.org")
+
+
+def _server_base_url(url: str) -> str:
+    """Return the Server/DC instance URL that the REST base URLs extend.
+
+    The REST prefix is appended to this value, so it may hold only scheme,
+    host, port and path. A query or fragment would take in the REST prefix and
+    the tool path, and the request would go to whatever path the URL names.
+
+    Args:
+        url: Configured or request-supplied Bitbucket URL.
+
+    Returns:
+        The URL without a trailing slash.
+
+    Raises:
+        ValueError: If the URL has a query, fragment or user info.
+    """
+    parts = urlsplit(url)
+    if "?" in url or "#" in url or "@" in parts.netloc:
+        message = (
+            "Bitbucket URL must be a base URL without query, fragment or user info"
+        )
+        raise ValueError(message)
+    return urlunsplit((parts.scheme, parts.netloc, parts.path.rstrip("/"), "", ""))
 
 
 @dataclass
@@ -102,7 +127,7 @@ class BitbucketConfig:
         """
         if self.is_cloud:
             return "https://api.bitbucket.org/2.0"
-        return f"{self.url.rstrip('/')}/rest/api/1.0"
+        return f"{_server_base_url(self.url)}/rest/api/1.0"
 
     @property
     def search_api_base_url(self) -> str:
@@ -117,7 +142,7 @@ class BitbucketConfig:
         """
         if self.is_cloud:
             return self.api_base_url
-        return f"{self.url.rstrip('/')}/rest/search/latest"
+        return f"{_server_base_url(self.url)}/rest/search/latest"
 
     @property
     def build_status_api_base_url(self) -> str:
@@ -132,7 +157,7 @@ class BitbucketConfig:
         """
         if self.is_cloud:
             return self.api_base_url
-        return f"{self.url.rstrip('/')}/rest/build-status/latest"
+        return f"{_server_base_url(self.url)}/rest/build-status/latest"
 
     @property
     def branch_permissions_api_base_url(self) -> str:
@@ -147,7 +172,7 @@ class BitbucketConfig:
         """
         if self.is_cloud:
             return self.api_base_url
-        return f"{self.url.rstrip('/')}/rest/branch-permissions/2.0"
+        return f"{_server_base_url(self.url)}/rest/branch-permissions/2.0"
 
     @property
     def branch_utils_api_base_url(self) -> str:
@@ -162,7 +187,7 @@ class BitbucketConfig:
         """
         if self.is_cloud:
             return self.api_base_url
-        return f"{self.url.rstrip('/')}/rest/branch-utils/latest"
+        return f"{_server_base_url(self.url)}/rest/branch-utils/latest"
 
     @property
     def git_api_base_url(self) -> str:
@@ -177,7 +202,7 @@ class BitbucketConfig:
         """
         if self.is_cloud:
             return self.api_base_url
-        return f"{self.url.rstrip('/')}/rest/git/latest"
+        return f"{_server_base_url(self.url)}/rest/git/latest"
 
     @classmethod
     def from_env(cls) -> "BitbucketConfig":

@@ -304,3 +304,42 @@ class TestGitApiBaseUrl:
         assert (
             config.git_api_base_url == "https://bitbucket.company.com/rest/git/latest"
         )
+
+
+_BASE_PROPERTIES = [
+    ("api_base_url", "/rest/api/1.0"),
+    ("search_api_base_url", "/rest/search/latest"),
+    ("build_status_api_base_url", "/rest/build-status/latest"),
+    ("branch_permissions_api_base_url", "/rest/branch-permissions/2.0"),
+    ("branch_utils_api_base_url", "/rest/branch-utils/latest"),
+    ("git_api_base_url", "/rest/git/latest"),
+]
+
+
+class TestServerBaseUrlConfinement:
+    """A query, fragment or user info never swallows the REST prefix."""
+
+    @pytest.mark.parametrize(("prop", "suffix"), _BASE_PROPERTIES)
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://internal.example.com/admin/?x=1",
+            "https://internal.example.com/admin/?",
+            "https://internal.example.com/admin/#",
+            "https://internal.example.com/admin/#frag",
+            "https://user:pw@internal.example.com/",
+        ],
+    )
+    def test_refused(self, prop: str, suffix: str, url: str) -> None:
+        config = BitbucketConfig(url=url, auth_type="pat", personal_token="t")
+        with pytest.raises(ValueError):
+            getattr(config, prop)
+
+    @pytest.mark.parametrize(("prop", "suffix"), _BASE_PROPERTIES)
+    def test_keeps_path(self, prop: str, suffix: str) -> None:
+        config = BitbucketConfig(
+            url="https://bitbucket.company.com:8443/bb/",
+            auth_type="pat",
+            personal_token="t",
+        )
+        assert getattr(config, prop) == f"https://bitbucket.company.com:8443/bb{suffix}"

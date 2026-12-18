@@ -632,7 +632,7 @@ class BitbucketClient:
             return values, None
         if not isinstance(next_url, str):
             raise ValueError("Bitbucket pagination link is not a URL")
-        ensure_within_base(next_url, base_url)
+        ensure_within_base(next_url, base_url, allow_query=True)
         if urlsplit(next_url).path != urlsplit(request_url).path:
             raise ValueError("Bitbucket pagination link points to another resource")
         return values, next_url
