@@ -668,8 +668,14 @@ class ConfluenceIdentityAdapter:
             self._alias_of_person,
         )
 
-    def replace_known_persons(self, text: str, *, unresolved: str) -> str:
-        """Replace each known person a text names by the person's alias."""
+    def replace_known_persons(
+        self, text: str, *, unresolved: str, all_callers: bool = False
+    ) -> str:
+        """Replace each known person a text names by the person's alias.
+
+        ``all_callers`` also uses people seen by other callers; only for text
+        that never reaches a caller.
+        """
         if self._person_index is None:
             return text
         return self._person_index.replace(
@@ -678,13 +684,17 @@ class ConfluenceIdentityAdapter:
             text,
             self._alias_of_person,
             unresolved=unresolved,
+            all_callers=all_callers,
         )
 
     def _alias_of_person(self, login: str | None, local_id: str | None) -> str | None:
+        # Only derives the alias: a person named in an error text was not
+        # shown to this caller, so the alias must not resolve for a write.
         alias = self._protected_identifier(
             login=login,
             local_id=local_id,
             identity_class=self._classifier.classify(login),
+            register=False,
         )
         return alias if alias.startswith("pid:") else None
 
@@ -716,6 +726,7 @@ class ConfluenceIdentityAdapter:
         login: str | None,
         local_id: str | None,
         identity_class: IdentityClass,
+        register: bool = True,
     ) -> str:
         anonymous = (
             "anon:confluence:user:"
@@ -736,7 +747,7 @@ class ConfluenceIdentityAdapter:
             return anonymous
         aliases = self._pseudonymizer.pseudonymize_candidates(canonical)
         alias = aliases[0]
-        if self._alias_roundtrip_registry is not None:
+        if register and self._alias_roundtrip_registry is not None:
             for candidate in aliases:
                 self._alias_roundtrip_registry.register(
                     service=ToolService.CONFLUENCE,

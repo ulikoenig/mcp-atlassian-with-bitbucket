@@ -30,6 +30,9 @@ from mcp_atlassian_with_bitbucket_and_privacy.privacy.config import (
     UNMATCHED_ERROR_STORE_ENV,
     IdentityPrivacyConfig,
 )
+from mcp_atlassian_with_bitbucket_and_privacy.privacy.current_user import (
+    record_current_identity,
+)
 from mcp_atlassian_with_bitbucket_and_privacy.privacy.error_template_tools import (
     build_report,
     check_templates,
@@ -354,6 +357,34 @@ async def test_texts_without_template_are_recorded_protected(tmp_path: Path) -> 
     assert rows["field_error"]["text"] == "Option '<redacted>' is not valid."
     assert rows["field_error"]["tool"] == "jira_update_issue"
     assert rows["field_error"]["status"] == 400
+    store.close()
+
+
+@pytest.mark.anyio
+async def test_the_record_knows_people_another_caller_saw(tmp_path: Path) -> None:
+    store = UnmatchedErrorStore(tmp_path / "store.sqlite")
+    server = _server(store)
+
+    @server.tool(name="jira_get_user_profile")
+    async def read_user(caller: str) -> dict[str, Any]:
+        record_current_identity(ToolService.JIRA, caller)
+        return {"user": {"name": "mmuster", "displayName": "Max Mustermann"}}
+
+    read = await server.call_tool("jira_get_user_profile", {"caller": "caller01"})
+    assert read.structured_content is not None
+    alias = read.structured_content["user"]["name"]
+
+    with pytest.raises(ToolError) as exc_info:
+        await server.call_tool(
+            "jira_update_issue",
+            {"issue_key": "PROJ-1", "fields": {"customfield_10100": "Gold"}},
+        )
+
+    # The caller of the update never saw the person: nothing names it there.
+    assert alias not in str(exc_info.value)
+    rows = {row["kind"]: row for row in store.rows()}
+    assert rows["message"]["text"].startswith(f"{alias} locked PROJ-1")
+    assert "Mustermann" not in json.dumps(store.rows())
     store.close()
 
 

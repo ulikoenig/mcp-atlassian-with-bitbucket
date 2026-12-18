@@ -86,13 +86,22 @@ class IdentityResponseTransformer:
         return alias if isinstance(alias, str) else None
 
     def replace_known_persons(
-        self, service: ToolService, text: str, *, unresolved: str
+        self,
+        service: ToolService,
+        text: str,
+        *,
+        unresolved: str,
+        all_callers: bool = False,
     ) -> str:
-        """Replace each known person a text names by the person's alias."""
+        """Replace each known person a text names by the person's alias.
+
+        ``all_callers`` also uses people seen by other callers; only for text
+        that never reaches a caller.
+        """
         method = getattr(self._adapters.get(service), "replace_known_persons", None)
         if not callable(method):
             return text
-        replaced = method(text, unresolved=unresolved)
+        replaced = method(text, unresolved=unresolved, all_callers=all_callers)
         return replaced if isinstance(replaced, str) else text
 
     def alias_for_login(self, login: str) -> str | None:
